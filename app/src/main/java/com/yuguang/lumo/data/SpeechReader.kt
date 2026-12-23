@@ -136,6 +136,64 @@ class SpeechReader @Inject constructor(
     }
 
     /**
+     * 挂起式单段朗读：支持指定角色音色与本机 TTS 音调/语速，
+     * 供「诸神圆桌播客」按顺序播报多位辩手使用。
+     */
+    suspend fun speakTurn(
+        key: String,
+        text: String,
+        voiceOverride: VoiceChoice? = null,
+        pitch: Float = 1.0f,
+        rate: Float = 1.0f,
+        forceLocal: Boolean = false,
+        lang: String = "",
+    ) {
+        val content = text.trim()
+        if (content.isEmpty()) return
+        stop()
+        speakingState.value = key
+        try {
+            val preferences = settingsRepository.speech()
+            val effectiveVoice = (voiceOverride ?: preferences.speaker).let {
+                if (it == VoiceChoice.CLONE) VoiceChoice.FEMALE else it
+            }
+            when (SpeechRouter.tts(preferences, forceLocal)) {
+                SpeechRouter.TtsRoute.LOCAL -> local.speak(content, pitch = pitch, rate = rate)
+                SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(
+                    preferences = preferences.copy(speaker = effectiveVoice),
+                    text = content,
+                    lang = lang,
+                    fallbackPitch = pitch,
+                    fallbackRate = rate,
+                )
+                SpeechRouter.TtsRoute.DOUBAO -> {
+                    val config = settingsRepository.get(ProviderId.DOUBAO)
+                    val apiKey = config.speechApiKey.trim()
+                    val appId = config.speechAppId.trim()
+                    val accessToken = config.speechAccessToken.trim()
+                    if (apiKey.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
+                        local.speak(content, pitch = pitch, rate = rate)
+                    } else {
+                        playDoubao(apiKey, appId, accessToken, effectiveVoice, content)
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 播客模式遇到云端波动时静默降级至本机不同音调声线，不打断整场播报。
+            runCatching { local.speak(content, pitch = pitch, rate = rate) }
+        } finally {
+            synchronized(this) {
+                val current = player
+                player = null
+                current?.release()
+            }
+            if (speakingState.value == key) speakingState.value = null
+        }
+    }
+
+    /**
      * 边生成边朗读：返回的句柄接受增量文本，按句合成。
      *
      * 与 [toggle] 的区别是「不打断、可续写」：startStreaming 会先停掉正在进行的朗读，
@@ -255,6 +313,8 @@ class SpeechReader @Inject constructor(
         text: String,
         lang: String,
         reusePlayer: Boolean = false,
+        fallbackPitch: Float = 1.0f,
+        fallbackRate: Float = 1.0f,
     ) {
         val voice = if (preferences.speaker == VoiceChoice.CLONE) VoiceChoice.FEMALE else preferences.speaker
         val speech = freeTts.synthesize(
@@ -264,7 +324,7 @@ class SpeechReader @Inject constructor(
             voice = voice,
             backend = preferences.freeTtsBackend,
         ) ?: run {
-            local.speak(text)
+            local.speak(text, pitch = fallbackPitch, rate = fallbackRate)
             return
         }
         val playback = if (reusePlayer) {
@@ -357,7 +417,7 @@ class SpeechReader @Inject constructor(
         private val main = Handler(Looper.getMainLooper())
         private var ready = false
         private var failed = false
-        private var pending: String? = null
+        private var pending: Triple<String, Float, Float>? = null
         private var done: (() -> Unit)? = null
         private var fail: (() -> Unit)? = null
         private val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -368,7 +428,7 @@ class SpeechReader @Inject constructor(
                     tts.setLanguage(Locale.US)
                 }
                 ready = true
-                pending?.let { speakNow(it) }
+                pending?.let { (text, pitch, rate) -> speakNow(text, pitch, rate) }
                 pending = null
             } else {
                 failed = true
@@ -399,7 +459,7 @@ class SpeechReader @Inject constructor(
             })
         }
 
-        suspend fun speak(text: String) {
+        suspend fun speak(text: String, pitch: Float = 1.0f, rate: Float = 1.0f) {
             suspendCancellableCoroutine { continuation ->
                 if (failed) {
                     continuation.resumeWithException(
@@ -417,7 +477,7 @@ class SpeechReader @Inject constructor(
                     }
                 }
                 continuation.invokeOnCancellation { stop() }
-                if (ready) speakNow(text) else pending = text
+                if (ready) speakNow(text, pitch, rate) else pending = Triple(text, pitch, rate)
             }
         }
 
@@ -429,7 +489,9 @@ class SpeechReader @Inject constructor(
             done = null
         }
 
-        private fun speakNow(text: String) {
+        private fun speakNow(text: String, pitch: Float, rate: Float) {
+            tts.setPitch(pitch.coerceIn(0.6f, 1.6f))
+            tts.setSpeechRate(rate.coerceIn(0.6f, 1.6f))
             val chunks = speechChunks(text)
             if (chunks.isEmpty()) {
                 done?.invoke()

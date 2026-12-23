@@ -149,3 +149,120 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         )
     }
 }
+
+/**
+ * v7：一次性合并创建造物阁、诸神圆桌、MCP 服务与本地知识库全部 6 张新表。
+ *
+ * 刻意不加 DEFAULT 子句：与各 @Entity 注解严格一致，避免 MigrationTestHelper schema 不匹配。
+ */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `artifacts` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `title` TEXT NOT NULL,
+                `kind` TEXT NOT NULL,
+                `code` TEXT NOT NULL,
+                `conversationId` INTEGER NOT NULL,
+                `messageId` INTEGER NOT NULL,
+                `pinned` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_artifacts_conversationId` ON `artifacts` (`conversationId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_artifacts_pinned` ON `artifacts` (`pinned`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_artifacts_updatedAt` ON `artifacts` (`updatedAt`)",
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `council_sessions` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `topic` TEXT NOT NULL,
+                `seatsJson` TEXT NOT NULL,
+                `judgeProvider` TEXT NOT NULL,
+                `judgeModel` TEXT NOT NULL,
+                `currentRound` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `council_entries` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `sessionId` INTEGER NOT NULL,
+                `round` INTEGER NOT NULL,
+                `seatId` TEXT NOT NULL,
+                `speakerName` TEXT NOT NULL,
+                `roleTitle` TEXT NOT NULL,
+                `provider` TEXT NOT NULL,
+                `model` TEXT NOT NULL,
+                `kind` TEXT NOT NULL,
+                `content` TEXT NOT NULL,
+                `reasoning` TEXT NOT NULL,
+                `status` TEXT NOT NULL,
+                `error` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                FOREIGN KEY(`sessionId`) REFERENCES `council_sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_council_entries_sessionId` ON `council_entries` (`sessionId`)",
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `mcp_servers` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `name` TEXT NOT NULL,
+                `endpoint` TEXT NOT NULL,
+                `authHeader` TEXT NOT NULL,
+                `enabled` INTEGER NOT NULL,
+                `toolsJson` TEXT NOT NULL,
+                `lastSyncedAt` INTEGER NOT NULL,
+                `lastError` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `knowledge_docs` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `title` TEXT NOT NULL,
+                `mime` TEXT NOT NULL,
+                `charCount` INTEGER NOT NULL,
+                `chunkCount` INTEGER NOT NULL,
+                `enabled` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `knowledge_chunks` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `docId` INTEGER NOT NULL,
+                `chunkIndex` INTEGER NOT NULL,
+                `content` TEXT NOT NULL,
+                FOREIGN KEY(`docId`) REFERENCES `knowledge_docs`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_knowledge_chunks_docId` ON `knowledge_chunks` (`docId`)",
+        )
+    }
+}

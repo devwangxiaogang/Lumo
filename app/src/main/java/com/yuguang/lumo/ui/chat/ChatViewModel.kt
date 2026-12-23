@@ -6,16 +6,23 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yuguang.lumo.R
+import com.yuguang.lumo.data.ArtifactStageBus
 import com.yuguang.lumo.data.ChatExporter
+import com.yuguang.lumo.data.LiveArtifactDraft
 import com.yuguang.lumo.data.SpeechReader
 import com.yuguang.lumo.data.SpeechSplitter
 import com.yuguang.lumo.data.StreamingSpeaker
 import com.yuguang.lumo.data.local.ChatMediaStore
+import com.yuguang.lumo.data.mcp.ToolApprovalBus
 import com.yuguang.lumo.data.remote.DoubaoAsrClient
+import com.yuguang.lumo.domain.ArtifactRepository
 import com.yuguang.lumo.domain.ChatCommand
 import com.yuguang.lumo.domain.ChatRepository
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
+import com.yuguang.lumo.domain.artifact.ExtractedArtifact
+import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
+import com.yuguang.lumo.domain.mcp.ToolApprovalRequest
 import com.yuguang.lumo.domain.model.BranchIndex
 import com.yuguang.lumo.domain.model.BranchPath
 import com.yuguang.lumo.domain.model.ChatMessage
@@ -36,6 +43,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -79,6 +87,14 @@ sealed interface ChatNav {
     data object PickModel : ChatNav
 
     data object Help : ChatNav
+
+    data object Workshop : ChatNav
+
+    data object ArtifactLive : ChatNav
+
+    data class MindMap(val conversationId: Long) : ChatNav
+
+    data object Council : ChatNav
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -91,11 +107,22 @@ class ChatViewModel @Inject constructor(
     private val speechRecognizer: DoubaoAsrClient,
     private val speechReader: SpeechReader,
     private val exporter: ChatExporter,
+    private val artifactRepository: ArtifactRepository,
+    private val artifactStageBus: ArtifactStageBus,
+    private val toolApprovalBus: ToolApprovalBus,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val conversationId: Long = savedStateHandle.get<Long>("id")
         ?: savedStateHandle.get<String>("id")?.toLongOrNull()
         ?: error(context.getString(R.string.missing_conversation_id))
+
+    val pendingApproval: StateFlow<ToolApprovalRequest?> = toolApprovalBus.pending
+        .map { req -> req?.takeIf { it.conversationId == conversationId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun resolveApproval(requestId: String, decision: ToolApprovalDecision) {
+        toolApprovalBus.resolve(requestId, decision)
+    }
 
     private val input = MutableStateFlow("")
     private val pendingImages = MutableStateFlow<List<Uri>>(emptyList())
@@ -370,6 +397,32 @@ class ChatViewModel @Inject constructor(
                 }
             }
 
+            is ChatCommand.App -> {
+                if (command.prompt.isBlank()) {
+                    input.value = ""
+                    navFlow.emit(ChatNav.Workshop)
+                    return
+                }
+                cancelStreamingRead()
+                val prompt = context.getString(R.string.artifact_build_prompt, command.prompt)
+                val reason = repository.send(conversationId, prompt)
+                if (reason == null) {
+                    input.value = ""
+                } else {
+                    errorsFlow.emit(reason)
+                }
+            }
+
+            ChatCommand.Tree -> {
+                input.value = ""
+                navFlow.emit(ChatNav.MindMap(conversationId))
+            }
+
+            ChatCommand.Council -> {
+                input.value = ""
+                navFlow.emit(ChatNav.Council)
+            }
+
             is ChatCommand.Translate -> {
                 if (command.text.isBlank()) {
                     errorsFlow.emit(context.getString(R.string.cmd_need_argument, "/translate"))
@@ -558,6 +611,32 @@ class ChatViewModel @Inject constructor(
             } else {
                 errorsFlow.tryEmit(failure.message)
             }
+        }
+    }
+
+    fun openArtifact(artifact: ExtractedArtifact, messageId: Long) {
+        artifactStageBus.openLive(
+            LiveArtifactDraft(
+                title = artifact.title,
+                kind = artifact.kind,
+                code = artifact.code,
+                conversationId = conversationId,
+                messageId = messageId,
+            ),
+        )
+        navFlow.tryEmit(ChatNav.ArtifactLive)
+    }
+
+    fun saveArtifact(artifact: ExtractedArtifact, messageId: Long) {
+        viewModelScope.launch {
+            artifactRepository.save(
+                title = artifact.title,
+                kind = artifact.kind,
+                code = artifact.code,
+                conversationId = conversationId,
+                messageId = messageId,
+            )
+            errorsFlow.tryEmit(context.getString(R.string.artifact_saved_toast))
         }
     }
 

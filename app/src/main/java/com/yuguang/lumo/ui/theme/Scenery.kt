@@ -131,8 +131,14 @@ object SceneryCatalog {
                 if (lumos) Scene.Falls else Scene.ArcaneTower
             r == "settings/stats" ->
                 if (lumos) Scene.SnowBamboo else Scene.ArcaneLibrary
-            r == "arena" ->
+            r == "arena" || r == "council" ->
                 if (lumos) Scene.Peaks else Scene.ArcaneHall
+            r == "workshop" || r == "artifact" || r.startsWith("artifact/") ->
+                if (lumos) Scene.Qinglu else Scene.ArcanePotions
+            r == "mindmap" || r.startsWith("mindmap/") || r == "memory-map" ->
+                if (lumos) Scene.SnowBamboo else Scene.ArcaneNebula
+            r == "settings/mcp" || r == "settings/knowledge" ->
+                if (lumos) Scene.SnowBamboo else Scene.ArcaneLibrary
             r == "settings" || r.startsWith("settings/") ->
                 if (lumos) Scene.Winter else Scene.ArcanePotions
             else -> fallback(skin)

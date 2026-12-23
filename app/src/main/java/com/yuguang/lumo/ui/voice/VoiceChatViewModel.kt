@@ -22,14 +22,25 @@ import com.yuguang.lumo.data.remote.DoubaoVoiceChatClient
 import com.yuguang.lumo.data.remote.VoiceChatEvent
 import com.yuguang.lumo.data.remote.VoiceSession
 import com.yuguang.lumo.data.remote.free.FreeAsrClient
+import com.yuguang.lumo.data.local.ConversationDao
+import com.yuguang.lumo.data.local.ConversationEntity
+import com.yuguang.lumo.data.local.MessageDao
+import com.yuguang.lumo.data.local.MessageEntity
 import com.yuguang.lumo.domain.LlmProvider
+import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.ChatRequest
+import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.Role
+import com.yuguang.lumo.domain.model.SpeechTier
 import com.yuguang.lumo.domain.model.StreamEvent
 import com.yuguang.lumo.domain.model.VoiceChoice
 import com.yuguang.lumo.domain.model.WireMessage
+import com.yuguang.lumo.domain.model.freeFallbackChain
+import com.yuguang.lumo.domain.model.freeVisionChain
+import com.yuguang.lumo.domain.voice.VoicePersonaId
+import com.yuguang.lumo.domain.voice.VoicePersonas
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -63,17 +74,31 @@ data class VoiceChatUiState(
     val fallback: Boolean = false,
     /** 当前会话走的是全链路免费档；用于顶部提示条与配色。 */
     val freeTier: Boolean = false,
+    /** 语音角色剧场当前人设。 */
+    val persona: VoicePersonaId = VoicePersonaId.DEFAULT,
+    /** 语光灵瞳：是否开启实时相机取景视觉问答。 */
+    val visionEyeEnabled: Boolean = false,
+    /** 前置 / 后置镜头切换。 */
+    val lensFront: Boolean = false,
+    /** 通话自动沉淀后生成的对话 ID，用于跳转查看完整对话。 */
+    val savedConversationId: Long? = null,
+    /** 本场通话累计已记录的发言轮次。 */
+    val turnCount: Int = 0,
 )
 
 /**
- * 语音对话：
+ * 语音对话（含语光灵瞳 + 角色剧场 + 通话自动沉淀）：
  * 1) 首选端到端实时语音（Seeduplex）：整段会话一个 WebSocket，按住说话上行 16k PCM；
- * 2) 若实时语音没有权限/未开通，自动降级为 豆包识别 → 对话模型 → 豆包朗读。
+ * 2) 开启「语光灵瞳」或实时语音不可用时，走 识别 → 视觉/对话模型 → 流式朗读 链路；
+ * 3) 通话结束自动将完整记录沉淀为 Room 对话，可一键跳转继续聊。
  */
 @HiltViewModel
 class VoiceChatViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsRepository: SettingsRepository,
+    private val modelCatalog: ModelCatalogRepository,
+    private val conversationDao: ConversationDao,
+    private val messageDao: MessageDao,
     private val client: DoubaoVoiceChatClient,
     private val speechReader: SpeechReader,
     private val speechRecognizer: DoubaoAsrClient,
@@ -95,6 +120,11 @@ class VoiceChatViewModel @Inject constructor(
     private var reply = ""
     private var tickerJob: Job? = null
     private val history = mutableListOf<WireMessage>()
+    private val transcript = mutableListOf<Pair<Role, String>>()
+    private var transcriptSaved = false
+    private var lastRealtimeUserLogged = ""
+    private var lastRealtimeReplyLogged = ""
+    private var frameCaptureProvider: (() -> String?)? = null
 
     init {
         viewModelScope.launch {
@@ -106,6 +136,89 @@ class VoiceChatViewModel @Inject constructor(
                 voice = if (saved == VoiceChoice.CLONE) VoiceChoice.FEMALE else saved,
                 freeTier = !SpeechRouter.realtimeVoice(speech),
             )
+        }
+    }
+
+    fun attachFrameCapturer(capturer: (() -> String?)?) {
+        frameCaptureProvider = capturer
+    }
+
+    fun selectPersona(persona: VoicePersonaId) {
+        state = state.copy(persona = persona)
+    }
+
+    fun toggleVisionEye(enabled: Boolean) {
+        state = state.copy(visionEyeEnabled = enabled)
+    }
+
+    fun flipLens() {
+        state = state.copy(lensFront = !state.lensFront)
+    }
+
+    fun clearSavedBanner() {
+        state = state.copy(savedConversationId = null)
+    }
+
+    private fun isEnglishLocale(): Boolean =
+        context.resources.configuration.locales[0].language.equals("en", ignoreCase = true)
+
+    private fun currentPersonaPrompt(): String =
+        VoicePersonas.of(state.persona).systemPrompt(isEnglishLocale())
+
+    private fun recordTurn(role: Role, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        transcript += role to clean
+        transcriptSaved = false
+        state = state.copy(turnCount = transcript.size)
+    }
+
+    fun saveTranscriptNow(onSaved: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = persistTranscriptLocked()
+            if (id != null) onSaved(id)
+        }
+    }
+
+    private suspend fun persistTranscriptLocked(): Long? {
+        if (transcriptSaved) return state.savedConversationId
+        val turns = VoicePersonas.normalizeTranscript(transcript.toList())
+        if (turns.isEmpty()) return null
+        transcriptSaved = true
+        return withContext(NonCancellable + Dispatchers.IO) {
+            val selected = settingsRepository.startingModel()
+            val personaMeta = state.persona
+            val personaLabel = if (isEnglishLocale()) personaMeta.badgeEn else personaMeta.badgeZh
+            val title = context.getString(R.string.voice_saved_title, personaLabel)
+            val now = System.currentTimeMillis()
+            val convId = conversationDao.insert(
+                ConversationEntity(
+                    title = title,
+                    provider = selected.provider.name,
+                    model = selected.model,
+                    systemPrompt = currentPersonaPrompt(),
+                    updatedAt = now,
+                ),
+            )
+            var parentId = 0L
+            turns.forEachIndexed { idx, (role, content) ->
+                val msgId = messageDao.insert(
+                    MessageEntity(
+                        conversationId = convId,
+                        role = role.name,
+                        content = content,
+                        status = MessageStatus.DONE.name,
+                        createdAt = now + idx,
+                        parentId = parentId,
+                    ),
+                )
+                parentId = msgId
+            }
+            if (parentId > 0L) conversationDao.setLeaf(convId, parentId)
+            withContext(Dispatchers.Main.immediate) {
+                state = state.copy(savedConversationId = convId)
+            }
+            convId
         }
     }
 
@@ -121,10 +234,16 @@ class VoiceChatViewModel @Inject constructor(
             assistantText = "",
             fallback = false,
             durationSec = 0,
+            savedConversationId = null,
+            turnCount = 0,
         )
         turnBase = ""
         reply = ""
         history.clear()
+        transcript.clear()
+        transcriptSaved = false
+        lastRealtimeUserLogged = ""
+        lastRealtimeReplyLogged = ""
         connectJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val preferences = settingsRepository.speech()
@@ -150,7 +269,7 @@ class VoiceChatViewModel @Inject constructor(
                     appId = config.speechAppId.trim(),
                     accessToken = config.speechAccessToken.trim(),
                     voice = speaker,
-                    instructions = context.getString(R.string.assistant_prompt),
+                    instructions = currentPersonaPrompt(),
                     speed = state.speed,
                 ) { event -> dispatchVoiceEvent(generation, event) }
                 withContext(Dispatchers.Main.immediate) {
@@ -205,6 +324,7 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     fun stopSession() {
+        val shouldPersist = transcript.isNotEmpty() && !transcriptSaved
         sessionGeneration++
         connectJob?.cancel()
         connectJob = null
@@ -216,7 +336,19 @@ class VoiceChatViewModel @Inject constructor(
         session?.close()
         session = null
         player.release()
-        state = state.copy(connected = false, connecting = false, holding = false, speaking = false, durationSec = 0, amplitude = 0f, fallback = false)
+        state = state.copy(
+            connected = false,
+            connecting = false,
+            holding = false,
+            speaking = false,
+            durationSec = 0,
+            amplitude = 0f,
+            fallback = false,
+            visionEyeEnabled = false,
+        )
+        if (shouldPersist) {
+            viewModelScope.launch { persistTranscriptLocked() }
+        }
     }
 
     fun setVoice(voice: VoiceChoice) {
@@ -277,8 +409,18 @@ class VoiceChatViewModel @Inject constructor(
     fun sendText(text: String) {
         val content = text.trim()
         if (content.isEmpty()) return
+        if (state.visionEyeEnabled) {
+            val frame = frameCaptureProvider?.invoke()
+            if (frame == null) {
+                state = state.copy(error = context.getString(R.string.vision_frame_failed))
+                sendLocal(content, frameDataUrl = null)
+            } else {
+                sendLocal(content, frameDataUrl = frame)
+            }
+            return
+        }
         if (state.fallback) {
-            sendLocal(content)
+            sendLocal(content, frameDataUrl = null)
             return
         }
         val current = session
@@ -288,6 +430,8 @@ class VoiceChatViewModel @Inject constructor(
         }
         turnBase = state.assistantText
         reply = ""
+        lastRealtimeUserLogged = content
+        recordTurn(Role.USER, content)
         state = state.copy(
             userText = appendLine(state.userText, content),
             partialUserText = "",
@@ -334,10 +478,33 @@ class VoiceChatViewModel @Inject constructor(
         }
     }
 
-    /** 兜底链路：文本 → 对话模型 → 朗读。 */
-    private fun sendLocal(content: String) {
+    private suspend fun pickVisualModel(): Triple<ProviderId, String, com.yuguang.lumo.domain.model.ProviderConfig>? {
+        val speech = settingsRepository.speech()
+        val freeLane = speech.tier == SpeechTier.FREE
+        val candidates = listOf(ProviderId.GEMINI, ProviderId.DOUBAO, ProviderId.DEEPSEEK)
+        if (!freeLane) {
+            for (pid in candidates) {
+                val cfg = settingsRepository.get(pid)
+                if (cfg.apiKey.isBlank()) continue
+                val baseModel = cfg.model.ifBlank { pid.defaultModel }
+                val visionModel = if (modelCatalog.supportsVision(pid, baseModel)) {
+                    baseModel
+                } else {
+                    pid.models.firstOrNull { it.vision }?.id ?: continue
+                }
+                return Triple(pid, visionModel, cfg)
+            }
+        }
+        val freeCfg = settingsRepository.get(ProviderId.FREE)
+        val freeModel = freeVisionChain.firstOrNull() ?: return null
+        return Triple(ProviderId.FREE, freeModel, freeCfg)
+    }
+
+    /** 兜底 / 语光灵瞳链路：文本（+可选相机画面帧） → 对话/视觉模型 → 边生成边朗读。 */
+    private fun sendLocal(content: String, frameDataUrl: String?) {
         localJob?.cancel()
         speechReader.stop()
+        recordTurn(Role.USER, content)
         history += WireMessage(Role.USER, content)
         while (history.size > HISTORY_LIMIT) history.removeAt(0)
         val base = state.assistantText
@@ -348,32 +515,62 @@ class VoiceChatViewModel @Inject constructor(
             speaking = false,
         )
         reply = ""
+        val requestMessages = buildList {
+            add(WireMessage(Role.SYSTEM, currentPersonaPrompt()))
+            val prior = history.dropLast(1)
+            addAll(prior)
+            add(
+                WireMessage(
+                    role = Role.USER,
+                    text = content,
+                    imageDataUrls = listOfNotNull(frameDataUrl),
+                ),
+            )
+        }
         localJob = viewModelScope.launch {
             var failed = false
+            val streamSpeaker = speechReader.beginStreaming(
+                scope = viewModelScope,
+                key = "voice-chat",
+                lang = if (isEnglishLocale()) "en" else "zh",
+            ) { failure ->
+                state = state.copy(error = failure.message, speaking = false)
+            }
             try {
-                val selected = settingsRepository.startingModel()
-                val config = settingsRepository.get(selected.provider)
-                // 免费车道不要求 Key；只有收费车道缺 Key 才算失败。
-                if (config.apiKey.isBlank() && selected.provider.requiresKey) {
+                val (provider, model, config) = if (frameDataUrl != null) {
+                    pickVisualModel() ?: run {
+                        state = state.copy(error = context.getString(R.string.vision_no_model))
+                        streamSpeaker.cancel()
+                        return@launch
+                    }
+                } else {
+                    val selected = settingsRepository.startingModel()
+                    Triple(selected.provider, selected.model, settingsRepository.get(selected.provider))
+                }
+                if (config.apiKey.isBlank() && provider.requiresKey) {
                     state = state.copy(error = context.getString(R.string.error_api_key_invalid))
+                    streamSpeaker.cancel()
                     return@launch
                 }
-                val llm = providers[selected.provider]
+                val llm = providers[provider]
                 if (llm == null) {
                     state = state.copy(error = context.getString(R.string.voice_failed))
+                    streamSpeaker.cancel()
                     return@launch
                 }
+                val fallbacks = when {
+                    provider != ProviderId.FREE -> emptyList()
+                    frameDataUrl != null -> freeVisionChain.filter { it != model }
+                    else -> freeFallbackChain.filter { it != model }
+                }
+                var fed = 0
                 llm.stream(
                     apiKey = config.apiKey,
                     baseUrl = config.baseUrl,
                     request = ChatRequest(
-                        model = selected.model,
-                        messages = history.toList(),
-                        fallbackModels = if (selected.provider == ProviderId.FREE) {
-                            com.yuguang.lumo.domain.model.freeFallbackChain.filter { it != selected.model }
-                        } else {
-                            emptyList()
-                        },
+                        model = model,
+                        messages = requestMessages,
+                        fallbackModels = fallbacks,
                         maxOutputTokens = 1_024,
                     ),
                 ).catch { error ->
@@ -386,7 +583,11 @@ class VoiceChatViewModel @Inject constructor(
                         is StreamEvent.Delta -> {
                             reply += event.text
                             val shown = if (base.isBlank()) reply else "$base\n$reply"
-                            state = state.copy(assistantText = shown)
+                            state = state.copy(assistantText = shown, speaking = true)
+                            if (reply.length > fed) {
+                                streamSpeaker.push(reply.substring(fed))
+                                fed = reply.length
+                            }
                         }
                         is StreamEvent.Failed -> {
                             failed = true
@@ -396,18 +597,22 @@ class VoiceChatViewModel @Inject constructor(
                     }
                 }
                 if (!failed && reply.isNotBlank()) {
+                    recordTurn(Role.ASSISTANT, reply)
                     history += WireMessage(Role.ASSISTANT, reply)
                     while (history.size > HISTORY_LIMIT) history.removeAt(0)
-                    state = state.copy(speaking = true)
-                    speechReader.toggle(viewModelScope, "voice-chat", reply) { failure ->
-                        state = state.copy(error = failure.message, speaking = false)
-                    }
+                    streamSpeaker.finish()
+                } else {
+                    streamSpeaker.cancel()
+                    state = state.copy(speaking = false)
                 }
             } catch (cancelled: CancellationException) {
+                streamSpeaker.cancel()
                 throw cancelled
             } catch (error: Exception) {
+                streamSpeaker.cancel()
                 state = state.copy(
                     error = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.voice_failed),
+                    speaking = false,
                 )
             }
         }
@@ -427,6 +632,10 @@ class VoiceChatViewModel @Inject constructor(
                 if (event.final) {
                     turnBase = state.assistantText
                     reply = ""
+                    if (event.text.isNotBlank() && event.text.trim() != lastRealtimeUserLogged) {
+                        lastRealtimeUserLogged = event.text.trim()
+                        recordTurn(Role.USER, event.text)
+                    }
                     state = state.copy(
                         userText = appendLine(state.userText, event.text),
                         partialUserText = "",
@@ -444,13 +653,24 @@ class VoiceChatViewModel @Inject constructor(
                 player.write(event.pcm)
                 state = state.copy(speaking = true, amplitude = levelOf(event.pcm))
             }
-            VoiceChatEvent.AssistantAudioDone -> state = state.copy(speaking = false, amplitude = 0f)
+            VoiceChatEvent.AssistantAudioDone -> {
+                val finished = reply.trim()
+                if (finished.isNotEmpty() && finished != lastRealtimeReplyLogged) {
+                    lastRealtimeReplyLogged = finished
+                    recordTurn(Role.ASSISTANT, finished)
+                }
+                state = state.copy(speaking = false, amplitude = 0f)
+            }
             VoiceChatEvent.Ended -> {
+                val shouldPersist = transcript.isNotEmpty() && !transcriptSaved
                 val current = session
                 session = null
                 current?.close()
                 stopTicker()
                 state = state.copy(connected = false, holding = false, speaking = false)
+                if (shouldPersist) {
+                    viewModelScope.launch { persistTranscriptLocked() }
+                }
             }
             is VoiceChatEvent.Recoverable -> state = state.copy(error = event.message)
             is VoiceChatEvent.Failed -> {

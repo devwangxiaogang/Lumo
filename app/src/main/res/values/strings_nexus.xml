@@ -1,0 +1,55 @@
+<resources>
+    <string name="settings_section_nexus">灵枢 · 扩展</string>
+    <string name="mcp_title">MCP 工具服务</string>
+    <string name="mcp_subtitle">连接 Streamable HTTP / SSE 外部工具（默认关闭，调用须审批）</string>
+    <string name="mcp_security_note">安全提示：新添加的 MCP 服务默认关闭；模型每次调用外部工具前都会弹出确认，你可以选择拒绝、仅本次允许或本会话信任。</string>
+    <string name="mcp_add">添加服务</string>
+    <string name="mcp_edit">编辑</string>
+    <string name="mcp_delete">删除</string>
+    <string name="mcp_refresh">同步工具</string>
+    <string name="mcp_tools_count">已发现 %1$d 个工具</string>
+    <string name="mcp_empty">尚未配置 MCP 服务，点击右上角添加。</string>
+    <string name="mcp_field_name">服务名称</string>
+    <string name="mcp_field_endpoint">Endpoint URL（https://...）</string>
+    <string name="mcp_field_auth">Authorization / Token（可选）</string>
+    <string name="mcp_save">保存</string>
+    <string name="mcp_cancel">取消</string>
+    <string name="mcp_sync_ok">已同步 %1$d 个工具</string>
+    <string name="mcp_sync_fail">同步失败：%1$s</string>
+    <string name="mcp_approval_title">外部工具调用确认</string>
+    <string name="mcp_approval_server">服务：%1$s</string>
+    <string name="mcp_approval_tool">工具：%1$s</string>
+    <string name="mcp_approval_args">参数预览：</string>
+    <string name="mcp_approval_deny">拒绝</string>
+    <string name="mcp_approval_once">仅本次允许</string>
+    <string name="mcp_approval_trust">本会话信任</string>
+
+    <string name="rag_title">本地知识库</string>
+    <string name="rag_subtitle">离线 BM25 + 中文双字索引 · 零上传</string>
+    <string name="rag_enable_title">在对话中自动检索引用</string>
+    <string name="rag_enable_note">开启后，提问时仅在本机检索最相关片段注入上下文（免费与收费档均可用）。</string>
+    <string name="rag_import">导入文档</string>
+    <string name="rag_import_hint">支持 TXT / MD / CSV / JSON / HTML / DOCX / EPUB / 含文字层 PDF</string>
+    <string name="rag_import_ok">已导入「%1$s」（%2$d 片段）</string>
+    <string name="rag_import_fail">导入失败：%1$s</string>
+    <string name="rag_read_failed">无法读取文件内容</string>
+    <string name="rag_empty_text">未能提取到文字内容（若为纯扫描图片 PDF，请改用拍照翻译识别）</string>
+    <string name="rag_doc_meta">%1$d 字 · %2$d 片段</string>
+    <string name="rag_empty">尚未导入任何本地文档</string>
+    <string name="rag_test_hint">输入关键词测试离线召回…</string>
+    <string name="rag_test_btn">测试召回</string>
+    <string name="rag_test_empty">未命中相关片段</string>
+    <string name="rag_delete">删除</string>
+
+    <string name="quick_tile_label">语光灵犀条</string>
+    <string name="quick_tile_subtitle">浮窗快问 / 语音 / 翻译</string>
+    <string name="quick_overlay_title">语光灵犀</string>
+    <string name="quick_overlay_hint">一句话快速提问…</string>
+    <string name="quick_overlay_send">发送</string>
+    <string name="quick_overlay_chat">完整对话</string>
+    <string name="quick_overlay_voice">实时语音</string>
+    <string name="quick_overlay_translate">翻译</string>
+    <string name="quick_overlay_continue">转入完整对话继续聊</string>
+    <string name="quick_overlay_copy">复制</string>
+    <string name="quick_overlay_copied">已复制</string>
+</resources>

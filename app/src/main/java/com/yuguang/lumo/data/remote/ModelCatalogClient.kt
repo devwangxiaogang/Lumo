@@ -30,6 +30,9 @@ class ModelCatalogClient @Inject constructor(
             if (provider.defaultBaseUrl.isBlank() && baseUrl.isBlank()) {
                 return@withContext provider.modelChoices()
             }
+            if (provider == ProviderId.GEMINI) {
+                return@withContext fetchGemini(apiKey, baseUrl)
+            }
             val request = Request.Builder()
                 .url(EndpointUrls.models(baseUrl, provider))
                 .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
@@ -45,10 +48,57 @@ class ModelCatalogClient @Inject constructor(
             when (provider) {
                 ProviderId.DEEPSEEK -> mapDeepSeek(parsed.data)
                 ProviderId.DOUBAO -> mapArk(parsed.data)
+                ProviderId.GEMINI -> provider.modelChoices()
                 ProviderId.FREE -> mapKilo(parsed.data)
                 ProviderId.CUSTOM -> mapCustom(parsed.data)
             }.ifEmpty { provider.modelChoices() }
         }
+
+    /** 拉取 Google Gemini 原生模型列表并与内置推荐项融合（剔除已废弃的 1.5/2.0/2.5 与非对话模型）。 */
+    private fun fetchGemini(apiKey: String, baseUrl: String): List<ModelChoice> {
+        val request = Request.Builder()
+            .url(EndpointUrls.models(baseUrl, ProviderId.GEMINI))
+            .header("x-goog-api-key", apiKey.trim())
+            .get()
+            .build()
+        val raw = runCatching {
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                response.body?.string().orEmpty()
+            }
+        }.getOrDefault("")
+        if (raw.isBlank()) return ProviderId.GEMINI.modelChoices()
+        val parsed = runCatching {
+            json.decodeFromString<GeminiModelsResponse>(raw)
+        }.getOrNull() ?: return ProviderId.GEMINI.modelChoices()
+        val excluded = listOf(
+            "gemini-1.5", "gemini-2.0", "gemini-2.5", "embedding", "aqa",
+            "imagen", "veo", "lyria", "transcribe", "tts", "live", "decision", "genie",
+            "robotics", "bisect", "learnlm",
+        )
+        val curated = ProviderId.GEMINI.modelChoices()
+        val curatedIds = curated.map { it.id }.toSet()
+        val remoteExtras = parsed.models.mapNotNull { item ->
+            val id = item.name.removePrefix("models/").trim()
+            if (id.isBlank() || id in curatedIds) return@mapNotNull null
+            val lower = id.lowercase()
+            if (excluded.any { lower.contains(it) }) return@mapNotNull null
+            if (!lower.startsWith("gemini-") && !lower.startsWith("gemma-4")) return@mapNotNull null
+            val imageGen = ModelCapabilities.inferImageGen(id)
+            ModelChoice(
+                provider = ProviderId.GEMINI,
+                id = id,
+                label = item.displayName?.takeIf { it.isNotBlank() } ?: id,
+                vision = !imageGen && ModelCapabilities.inferVision(ProviderId.GEMINI, id),
+                imageGen = imageGen,
+                groupRes = if (imageGen) ModelGroup.GEMINI_IMAGE.labelRes else ModelGroup.GEMINI.labelRes,
+                contextWindow = item.inputTokenLimit ?: 0,
+                maxOutput = item.outputTokenLimit ?: 0,
+                reasoning = !imageGen,
+            )
+        }.sortedBy { it.id }
+        return curated + remoteExtras
+    }
 
     private fun mapDeepSeek(items: List<RemoteModelDto>): List<ModelChoice> =
         items.map { item ->
@@ -205,4 +255,17 @@ private data class TopProviderDto(
 @Serializable
 private data class ArchitectureDto(
     @SerialName("input_modalities") val inputModalities: List<String>? = null,
+)
+
+@Serializable
+private data class GeminiModelsResponse(
+    val models: List<GeminiModelDto> = emptyList(),
+)
+
+@Serializable
+private data class GeminiModelDto(
+    val name: String = "",
+    val displayName: String? = null,
+    val inputTokenLimit: Int? = null,
+    val outputTokenLimit: Int? = null,
 )

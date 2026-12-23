@@ -51,7 +51,7 @@ object DatabaseOpener {
 
     internal fun newInstance(context: Context): AppDatabase = Room
         .databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-        .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
         // 显式不给破坏性兜底：迁移缺失就交给上面的 catch，旧文件一定留住。
         .build()
 

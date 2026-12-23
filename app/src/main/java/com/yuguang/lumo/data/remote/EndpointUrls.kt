@@ -46,11 +46,32 @@ object EndpointUrls {
         }
     }
 
+    fun geminiRoot(baseUrl: String): String {
+        val trimmed = normalizeBaseUrl(baseUrl)
+            .ifBlank { ProviderId.GEMINI.defaultBaseUrl }
+            .trimEnd('/')
+            .removeSuffix("/interactions")
+            .removeSuffix("/models")
+            .trimEnd('/')
+        return if (trimmed.endsWith("/v1") || trimmed.endsWith("/v1beta")) {
+            trimmed
+        } else {
+            "$trimmed/v1"
+        }
+    }
+
+    fun geminiInteractions(baseUrl: String): String =
+        "${geminiRoot(baseUrl)}/interactions"
+
     fun chatCompletions(baseUrl: String, provider: ProviderId): String =
         "${root(baseUrl, provider)}/chat/completions"
 
     fun models(baseUrl: String, provider: ProviderId): String =
-        "${root(baseUrl, provider)}/models"
+        if (provider == ProviderId.GEMINI) {
+            "${geminiRoot(baseUrl)}/models"
+        } else {
+            "${root(baseUrl, provider)}/models"
+        }
 
     fun imageGenerations(baseUrl: String, provider: ProviderId = ProviderId.DOUBAO): String =
         "${root(baseUrl, provider)}/images/generations"

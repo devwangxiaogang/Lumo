@@ -37,4 +37,9 @@ interface SettingsRepository {
     suspend fun autoTitleEnabled(): Boolean
 
     suspend fun setAutoTitleEnabled(enabled: Boolean)
+
+    /** 本地离线知识库自动检索开关。默认开启（无文档时零开销）。 */
+    suspend fun ragEnabled(): Boolean
+
+    suspend fun setRagEnabled(enabled: Boolean)
 }

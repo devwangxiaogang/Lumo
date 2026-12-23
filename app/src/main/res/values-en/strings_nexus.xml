@@ -1,0 +1,55 @@
+<resources>
+    <string name="settings_section_nexus">Nexus · Extensions</string>
+    <string name="mcp_title">MCP Tools</string>
+    <string name="mcp_subtitle">Streamable HTTP / SSE tools (off by default, approval gated)</string>
+    <string name="mcp_security_note">Security: Newly added MCP servers start disabled. Every external tool call requires your approval (Deny, Allow once, or Trust this chat).</string>
+    <string name="mcp_add">Add Server</string>
+    <string name="mcp_edit">Edit</string>
+    <string name="mcp_delete">Delete</string>
+    <string name="mcp_refresh">Sync Tools</string>
+    <string name="mcp_tools_count">%1$d tools discovered</string>
+    <string name="mcp_empty">No MCP servers yet. Tap Add Server to connect one.</string>
+    <string name="mcp_field_name">Server name</string>
+    <string name="mcp_field_endpoint">Endpoint URL (https://...)</string>
+    <string name="mcp_field_auth">Authorization / Token (optional)</string>
+    <string name="mcp_save">Save</string>
+    <string name="mcp_cancel">Cancel</string>
+    <string name="mcp_sync_ok">Synced %1$d tools</string>
+    <string name="mcp_sync_fail">Sync failed: %1$s</string>
+    <string name="mcp_approval_title">Approve External Tool</string>
+    <string name="mcp_approval_server">Server: %1$s</string>
+    <string name="mcp_approval_tool">Tool: %1$s</string>
+    <string name="mcp_approval_args">Arguments:</string>
+    <string name="mcp_approval_deny">Deny</string>
+    <string name="mcp_approval_once">Allow Once</string>
+    <string name="mcp_approval_trust">Trust Chat</string>
+
+    <string name="rag_title">Knowledge Base</string>
+    <string name="rag_subtitle">Offline BM25 + CJK bigram index · On-device only</string>
+    <string name="rag_enable_title">Auto-retrieve in chats</string>
+    <string name="rag_enable_note">When enabled, top matching local snippets are cited in prompts (works on both Free &amp; Paid tiers).</string>
+    <string name="rag_import">Import Doc</string>
+    <string name="rag_import_hint">Supports TXT / MD / CSV / JSON / HTML / DOCX / EPUB / text-layer PDF</string>
+    <string name="rag_import_ok">Imported "%1$s" (%2$d chunks)</string>
+    <string name="rag_import_fail">Import failed: %1$s</string>
+    <string name="rag_read_failed">Unable to read file contents</string>
+    <string name="rag_empty_text">No extractable text found (for scanned image PDFs, use Photo Translate instead)</string>
+    <string name="rag_doc_meta">%1$d chars · %2$d chunks</string>
+    <string name="rag_empty">No local documents imported yet</string>
+    <string name="rag_test_hint">Test offline recall with keywords…</string>
+    <string name="rag_test_btn">Test</string>
+    <string name="rag_test_empty">No matching snippets</string>
+    <string name="rag_delete">Delete</string>
+
+    <string name="quick_tile_label">Lumo Quick Bar</string>
+    <string name="quick_tile_subtitle">Ask / Voice / Translate</string>
+    <string name="quick_overlay_title">Lumo Quick</string>
+    <string name="quick_overlay_hint">Ask anything quickly…</string>
+    <string name="quick_overlay_send">Send</string>
+    <string name="quick_overlay_chat">Full Chat</string>
+    <string name="quick_overlay_voice">Voice</string>
+    <string name="quick_overlay_translate">Translate</string>
+    <string name="quick_overlay_continue">Continue in Full Chat</string>
+    <string name="quick_overlay_copy">Copy</string>
+    <string name="quick_overlay_copied">Copied</string>
+</resources>

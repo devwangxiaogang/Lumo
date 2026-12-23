@@ -202,6 +202,40 @@ fun TranslateScreen(
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri -> viewModel.selectPhoto(uri) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val needCameraText = stringResource(R.string.vision_need_camera)
+    val cameraUnavailableText = stringResource(R.string.photo_camera_unavailable)
+    var pendingCaptureUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCaptureUri
+        if (success && uri != null) {
+            viewModel.selectPhoto(uri)
+            viewModel.translatePhoto()
+        }
+    }
+    val launchCameraCapture: () -> Unit = {
+        runCatching {
+            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = java.io.File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
+            pendingCaptureUri = uri
+            takePhoto.launch(uri)
+        }.onFailure {
+            android.widget.Toast.makeText(context, cameraUnavailableText, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) launchCameraCapture()
+        else android.widget.Toast.makeText(context, needCameraText, android.widget.Toast.LENGTH_SHORT).show()
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         when {
             !granted && pendingTextMic -> {
@@ -343,6 +377,15 @@ fun TranslateScreen(
                             pickPhoto.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
+                        },
+                        onCapture = {
+                            if (ContextCompat.checkSelfPermission(view.context, Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                            ) {
+                                launchCameraCapture()
+                            } else {
+                                cameraPermission.launch(Manifest.permission.CAMERA)
+                            }
                         },
                         onTranslate = viewModel::translatePhoto,
                         onCopy = { text ->

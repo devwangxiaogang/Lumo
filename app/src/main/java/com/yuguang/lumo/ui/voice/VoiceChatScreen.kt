@@ -19,7 +19,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.TextButton
+import com.yuguang.lumo.domain.voice.VoicePersonaId
+import com.yuguang.lumo.ui.camera.CameraEyePreview
+import com.yuguang.lumo.ui.camera.rememberCameraEyeController
+import com.yuguang.lumo.ui.components.GlassChip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -179,6 +187,7 @@ private fun rememberVoicePalette(): VoicePalette {
 @Composable
 fun VoiceChatScreen(
     onBack: () -> Unit,
+    onOpenChat: (Long) -> Unit = {},
     viewModel: VoiceChatViewModel = hiltViewModel(),
 ) {
     val state = viewModel.state
@@ -186,6 +195,8 @@ fun VoiceChatScreen(
     val context = LocalContext.current
     // 组合期取一次：回调里读 resources 不会随系统语言切换刷新。
     val needMicText = stringResource(R.string.need_mic_live)
+    val needCameraText = stringResource(R.string.vision_need_camera)
+    val cameraController = rememberCameraEyeController()
     var input by remember { mutableStateOf("") }
     var voicePhase by remember { mutableStateOf(VoicePhase.Idle) }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -197,6 +208,23 @@ fun VoiceChatScreen(
     ) { granted ->
         if (!granted) localError = needMicText
     }
+    val cameraPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) viewModel.toggleVisionEye(true)
+        else localError = needCameraText
+    }
+    val toggleEye: () -> Unit = {
+        if (state.visionEyeEnabled) {
+            viewModel.toggleVisionEye(false)
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            viewModel.toggleVisionEye(true)
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
     val speech = remember {
         SpeechInput(
             context = context,
@@ -205,6 +233,10 @@ fun VoiceChatScreen(
             onError = { message -> localError = message },
             recognize = viewModel::recognize,
         )
+    }
+    DisposableEffect(cameraController) {
+        viewModel.attachFrameCapturer { cameraController.captureFrameDataUrl() }
+        onDispose { viewModel.attachFrameCapturer(null) }
     }
     DisposableEffect(speech) {
         onDispose { speech.destroy() }
@@ -259,7 +291,7 @@ fun VoiceChatScreen(
                 .imePadding()
                 .padding(horizontal = 18.dp),
         ) {
-            // 顶栏：标题 + 状态 + 结束
+            // 顶栏：标题 + 状态 + 灵瞳 + 结束
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -280,6 +312,15 @@ fun VoiceChatScreen(
                 Spacer(Modifier.weight(1f))
                 StatusChip(connected = state.connected, connecting = state.connecting, palette = palette)
                 if (state.connected) {
+                    IconButton(onClick = toggleEye) {
+                        Icon(
+                            LumoIcons.Camera,
+                            contentDescription = stringResource(
+                                if (state.visionEyeEnabled) R.string.vision_eye_on else R.string.vision_eye_off,
+                            ),
+                            tint = if (state.visionEyeEnabled) palette.gold else palette.textDim,
+                        )
+                    }
                     IconButton(onClick = viewModel::stopSession) {
                         Icon(
                             LumoIcons.Stop,
@@ -287,6 +328,33 @@ fun VoiceChatScreen(
                             tint = palette.accent.copy(alpha = 0.85f),
                         )
                     }
+                }
+            }
+
+            // 通话结束后自动沉淀为对话的快捷横幅
+            val savedId = state.savedConversationId
+            if (!state.connected && savedId != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .glass(shape = RoundedCornerShape(14.dp), level = 0.92f)
+                        .border(1.dp, palette.gold.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            viewModel.clearSavedBanner()
+                            onOpenChat(savedId)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.voice_saved_banner, state.turnCount.coerceAtLeast(1)),
+                        color = palette.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(LumoIcons.ChevronRight, contentDescription = null, tint = palette.gold, modifier = Modifier.size(16.dp))
                 }
             }
 
@@ -321,6 +389,12 @@ fun VoiceChatScreen(
                         // 开始之前就把链路写清楚：这台机器是实时语音还是免费逐轮。
                         VoiceEnginePill(state = state, palette = palette, onClick = { showSettings = true })
                     }
+                    Spacer(Modifier.height(12.dp))
+                    // 语音剧场角色预设条
+                    VoicePersonaRow(
+                        selected = state.persona,
+                        onSelect = viewModel::selectPersona,
+                    )
                 }
                 (state.error ?: localError)?.let { error ->
                     Spacer(Modifier.height(14.dp))
@@ -343,11 +417,66 @@ fun VoiceChatScreen(
                 )
             } else {
                 Spacer(Modifier.height(6.dp))
+                // 语光灵瞳：实时相机取景框
+                if (state.visionEyeEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(168.dp)
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.5.dp, palette.gold.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
+                    ) {
+                        CameraEyePreview(
+                            controller = cameraController,
+                            frontLens = state.lensFront,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp)
+                                .glass(shape = CircleShape, level = 0.85f)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(Modifier.size(7.dp).background(palette.accent, CircleShape))
+                            Text(
+                                stringResource(R.string.vision_eye_live),
+                                color = palette.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        IconButton(
+                            onClick = viewModel::flipLens,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                                .glass(shape = CircleShape, level = 0.85f)
+                                .size(34.dp),
+                        ) {
+                            Icon(
+                                LumoIcons.FlipCamera,
+                                contentDescription = stringResource(R.string.vision_eye_flip),
+                                tint = palette.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    VoiceOrb(active = speakingNow, connected = true, size = 96.dp, amplitude = level, palette = palette)
+                    VoiceOrb(
+                        active = speakingNow,
+                        connected = true,
+                        size = if (state.visionEyeEnabled) 64.dp else 96.dp,
+                        amplitude = level,
+                        palette = palette,
+                    )
                     Spacer(Modifier.height(8.dp))
                     Column(
                         modifier = Modifier
@@ -361,12 +490,24 @@ fun VoiceChatScreen(
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                         )
-                        Text(
-                            stringResource(R.string.voice_duration, formatDuration(state.durationSec)),
-                            color = palette.textDim,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                stringResource(R.string.voice_duration, formatDuration(state.durationSec)),
+                                color = palette.textDim,
+                                fontSize = 12.sp,
+                            )
+                            if (state.turnCount > 0) {
+                                TextButton(
+                                    onClick = { viewModel.saveTranscriptNow { id -> onOpenChat(id) } },
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Text(stringResource(R.string.voice_save_chat), fontSize = 11.sp, color = palette.gold)
+                                }
+                            }
+                        }
                         VoiceEnginePill(
                             state = state,
                             palette = palette,
@@ -516,12 +657,12 @@ fun VoiceChatScreen(
                             false
                         } else {
                             localError = null
-                            if (state.fallback) speech.start("") else viewModel.pressStart()
+                            if (state.fallback || state.visionEyeEnabled) speech.start("") else viewModel.pressStart()
                             true
                         }
                     },
                     onRelease = {
-                        if (state.fallback) speech.stop() else viewModel.pressEnd()
+                        if (state.fallback || state.visionEyeEnabled) speech.stop() else viewModel.pressEnd()
                     },
                 )
                 Text(
@@ -1018,3 +1159,31 @@ private fun formatDuration(seconds: Int): String {
     val s = seconds % 60
     return "%02d:%02d".format(m, s)
 }
+
+@Composable
+private fun VoicePersonaRow(
+    selected: VoicePersonaId,
+    onSelect: (VoicePersonaId) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        val items = listOf(
+            VoicePersonaId.DEFAULT to R.string.voice_persona_default,
+            VoicePersonaId.ENGLISH_COACH to R.string.voice_persona_english,
+            VoicePersonaId.TECH_INTERVIEWER to R.string.voice_persona_interview,
+            VoicePersonaId.SOCRATIC_MENTOR to R.string.voice_persona_socratic,
+        )
+        items.forEach { (id, labelRes) ->
+            GlassChip(
+                text = stringResource(labelRes),
+                selected = selected == id,
+                onClick = { onSelect(id) },
+            )
+        }
+    }
+}
+

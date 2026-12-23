@@ -1,6 +1,7 @@
 package com.yuguang.lumo.domain
 
 import android.net.Uri
+import com.yuguang.lumo.domain.mindmap.MergeMode
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
 import com.yuguang.lumo.domain.model.ProviderId
@@ -65,6 +66,29 @@ interface ChatRepository {    fun observeConversations(): Flow<List<Conversation
      * 返回 null 表示成功。
      */
     suspend fun switchBranch(conversationId: Long, messageId: Long): String?
+
+    /**
+     * 从指定节点裂变出一条新分支（USER 节点同级分叉，ASSISTANT 节点向下追问）。
+     * 可选覆盖模型，返回 null 表示已开始生成。
+     */
+    suspend fun forkFromNode(
+        conversationId: Long,
+        nodeId: Long,
+        text: String,
+        modelOverride: String? = null,
+    ): String?
+
+    /**
+     * 将两条平行分支进行融合或对比，在安全祖先节点下长出新分支。
+     * 返回 null 表示已开始生成。
+     */
+    suspend fun mergeBranches(
+        conversationId: Long,
+        branchALeafId: Long,
+        branchBLeafId: Long,
+        mode: MergeMode,
+        userInstruction: String = "",
+    ): String?
 
     fun stop(conversationId: Long)
 }

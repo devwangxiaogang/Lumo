@@ -108,6 +108,8 @@ import com.yuguang.lumo.R
 import com.yuguang.lumo.data.ChatExporter
 import com.yuguang.lumo.data.local.ChatMediaStore
 import com.yuguang.lumo.domain.ChatCommand
+import com.yuguang.lumo.domain.artifact.ExtractedArtifact
+import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
 import com.yuguang.lumo.domain.model.MessageStatus
@@ -158,9 +160,14 @@ fun ChatScreen(
     onOpenSection: (AppSection) -> Unit = {},
     onOpenConversation: (Long) -> Unit = {},
     onSeedTranslate: (String) -> Unit = {},
+    onOpenWorkshop: () -> Unit = {},
+    onOpenArtifactLive: () -> Unit = {},
+    onOpenMindMap: (Long) -> Unit = {},
+    onOpenCouncil: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -178,7 +185,7 @@ fun ChatScreen(
     var showCommands by remember { mutableStateOf(false) }
     // 1.3 分支：被编辑的用户消息（弹窗预填原文）。
     var editing by remember { mutableStateOf<ChatMessage?>(null) }
-    // 无参指令（/voice、/new、/help）点选后直接执行，带参指令只回填模板等用户补全。
+    // 无参指令（/voice、/new、/help、/tree）点选后直接执行，带参指令只回填模板等用户补全。
     val applyCommand: (String) -> Unit = { template ->
         viewModel.updateInput(template)
         if (!template.endsWith(" ")) viewModel.submit()
@@ -251,6 +258,10 @@ fun ChatScreen(
                 ChatNav.Voice -> onOpenSection(AppSection.VoiceChat)
                 ChatNav.Help -> showCommands = true
                 ChatNav.PickModel -> showModels = true
+                ChatNav.Workshop -> onOpenWorkshop()
+                ChatNav.ArtifactLive -> onOpenArtifactLive()
+                is ChatNav.MindMap -> onOpenMindMap(event.conversationId)
+                ChatNav.Council -> onOpenCouncil()
             }
         }
     }
@@ -308,12 +319,50 @@ fun ChatScreen(
                             Spacer(Modifier.width(4.dp))
                             TierBadge(tier = SpeechTier.FREE)
                         }
+                        if (state.messages.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onOpenMindMap(conversation.id) },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    LumoIcons.MindMap,
+                                    contentDescription = stringResource(R.string.mindmap_title),
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
                     }
                     Box {
                         IconButton(onClick = { showMore = true }) {
                             Icon(LumoIcons.More, contentDescription = stringResource(R.string.more_actions))
                         }
                         DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                            if (conversation != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.mindmap_title)) },
+                                    leadingIcon = { Icon(LumoIcons.MindMap, contentDescription = null) },
+                                    onClick = {
+                                        showMore = false
+                                        onOpenMindMap(conversation.id)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.council_title)) },
+                                leadingIcon = { Icon(LumoIcons.Council, contentDescription = null) },
+                                onClick = {
+                                    showMore = false
+                                    onOpenCouncil()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.workshop_title)) },
+                                leadingIcon = { Icon(LumoIcons.Craft, contentDescription = null) },
+                                onClick = {
+                                    showMore = false
+                                    onOpenWorkshop()
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.persona_title)) },
                                 leadingIcon = { Icon(LumoIcons.Person, contentDescription = null) },
@@ -330,8 +379,10 @@ fun ChatScreen(
                                     onOpenSettings()
                                 },
                             )
-                            // 深度思考只对免费车道显示：豆包侧思考由模型默认行为决定。
-                            if (state.conversation?.provider == ProviderId.FREE) {
+                            // 深度思考对免费车道与 Gemini 原生车道显示（控制 thinking_level）。
+                            if (state.conversation?.provider == ProviderId.FREE ||
+                                state.conversation?.provider == ProviderId.GEMINI
+                            ) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.thinking_toggle)) },
                                     leadingIcon = {
@@ -501,6 +552,8 @@ fun ChatScreen(
                                 }
                             },
                             onPreview = { previewPath = it },
+                            onRunArtifact = { artifact -> viewModel.openArtifact(artifact, message.id) },
+                            onSaveArtifact = { artifact -> viewModel.saveArtifact(artifact, message.id) },
                         )
                     }
                 }
@@ -598,6 +651,60 @@ fun ChatScreen(
             conversation = conversation,
             messages = state.messages,
             onDismiss = { showUsage = false },
+        )
+    }
+    pendingApproval?.let { req ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) },
+            title = { Text(stringResource(R.string.mcp_approval_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.mcp_approval_server, req.serverName),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        stringResource(R.string.mcp_approval_tool, req.toolName),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        stringResource(R.string.mcp_approval_args),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 160.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            req.argumentsJson.ifBlank { "{}" }.take(1_200),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) },
+                        ) { Text(stringResource(R.string.mcp_approval_deny)) }
+                        TextButton(
+                            onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.TRUST_CONVERSATION) },
+                        ) { Text(stringResource(R.string.mcp_approval_trust)) }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.ALLOW_ONCE) },
+                ) { Text(stringResource(R.string.mcp_approval_once)) }
+            },
         )
     }
 }
@@ -1292,6 +1399,8 @@ private fun MessageBubble(
     onSpeak: () -> Unit,
     onCopy: () -> Unit,
     onPreview: (String) -> Unit,
+    onRunArtifact: ((ExtractedArtifact) -> Unit)? = null,
+    onSaveArtifact: ((ExtractedArtifact) -> Unit)? = null,
 ) {
     val isUser = message.role == Role.USER
     val failed = message.status == MessageStatus.FAILED
@@ -1411,6 +1520,8 @@ private fun MessageBubble(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     // 只有正在生成的这一条需要增量解析；历史消息保持一次性解析。
                                     streaming = message.status == MessageStatus.STREAMING,
+                                    onRunArtifact = onRunArtifact,
+                                    onSaveArtifact = onSaveArtifact,
                                 )
                             }
                         }

@@ -1,0 +1,58 @@
+<resources>
+    <!-- 思绪画卷 / 平行时空合流 / 记忆星图 -->
+    <string name="mindmap_title">思绪画卷</string>
+    <string name="mindmap_title_arcane">星图裂变</string>
+    <string name="mindmap_stats">%1$d 节点 · %2$d 分支 · %3$d 造物</string>
+    <string name="mindmap_fit_all">适配全图</string>
+    <string name="mindmap_center_active">回到当前</string>
+    <string name="mindmap_merge_mode">双枝合流</string>
+    <string name="mindmap_merge_exit">退出合流</string>
+    <string name="mindmap_merge_hint_a">请点选第一条平行分支（分支 A）</string>
+    <string name="mindmap_merge_hint_b">已选 A，请点选另一条平行分支（分支 B）</string>
+    <string name="mindmap_merge_ready">已选两条平行分支，点击确认合流</string>
+    <string name="mindmap_merge_open_sheet">开始合流</string>
+    <string name="mindmap_merge_same_branch">请选择两条互不为祖先的平行分支</string>
+    <string name="mindmap_merge_title">平行时空合流</string>
+    <string name="mindmap_merge_branch_a">分支 A</string>
+    <string name="mindmap_merge_branch_b">分支 B</string>
+    <string name="mindmap_merge_artifact_badge">检测到造物：将融合为单个离线微应用</string>
+    <string name="mindmap_merge_mode_synthesize">精华融合</string>
+    <string name="mindmap_merge_mode_compare">差异对比</string>
+    <string name="mindmap_merge_instruction_hint">可选：补充合流方向或保留重点…</string>
+    <string name="mindmap_merge_confirm">发起合流</string>
+    <string name="mindmap_empty_title">画卷尚空</string>
+    <string name="mindmap_empty_body">先在对话里发出第一句话，这里会自动铺展你的思考枝干。</string>
+    <string name="mindmap_role_user">你</string>
+    <string name="mindmap_role_assistant">语光</string>
+    <string name="mindmap_role_other">系统</string>
+    <string name="mindmap_tokens">%1$d tokens</string>
+    <string name="mindmap_active_badge">当前路径</string>
+    <string name="mindmap_action_switch">切换至此</string>
+    <string name="mindmap_action_fork">从此裂变</string>
+    <string name="mindmap_action_run_artifact">运行造物</string>
+    <string name="mindmap_action_set_merge">设为合流分支</string>
+    <string name="mindmap_fork_title">从此节点裂变新分支</string>
+    <string name="mindmap_fork_note">保留原分支完整不变，可顺便切换另一模型探索新解法。</string>
+    <string name="mindmap_fork_prompt_hint">输入你想追问或尝试的新方向…</string>
+    <string name="mindmap_fork_model_label">模型（可选）</string>
+    <string name="mindmap_fork_send">裂变发送</string>
+    <string name="mindmap_busy">当前会话正在生成，请稍候</string>
+    <string name="mindmap_node_empty">（空白或造物节点）</string>
+
+    <string name="memory_map_title">记忆星图</string>
+    <string name="memory_map_entry">星图视图</string>
+    <string name="memory_map_entry_sub">在 2D 画布上探索跨会话记忆星团与关联</string>
+    <string name="memory_map_center_lumos">語光·忆</string>
+    <string name="memory_map_center_arcane">星枢</string>
+    <string name="memory_map_unlinked">散落记忆</string>
+    <string name="memory_map_hub_count">%1$d 条记忆</string>
+    <string name="memory_map_empty_title">星海尚寂</string>
+    <string name="memory_map_empty_body">开启「长期记忆」并完成几轮对话，或手动添加记忆条目后，这里会点亮你的专属星图。</string>
+    <string name="memory_map_go_memory">前往记忆设置</string>
+    <string name="memory_map_enable">启用此记忆</string>
+    <string name="memory_map_open_chat">打开源对话</string>
+    <string name="memory_map_open_tree">打开思绪画卷</string>
+
+    <string name="cmd_tree">思绪画卷</string>
+    <string name="cmd_tree_detail">展开当前会话的 2D 分支树与平行合流</string>
+</resources>

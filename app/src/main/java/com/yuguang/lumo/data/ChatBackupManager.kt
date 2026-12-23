@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.yuguang.lumo.data.local.AppDatabase
+import com.yuguang.lumo.data.local.ArtifactEntity
 import com.yuguang.lumo.data.local.AttachmentDao
 import com.yuguang.lumo.data.local.AttachmentEntity
 import com.yuguang.lumo.data.local.ChatMediaStore
@@ -90,6 +91,16 @@ class ChatBackupManager @Inject constructor(
                             },
                         )
                     },
+                )
+            },
+            artifacts = database.artifactDao().all().map { artifact ->
+                BackupArtifact(
+                    title = artifact.title,
+                    kind = artifact.kind,
+                    code = artifact.code,
+                    pinned = artifact.pinned,
+                    createdAt = artifact.createdAt,
+                    updatedAt = artifact.updatedAt,
                 )
             },
         )
@@ -260,6 +271,23 @@ class ChatBackupManager @Inject constructor(
                 val leaf = idMap[conversation.leafMessageId] ?: lastMessageId
                 if (leaf > 0L) conversationDao.setLeaf(conversationId, leaf)
             }
+            val artifactDao = database.artifactDao()
+            backup.artifacts.forEach { artifact ->
+                if (artifact.code.isNotBlank()) {
+                    artifactDao.insert(
+                        ArtifactEntity(
+                            title = artifact.title.ifBlank { artifact.kind },
+                            kind = artifact.kind,
+                            code = artifact.code,
+                            conversationId = 0L,
+                            messageId = 0L,
+                            pinned = artifact.pinned,
+                            createdAt = artifact.createdAt,
+                            updatedAt = artifact.updatedAt,
+                        ),
+                    )
+                }
+            }
             backup.conversations.size
         }
 
@@ -300,6 +328,18 @@ class ChatBackupManager @Inject constructor(
         val version: Int = 1,
         val exportedAt: Long,
         val conversations: List<BackupConversation> = emptyList(),
+        /** 造物阁离线微应用（v7 起可选字段，兼容旧备份）。 */
+        val artifacts: List<BackupArtifact> = emptyList(),
+    )
+
+    @Serializable
+    private data class BackupArtifact(
+        val title: String,
+        val kind: String,
+        val code: String,
+        val pinned: Boolean = false,
+        val createdAt: Long = 0L,
+        val updatedAt: Long = 0L,
     )
 
     @Serializable

@@ -142,6 +142,8 @@ fun ConversationListScreen(
     onNavigate: (AppSection) -> Unit,
     onOpenBackup: () -> Unit,
     onOpenArena: () -> Unit = {},
+    onOpenWorkshop: () -> Unit = {},
+    onOpenMemoryMap: () -> Unit = {},
     viewModel: ConversationListViewModel = hiltViewModel(),
 ) {
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
@@ -213,6 +215,8 @@ fun ConversationListScreen(
                         },
                         onOpenSettings = { onNavigate(AppSection.Settings) },
                         onOpenBackup = onOpenBackup,
+                        onOpenWorkshop = onOpenWorkshop,
+                        onOpenMemoryMap = onOpenMemoryMap,
                     )
                 }
 
@@ -429,9 +433,11 @@ private fun HomeHeader(
     onToggleSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenWorkshop: () -> Unit,
+    onOpenMemoryMap: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // 两行版式：第一行印 + 诗，第二行日期 + 搜索 + 「我」。
+    // 两行版式：第一行印 + 诗，第二行日期 + 造物阁 + 搜索 + 「我」。
     // 原来搜索独占一行，竖向白白吃掉 48dp，首屏少半张会话卡。
     Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -455,6 +461,22 @@ private fun HomeHeader(
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
                 modifier = Modifier.weight(1f),
             )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .glass(shape = CircleShape, tone = GlassTone.Paper, level = 0.7f),
+                contentAlignment = Alignment.Center,
+            ) {
+                IconButton(onClick = onOpenWorkshop, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = LumoIcons.Craft,
+                        contentDescription = stringResource(R.string.workshop_title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             SearchGlassButton(onOpen = onToggleSearch, size = 34.dp, active = searchOpen)
             Spacer(Modifier.width(8.dp))
             Box {
@@ -488,6 +510,22 @@ private fun HomeHeader(
                                 .glass(shape = RoundedCornerShape(18.dp), tone = GlassTone.Paper, level = 1f)
                                 .padding(vertical = 6.dp),
                         ) {
+                            ProfileMenuRow(
+                                icon = LumoIcons.Craft,
+                                label = stringResource(R.string.workshop_title),
+                            ) {
+                                menuOpen = false
+                                onOpenWorkshop()
+                            }
+                            InkDivider(Modifier.padding(horizontal = 14.dp))
+                            ProfileMenuRow(
+                                icon = LumoIcons.Sparkles,
+                                label = stringResource(R.string.memory_map_title),
+                            ) {
+                                menuOpen = false
+                                onOpenMemoryMap()
+                            }
+                            InkDivider(Modifier.padding(horizontal = 14.dp))
                             ProfileMenuRow(
                                 icon = LumoIcons.Settings,
                                 label = stringResource(R.string.section_settings),

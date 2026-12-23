@@ -1259,6 +1259,7 @@ private fun DangerSection(
 @Composable
 fun MemoryScreen(
     onBack: () -> Unit,
+    onOpenMemoryMap: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val snackbar = remember { SnackbarHostState() }
@@ -1297,6 +1298,12 @@ fun MemoryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                InkDivider(alpha = 0.45f)
+                SettingsRow(
+                    title = stringResource(R.string.memory_map_entry),
+                    subtitle = stringResource(R.string.memory_map_entry_sub),
+                    onClick = onOpenMemoryMap,
+                )
             }
             if (viewModel.memoryOn) {
                 SettingsGroup(stringResource(R.string.memory_add), mark = "数") {

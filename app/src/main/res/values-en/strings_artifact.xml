@@ -1,0 +1,64 @@
+<resources>
+    <!-- Workshop / Live Artifacts -->
+    <string name="workshop_title">Workshop</string>
+    <string name="workshop_subtitle">Offline sandbox · Interactive mini-apps</string>
+    <string name="workshop_filter_all">All</string>
+    <string name="workshop_filter_html">HTML</string>
+    <string name="workshop_filter_svg">SVG</string>
+    <string name="workshop_filter_mermaid">Diagrams</string>
+    <string name="workshop_search_hint">Search artifact title or code…</string>
+    <string name="workshop_empty_title">No saved artifacts yet</string>
+    <string name="workshop_empty_body">Type /app in any chat to build an interactive tool, or tap Run and Save on any HTML / SVG / Mermaid reply card.</string>
+    <string name="workshop_try_templates">Starter ideas</string>
+    <string name="workshop_tpl_mortgage">Mortgage Calc</string>
+    <string name="workshop_tpl_mortgage_prompt">An interactive mortgage calculator comparing equal principal+interest vs equal principal, with prepayment sliders and live canvas charts</string>
+    <string name="workshop_tpl_pomodoro">Zen Pomodoro</string>
+    <string name="workshop_tpl_pomodoro_prompt">A serene Pomodoro timer mini-app with a circular countdown animation, focus/break toggle, custom duration, and local session stats</string>
+    <string name="workshop_tpl_2048">Classic 2048</string>
+    <string name="workshop_tpl_2048_prompt">A refined 2048 puzzle game supporting touch swipes and directional buttons, live score, local high score persistence, and one-step undo</string>
+
+    <string name="artifact_default_title">Untitled Artifact</string>
+    <string name="artifact_kind_html">Mini-App</string>
+    <string name="artifact_kind_svg">Vector</string>
+    <string name="artifact_kind_mermaid">Diagram</string>
+    <string name="artifact_run">Run</string>
+    <string name="artifact_save">Save</string>
+    <string name="artifact_saved">Saved</string>
+    <string name="artifact_saved_toast">Saved to Workshop</string>
+    <string name="artifact_weaving">Weaving artifact…</string>
+    <string name="artifact_show_code">Show code</string>
+    <string name="artifact_hide_code">Hide code</string>
+    <string name="artifact_stage_title">Live Canvas</string>
+    <string name="artifact_stage_empty">No active artifact</string>
+    <string name="artifact_offline_badge">Offline sandbox · No external network</string>
+    <string name="artifact_mode_preview">Preview</string>
+    <string name="artifact_mode_source">Source</string>
+    <string name="artifact_reload">Reload</string>
+    <string name="artifact_pin_shortcut">Add to Home</string>
+    <string name="artifact_shortcut_requested">Shortcut requested</string>
+    <string name="artifact_shortcut_unsupported">Home screen shortcuts not supported</string>
+    <string name="artifact_shortcut_save_first">Save this artifact before pinning it to Home</string>
+    <string name="artifact_export_html">Export HTML</string>
+    <string name="artifact_export_done">Artifact HTML exported</string>
+    <string name="artifact_export_failed">Export failed</string>
+    <string name="artifact_copy_code">Copy code</string>
+    <string name="artifact_copied_code">Code copied</string>
+    <string name="artifact_open_chat">Open source chat</string>
+    <string name="artifact_pin_top">Pin</string>
+    <string name="artifact_unpin_top">Unpin</string>
+    <string name="artifact_rename">Rename</string>
+    <string name="artifact_rename_title">Rename Artifact</string>
+    <string name="artifact_delete_title">Delete Artifact</string>
+    <string name="artifact_delete_body">Remove "%1$s" from Workshop? This cannot be undone.</string>
+    <string name="artifact_console_errors">Sandbox console (%1$d)</string>
+    <string name="artifact_iterate_hint">Tweak this artifact in one line…</string>
+    <string name="artifact_iterate_send">Update</string>
+
+    <string name="cmd_app">Workshop</string>
+    <string name="cmd_app_detail">Build an offline interactive mini-app, or open Workshop</string>
+
+    <string name="artifact_build_prompt">Please build a complete, self-contained offline interactive mini-app for mobile: %1$s\n\nRequirements:\n1. Output ONE complete ```html code block with inline CSS and vanilla JS only. No external CDNs, fonts, images, or network requests.\n2. Style with Lumo theme CSS variables (with fallbacks): var(--lumo-bg, #F2EADA), var(--lumo-surface, #FAF5EA), var(--lumo-surface-variant, #EDE6D6), var(--lumo-ink, #232A26), var(--lumo-sub, #4C574F), var(--lumo-primary, #35626E), var(--lumo-cinnabar, #B23A2E), var(--lumo-gold, #B08A4A), var(--lumo-outline, #D9D2C0).\n3. Include a clear &lt;title&gt;, touch-friendly responsive mobile layout, and polished interactive feedback.</string>
+    <string name="artifact_iterate_prompt">Please modify the existing artifact "%1$s" as requested: %2$s\n\nOutput the complete updated self-contained ```html code block only (no external CDNs/requests; keep using var(--lumo-*) CSS variables and preserve working features).\n\nCurrent source:\n```html\n%3$s\n```</string>
+    <string name="artifact_iterate_svg_prompt">Please modify the existing SVG vector "%1$s" as requested: %2$s\n\nOutput the complete updated ```svg code block.\n\nCurrent source:\n```svg\n%3$s\n```</string>
+    <string name="artifact_iterate_mermaid_prompt">Please modify the existing diagram "%1$s" as requested: %2$s\n\nOutput the complete updated ```mermaid code block.\n\nCurrent source:\n```mermaid\n%3$s\n```</string>
+</resources>

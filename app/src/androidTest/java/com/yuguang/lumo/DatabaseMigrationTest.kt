@@ -12,6 +12,7 @@ import com.yuguang.lumo.data.local.MIGRATION_2_3
 import com.yuguang.lumo.data.local.MIGRATION_3_4
 import com.yuguang.lumo.data.local.MIGRATION_4_5
 import com.yuguang.lumo.data.local.MIGRATION_5_6
+import com.yuguang.lumo.data.local.MIGRATION_6_7
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -28,7 +29,7 @@ import java.io.File
  * 这里用 [MigrationTestHelper] 以导出的 schema 为基准，逐条旧版本升级到当前版本。
  *
  * 断言的重点不是「SQL 跑完了」，而是「用户的历史还在」：
- * 消息条数、分支单链、叶子游标、FTS 回填、附件与擂台表结构。
+ * 消息条数、分支单链、叶子游标、FTS 回填、附件、擂台与造物表结构。
  */
 @RunWith(AndroidJUnit4::class)
 class DatabaseMigrationTest {
@@ -42,7 +43,7 @@ class DatabaseMigrationTest {
         AppDatabase::class.java,
     )
 
-    private val allMigrations = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+    private val allMigrations = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
     @Test
     fun migrate3ToCurrentBuildsChainAndKeepsFts() {
@@ -162,7 +163,7 @@ class DatabaseMigrationTest {
             )
         }
 
-        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_5_6)
+        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_5_6, MIGRATION_6_7)
 
         db.query("SELECT parentId FROM messages WHERE id = 1").use { cursor ->
             assertTrue(cursor.moveToFirst())
@@ -172,9 +173,40 @@ class DatabaseMigrationTest {
             assertTrue(cursor.moveToFirst())
             assertEquals(1L, cursor.getLong(0))
         }
-        // 擂台表存在且为空，且不污染消息表。
+        // 擂台与 v7 全部新表存在且为空，且不污染消息表。
         assertEquals(0, count(db, "arena_runs"))
         assertEquals(0, count(db, "arena_outputs"))
+        assertEquals(0, count(db, "artifacts"))
+        assertEquals(0, count(db, "council_sessions"))
+        assertEquals(0, count(db, "council_entries"))
+        assertEquals(0, count(db, "mcp_servers"))
+        assertEquals(0, count(db, "knowledge_docs"))
+        assertEquals(0, count(db, "knowledge_chunks"))
+        assertEquals(1, count(db, "messages"))
+    }
+
+    @Test
+    fun migrate6ToCurrentAddsArtifactsTable() {
+        helper.createDatabase(DB, 6).use { db ->
+            db.execSQL(
+                "INSERT INTO conversations (id, title, provider, model, systemPrompt, updatedAt, pinned, thinking, leafMessageId) " +
+                    "VALUES (1, 'v6 会话', 'DEEPSEEK', 'deepseek-flash', '人设', 100, 0, 0, 1)",
+            )
+            db.execSQL(
+                "INSERT INTO messages (id, conversationId, role, content, reasoning, status, error, createdAt, " +
+                    "promptTokens, completionTokens, toolTrace, parentId) " +
+                    "VALUES (1, 1, 'USER', 'v6 keep me', '', 'DONE', '', 10, 3, 4, '', 0)",
+            )
+        }
+
+        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_6_7)
+
+        assertEquals(0, count(db, "artifacts"))
+        assertEquals(0, count(db, "council_sessions"))
+        assertEquals(0, count(db, "council_entries"))
+        assertEquals(0, count(db, "mcp_servers"))
+        assertEquals(0, count(db, "knowledge_docs"))
+        assertEquals(0, count(db, "knowledge_chunks"))
         assertEquals(1, count(db, "messages"))
     }
 

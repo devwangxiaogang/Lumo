@@ -83,13 +83,19 @@ class PhotoTranslator @Inject constructor(
         }
     }
 
-    /** 挑一个视觉模型：免费档用公共池，收费档按豆包 → DeepSeek 顺序。 */
+    /** 挑一个视觉模型：免费档用公共池，收费档按 Gemini → 豆包 → DeepSeek 顺序。 */
     private suspend fun pickModel(): Pick {
         val speech = settingsRepository.speech()
         val freeLane = speech.tier == SpeechTier.FREE
         // 免费档与「没有填写任何收费 Key」时都走免费池，避免让用户卡在申请 Key 上。
+        val gemini = settingsRepository.get(ProviderId.GEMINI)
         val doubao = settingsRepository.get(ProviderId.DOUBAO)
         val deepseek = settingsRepository.get(ProviderId.DEEPSEEK)
+        if (!freeLane && gemini.apiKey.isNotBlank()) {
+            val fallback = gemini.model.ifBlank { ProviderId.GEMINI.defaultModel }
+            val chosen = pickVision(ProviderId.GEMINI, fallback)
+            return Pick(ProviderId.GEMINI, chosen, gemini.apiKey, gemini.baseUrl)
+        }
         if (!freeLane && doubao.apiKey.isNotBlank()) {
             val fallback = doubao.model.ifBlank { ProviderId.DOUBAO.defaultModel }
             val chosen = pickVision(ProviderId.DOUBAO, fallback)
