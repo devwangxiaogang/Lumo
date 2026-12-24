@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,7 +85,7 @@ fun McpScreen(
                         editing = null
                         showEditor = true
                     }) {
-                        Text(stringResource(R.string.mcp_add))
+                        Text(stringResource(R.string.mcp_add), maxLines = 1)
                     }
                 },
             )
@@ -92,7 +95,8 @@ fun McpScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -159,7 +163,12 @@ fun McpScreen(
             onDismissRequest = { showEditor = false },
             title = { Text(stringResource(if (current == null) R.string.mcp_add else R.string.mcp_edit)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -215,6 +224,7 @@ private fun McpServerCard(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
+    val compactPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -239,25 +249,51 @@ private fun McpServerCard(
             Text(server.lastError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = server.tools.isNotEmpty()) { expanded = !expanded }
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 stringResource(R.string.mcp_tools_count, server.tools.size),
                 style = MaterialTheme.typography.labelMedium,
                 color = LocalLumoPalette.current.gold,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { expanded = !expanded },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            if (syncing) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            } else {
-                TextButton(onClick = onRefresh) { Text(stringResource(R.string.mcp_refresh)) }
+            if (server.tools.isNotEmpty()) {
+                Icon(
+                    imageVector = LumoIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = LocalLumoPalette.current.gold,
+                    modifier = Modifier.size(16.dp),
+                )
             }
-            TextButton(onClick = onEdit) { Text(stringResource(R.string.mcp_edit)) }
-            TextButton(onClick = onDelete) { Text(stringResource(R.string.mcp_delete), color = MaterialTheme.colorScheme.error) }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+        ) {
+            if (syncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.padding(horizontal = 8.dp).size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                TextButton(onClick = onRefresh, contentPadding = compactPadding) {
+                    Text(stringResource(R.string.mcp_refresh), maxLines = 1)
+                }
+            }
+            TextButton(onClick = onEdit, contentPadding = compactPadding) {
+                Text(stringResource(R.string.mcp_edit), maxLines = 1)
+            }
+            TextButton(onClick = onDelete, contentPadding = compactPadding) {
+                Text(stringResource(R.string.mcp_delete), color = MaterialTheme.colorScheme.error, maxLines = 1)
+            }
         }
         AnimatedVisibility(visible = expanded && server.tools.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

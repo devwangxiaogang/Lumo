@@ -5,6 +5,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -178,7 +179,9 @@ fun AiApp(
             NavHost(
                 navController = nav,
                 startDestination = Routes.Conversations,
-                modifier = Modifier.padding(inner),
+                modifier = Modifier
+                    .padding(inner)
+                    .consumeWindowInsets(inner),
                 enterTransition = { spec.enter },
                 exitTransition = { spec.exit },
                 popEnterTransition = { spec.popEnter },

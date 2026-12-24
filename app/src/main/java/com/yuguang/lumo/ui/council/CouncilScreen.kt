@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -23,7 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +74,7 @@ import com.yuguang.lumo.ui.components.GlassChip
 import com.yuguang.lumo.ui.components.GlassTopBar
 import com.yuguang.lumo.ui.components.SealBadge
 import com.yuguang.lumo.ui.components.glass
+import com.yuguang.lumo.ui.localizedSummary
 import com.yuguang.lumo.ui.model.ModelPickerDialog
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import com.yuguang.lumo.ui.theme.LumoIcons
@@ -101,8 +109,11 @@ fun CouncilScreen(
                 onBack = onBack,
                 actions = {
                     if (state.activeSession != null) {
-                        TextButton(onClick = viewModel::newSession) {
-                            Text(stringResource(R.string.council_new_session))
+                        TextButton(
+                            onClick = viewModel::newSession,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(stringResource(R.string.council_new_session), maxLines = 1)
                         }
                     }
                     IconButton(onClick = { showHistory = true }) {
@@ -173,14 +184,17 @@ fun CouncilScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "${stringResource(R.string.council_judge_label)}：${state.judgeModel}",
+                                "${stringResource(R.string.council_judge_label)}：${state.judgeProvider.localizedSummary(state.judgeModel)}",
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { pickingJudge = true }) {
-                                Text(stringResource(R.string.council_pick_model))
+                            TextButton(
+                                onClick = { pickingJudge = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(stringResource(R.string.council_pick_model), maxLines = 1)
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -190,7 +204,7 @@ fun CouncilScreen(
                         ) {
                             Icon(LumoIcons.Council, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.council_start))
+                            Text(stringResource(R.string.council_start), maxLines = 1)
                         }
                     }
                 }
@@ -207,8 +221,11 @@ fun CouncilScreen(
                             modifier = Modifier.weight(1f),
                         )
                         if (state.seats.size < 4) {
-                            TextButton(onClick = viewModel::addSeat) {
-                                Text(stringResource(R.string.council_add_seat))
+                            TextButton(
+                                onClick = viewModel::addSeat,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(stringResource(R.string.council_add_seat), maxLines = 1)
                             }
                         }
                     }
@@ -230,7 +247,15 @@ fun CouncilScreen(
             val grouped = remember(session.entries) {
                 session.entries.groupBy { it.round }.toSortedMap()
             }
+            val listState = rememberLazyListState()
+            val totalItems = 1 + grouped.size + session.entries.size
+            LaunchedEffect(session.entries.size) {
+                if (session.entries.isNotEmpty() && totalItems > 1) {
+                    listState.animateScrollToItem(totalItems - 1)
+                }
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
@@ -333,7 +358,13 @@ fun CouncilScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         state.sessions.take(12).forEach { s ->
                             Row(
                                 modifier = Modifier
@@ -352,8 +383,15 @@ fun CouncilScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = { viewModel.deleteSession(s.id) }) {
-                                    Text(stringResource(R.string.council_delete), color = MaterialTheme.colorScheme.error)
+                                TextButton(
+                                    onClick = { viewModel.deleteSession(s.id) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        stringResource(R.string.council_delete),
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                         }
@@ -402,8 +440,15 @@ private fun SeatEditorCard(
                 modifier = Modifier.weight(1f),
             )
             if (canRemove) {
-                TextButton(onClick = onRemove) {
-                    Text(stringResource(R.string.council_remove_seat), color = MaterialTheme.colorScheme.error)
+                TextButton(
+                    onClick = onRemove,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.council_remove_seat),
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -420,7 +465,7 @@ private fun SeatEditorCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GlassChip(
-                text = seat.model,
+                text = seat.provider.localizedSummary(seat.model),
                 selected = true,
                 onClick = onPickModel,
                 modifier = Modifier.weight(1f),
@@ -492,11 +537,11 @@ private fun CouncilEntryCard(
             if (entry.status == MessageStatus.STREAMING) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
             } else if (entry.content.isNotBlank()) {
-                IconButton(onClick = onPlayFromHere, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = onPlayFromHere, modifier = Modifier.size(36.dp)) {
                     Icon(
                         LumoIcons.Speaker,
                         contentDescription = stringResource(R.string.council_podcast_play),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                         tint = if (speakingNow) palette.gold else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -532,6 +577,8 @@ private fun CouncilControlBar(
     onGenerateBoard: () -> Unit,
 ) {
     val palette = LocalLumoPalette.current
+    val compactBtnPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+    val compactTextPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -547,7 +594,7 @@ private fun CouncilControlBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.gold.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val activeName = state.activeSession?.entries
@@ -560,11 +607,15 @@ private fun CouncilControlBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                TextButton(onClick = onNextSpeaker) {
-                    Text(stringResource(R.string.council_podcast_next))
+                TextButton(onClick = onNextSpeaker, contentPadding = compactTextPadding) {
+                    Text(stringResource(R.string.council_podcast_next), maxLines = 1)
                 }
-                TextButton(onClick = onTogglePodcast) {
-                    Text(stringResource(R.string.council_podcast_stop), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = onTogglePodcast, contentPadding = compactTextPadding) {
+                    Text(
+                        stringResource(R.string.council_podcast_stop),
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -574,15 +625,15 @@ private fun CouncilControlBar(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (state.isStreaming) {
-                OutlinedButton(onClick = onStop) {
-                    Text(stringResource(R.string.council_stop), fontSize = 12.sp)
+                OutlinedButton(onClick = onStop, contentPadding = compactBtnPadding) {
+                    Text(stringResource(R.string.council_stop), fontSize = 12.sp, maxLines = 1)
                 }
             } else {
-                FilledTonalButton(onClick = onVerdict) {
-                    Text(stringResource(R.string.council_verdict_btn), fontSize = 12.sp)
+                FilledTonalButton(onClick = onVerdict, contentPadding = compactBtnPadding) {
+                    Text(stringResource(R.string.council_verdict_btn), fontSize = 12.sp, maxLines = 1)
                 }
             }
-            OutlinedButton(onClick = onTogglePodcast) {
+            OutlinedButton(onClick = onTogglePodcast, contentPadding = compactBtnPadding) {
                 Icon(LumoIcons.Speaker, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
@@ -590,11 +641,13 @@ private fun CouncilControlBar(
                         if (state.podcastPlaying) R.string.council_podcast_stop else R.string.council_podcast_play,
                     ),
                     fontSize = 12.sp,
+                    maxLines = 1,
                 )
             }
             OutlinedButton(
                 onClick = onGenerateBoard,
                 enabled = !state.generatingBoard && !state.isStreaming,
+                contentPadding = compactBtnPadding,
             ) {
                 if (state.generatingBoard) {
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -607,6 +660,7 @@ private fun CouncilControlBar(
                         if (state.generatingBoard) R.string.council_generating_board else R.string.council_decision_board,
                     ),
                     fontSize = 12.sp,
+                    maxLines = 1,
                 )
             }
         }
@@ -620,13 +674,18 @@ private fun CouncilControlBar(
                 onValueChange = onInterjectionChange,
                 placeholder = { Text(stringResource(R.string.council_interjection_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = { if (!state.isStreaming) onNextRound() },
+                ),
                 modifier = Modifier.weight(1f),
             )
             Button(
                 onClick = onNextRound,
                 enabled = !state.isStreaming,
+                contentPadding = compactBtnPadding,
             ) {
-                Text(stringResource(R.string.council_next_round), fontSize = 12.sp)
+                Text(stringResource(R.string.council_next_round), fontSize = 12.sp, maxLines = 1)
             }
         }
     }

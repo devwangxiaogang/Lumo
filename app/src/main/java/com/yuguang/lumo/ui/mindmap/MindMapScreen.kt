@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -39,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +71,6 @@ import com.yuguang.lumo.domain.mindmap.MergeMode
 import com.yuguang.lumo.domain.mindmap.MindMapLayoutResult
 import com.yuguang.lumo.domain.mindmap.MindMapNode
 import com.yuguang.lumo.domain.model.Role
-import com.yuguang.lumo.ui.backdrop.BackdropHost
 import com.yuguang.lumo.ui.components.EmptyState
 import com.yuguang.lumo.ui.components.GlassChip
 import com.yuguang.lumo.ui.components.GlassTopBar
@@ -78,7 +79,6 @@ import com.yuguang.lumo.ui.components.glass
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import com.yuguang.lumo.ui.theme.LocalSkin
 import com.yuguang.lumo.ui.theme.LumoIcons
-import com.yuguang.lumo.ui.theme.SceneryCatalog
 import com.yuguang.lumo.ui.theme.Skin
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -137,67 +137,68 @@ fun MindMapScreen(
     val selectedNode = selectedNodeId?.let { nodesById[it] }
     val canMergeTwo = mergeBranchA != null && mergeBranchB != null
 
-    BackdropHost(scene = SceneryCatalog.forRoute("mindmap", skin)) {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbar) },
-            topBar = {
-                GlassTopBar(
-                    title = stringResource(if (arcane) R.string.mindmap_title_arcane else R.string.mindmap_title),
-                    onBack = onBack,
-                )
-            },
-        ) { padding ->
-            if (layout.nodes.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    EmptyState(
-                        icon = LumoIcons.MindMap,
-                        title = stringResource(R.string.mindmap_empty_title),
-                        body = stringResource(R.string.mindmap_empty_body),
-                    )
-                }
-                return@Scaffold
-            }
-
-            BoxWithConstraints(
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            GlassTopBar(
+                title = stringResource(if (arcane) R.string.mindmap_title_arcane else R.string.mindmap_title),
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        if (layout.nodes.isEmpty()) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
+                contentAlignment = Alignment.Center,
             ) {
-                val density = LocalDensity.current
-                val canvasW = with(density) { maxWidth.toPx() }
-                val canvasH = with(density) { maxHeight.toPx() }
-                val unitX = with(density) { UNIT_X_DP.dp.toPx() }
-                val unitY = with(density) { UNIT_Y_DP.dp.toPx() }
-                val nodeW = with(density) { NODE_W_DP.dp.toPx() }
-                val nodeH = with(density) { NODE_H_DP.dp.toPx() }
+                EmptyState(
+                    icon = LumoIcons.MindMap,
+                    title = stringResource(R.string.mindmap_empty_title),
+                    body = stringResource(R.string.mindmap_empty_body),
+                )
+            }
+            return@Scaffold
+        }
 
-                fun centerOnNode(node: MindMapNode, targetScale: Float = 1f) {
-                    zoomScale = targetScale.coerceIn(0.35f, 2.6f)
-                    panOffset = Offset(
-                        x = canvasW * 0.5f - node.x * unitX * zoomScale,
-                        y = canvasH * 0.44f - node.y * unitY * zoomScale,
-                    )
-                }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            val density = LocalDensity.current
+            val canvasW = with(density) { maxWidth.toPx() }
+            val canvasH = with(density) { maxHeight.toPx() }
+            val topReserve = with(density) { 104.dp.toPx() }
+            val unitX = with(density) { UNIT_X_DP.dp.toPx() }
+            val unitY = with(density) { UNIT_Y_DP.dp.toPx() }
+            val nodeW = with(density) { NODE_W_DP.dp.toPx() }
+            val nodeH = with(density) { NODE_H_DP.dp.toPx() }
 
-                fun fitAll() {
-                    val spanX = max(1f, layout.bounds.maxX - layout.bounds.minX) * unitX + nodeW * 1.6f
-                    val spanY = max(1f, layout.bounds.maxY - layout.bounds.minY) * unitY + nodeH * 2.4f
-                    val fit = min(canvasW / spanX, canvasH / spanY).coerceIn(0.35f, 1.35f)
-                    val midX = (layout.bounds.minX + layout.bounds.maxX) * 0.5f * unitX
-                    val midY = (layout.bounds.minY + layout.bounds.maxY) * 0.5f * unitY
-                    zoomScale = fit
-                    panOffset = Offset(
-                        x = canvasW * 0.5f - midX * fit,
-                        y = canvasH * 0.46f - midY * fit,
-                    )
-                }
+            fun centerOnNode(node: MindMapNode, targetScale: Float = 1f) {
+                zoomScale = targetScale.coerceIn(0.35f, 2.6f)
+                panOffset = Offset(
+                    x = canvasW * 0.5f - node.x * unitX * zoomScale,
+                    y = canvasH * 0.44f - node.y * unitY * zoomScale,
+                )
+            }
+
+            fun fitAll() {
+                val usableH = (canvasH - topReserve).coerceAtLeast(nodeH * 2f)
+                val spanX = max(1f, layout.bounds.maxX - layout.bounds.minX) * unitX + nodeW * 1.6f
+                val spanY = max(1f, layout.bounds.maxY - layout.bounds.minY) * unitY + nodeH * 2.4f
+                val fit = min(canvasW / spanX, usableH / spanY).coerceIn(0.35f, 1.35f)
+                val midX = (layout.bounds.minX + layout.bounds.maxX) * 0.5f * unitX
+                val midY = (layout.bounds.minY + layout.bounds.maxY) * 0.5f * unitY
+                zoomScale = fit
+                panOffset = Offset(
+                    x = canvasW * 0.5f - midX * fit,
+                    y = topReserve + usableH * 0.48f - midY * fit,
+                )
+            }
 
                 LaunchedEffect(layout.activeLeafId, canvasW, canvasH) {
                     if (!centeredOnce && canvasW > 0f && canvasH > 0f) {
@@ -385,7 +386,6 @@ fun MindMapScreen(
                 }
             }
         }
-    }
 
     forkTarget?.let { target ->
         ForkNodeDialog(
@@ -466,23 +466,40 @@ private fun MindMapCanvas(
         color = scheme.onSurfaceVariant,
     )
 
+    val currentLayout by rememberUpdatedState(layout)
+    val currentPanOffset by rememberUpdatedState(panOffset)
+    val currentZoomScale by rememberUpdatedState(zoomScale)
+    val currentUnitX by rememberUpdatedState(unitX)
+    val currentUnitY by rememberUpdatedState(unitY)
+    val currentNodeW by rememberUpdatedState(nodeW)
+    val currentNodeH by rememberUpdatedState(nodeH)
+    val currentOnTapNode by rememberUpdatedState(onTapNode)
+    val currentOnTapEmpty by rememberUpdatedState(onTapEmpty)
+    val currentOnTransform by rememberUpdatedState(onTransform)
+
     Canvas(
         modifier = modifier
-            .pointerInput(layout.nodes, panOffset, zoomScale, unitX, unitY, nodeW, nodeH) {
+            .pointerInput(Unit) {
                 detectTapGestures { tap ->
-                    val hit = layout.nodes.lastOrNull { node ->
-                        val cx = panOffset.x + node.x * unitX * zoomScale
-                        val cy = panOffset.y + node.y * unitY * zoomScale
-                        val hw = nodeW * 0.5f * zoomScale
-                        val hh = nodeH * 0.5f * zoomScale
+                    val pOff = currentPanOffset
+                    val z = currentZoomScale
+                    val ux = currentUnitX
+                    val uy = currentUnitY
+                    val nw = currentNodeW
+                    val nh = currentNodeH
+                    val hit = currentLayout.nodes.lastOrNull { node ->
+                        val cx = pOff.x + node.x * ux * z
+                        val cy = pOff.y + node.y * uy * z
+                        val hw = nw * 0.5f * z
+                        val hh = nh * 0.5f * z
                         tap.x in (cx - hw)..(cx + hw) && tap.y in (cy - hh)..(cy + hh)
                     }
-                    if (hit != null) onTapNode(hit.message.id) else onTapEmpty()
+                    if (hit != null) currentOnTapNode(hit.message.id) else currentOnTapEmpty()
                 }
             }
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
-                    onTransform(centroid, pan, zoom)
+                    currentOnTransform(centroid, pan, zoom)
                 }
             },
     ) {
@@ -804,7 +821,12 @@ private fun ForkNodeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.mindmap_fork_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     stringResource(R.string.mindmap_fork_note),
                     style = MaterialTheme.typography.bodySmall,
@@ -869,7 +891,12 @@ private fun MergeBranchesDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.mindmap_merge_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     text = "${stringResource(R.string.mindmap_merge_branch_a)}: ${snippetA.ifBlank { "—" }}",
                     style = MaterialTheme.typography.bodySmall,
@@ -895,16 +922,19 @@ private fun MergeBranchesDialog(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FilterChip(
                         selected = mode == MergeMode.SYNTHESIZE,
                         onClick = { mode = MergeMode.SYNTHESIZE },
-                        label = { Text(stringResource(R.string.mindmap_merge_mode_synthesize)) },
+                        label = { Text(stringResource(R.string.mindmap_merge_mode_synthesize), maxLines = 1) },
                     )
                     FilterChip(
                         selected = mode == MergeMode.COMPARE,
                         onClick = { mode = MergeMode.COMPARE },
-                        label = { Text(stringResource(R.string.mindmap_merge_mode_compare)) },
+                        label = { Text(stringResource(R.string.mindmap_merge_mode_compare), maxLines = 1) },
                     )
                 }
                 OutlinedTextField(

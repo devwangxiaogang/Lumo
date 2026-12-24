@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
@@ -65,7 +66,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yuguang.lumo.R
 import com.yuguang.lumo.domain.artifact.ArtifactShell
-import com.yuguang.lumo.ui.backdrop.BackdropHost
 import com.yuguang.lumo.ui.components.EmptyState
 import com.yuguang.lumo.ui.components.GlassTopBar
 import com.yuguang.lumo.ui.components.GlassTone
@@ -73,7 +73,6 @@ import com.yuguang.lumo.ui.components.glass
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import com.yuguang.lumo.ui.theme.LocalSkin
 import com.yuguang.lumo.ui.theme.LumoIcons
-import com.yuguang.lumo.ui.theme.SceneryCatalog
 import kotlinx.coroutines.launch
 
 @Composable
@@ -127,11 +126,10 @@ fun ArtifactStageScreen(
     val safeTitle = state.title.ifBlank { stringResource(R.string.artifact_stage_title) }
     val exportName = safeTitle.replace(Regex("""[\\/:*?"<>|]"""), "_").take(32).ifBlank { "lumo-artifact" }
 
-    BackdropHost(scene = SceneryCatalog.forRoute("artifact", skin)) {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbar) },
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 GlassTopBar(
                     title = safeTitle,
@@ -292,7 +290,8 @@ fun ArtifactStageScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(padding),
+                        .padding(padding)
+                        .navigationBarsPadding(),
                     contentAlignment = Alignment.Center,
                 ) {
                     EmptyState(
@@ -306,7 +305,8 @@ fun ArtifactStageScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding),
+                    .padding(padding)
+                    .then(if (state.conversationId <= 0L) Modifier.navigationBarsPadding() else Modifier),
             ) {
                 // 断网沙盒提示条 + 控制台日志折叠栏
                 Row(
@@ -400,7 +400,6 @@ fun ArtifactStageScreen(
                 }
             }
         }
-    }
 
     if (showRename && state.savedId != null) {
         var draft by remember(state.title) { mutableStateOf(state.title) }

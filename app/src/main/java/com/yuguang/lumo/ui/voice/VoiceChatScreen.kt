@@ -31,11 +31,13 @@ import com.yuguang.lumo.ui.components.GlassChip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -47,6 +49,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -65,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +85,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -297,22 +302,29 @@ fun VoiceChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // 标题垫一小片玻璃：山水换到青绿之后画面更满，字直接压上去会花。
-                Box(
-                    modifier = Modifier
-                        .glass(shape = RoundedCornerShape(12.dp), level = 0.9f)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        stringResource(R.string.voice_chat_title),
-                        color = palette.text,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .glass(shape = RoundedCornerShape(12.dp), level = 0.9f)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.voice_chat_title),
+                            color = palette.text,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                 }
-                Spacer(Modifier.weight(1f))
                 StatusChip(connected = state.connected, connecting = state.connecting, palette = palette)
                 if (state.connected) {
-                    IconButton(onClick = toggleEye) {
+                    IconButton(onClick = toggleEye, modifier = Modifier.size(40.dp)) {
                         Icon(
                             LumoIcons.Camera,
                             contentDescription = stringResource(
@@ -321,7 +333,7 @@ fun VoiceChatScreen(
                             tint = if (state.visionEyeEnabled) palette.gold else palette.textDim,
                         )
                     }
-                    IconButton(onClick = viewModel::stopSession) {
+                    IconButton(onClick = viewModel::stopSession, modifier = Modifier.size(40.dp)) {
                         Icon(
                             LumoIcons.Stop,
                             contentDescription = stringResource(R.string.voice_stop),
@@ -412,6 +424,7 @@ fun VoiceChatScreen(
                 QuickChips(
                     state = state,
                     palette = palette,
+                    showTyping = false,
                     onOpenSettings = { showSettings = true },
                     onToggleText = { showTextInput = !showTextInput },
                 )
@@ -502,9 +515,15 @@ fun VoiceChatScreen(
                             if (state.turnCount > 0) {
                                 TextButton(
                                     onClick = { viewModel.saveTranscriptNow { id -> onOpenChat(id) } },
-                                    modifier = Modifier.height(28.dp),
+                                    modifier = Modifier.heightIn(min = 28.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    Text(stringResource(R.string.voice_save_chat), fontSize = 11.sp, color = palette.gold)
+                                    Text(
+                                        stringResource(R.string.voice_save_chat),
+                                        fontSize = 11.sp,
+                                        color = palette.gold,
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                         }
@@ -622,6 +641,14 @@ fun VoiceChatScreen(
                         maxLines = 2,
                         shape = RoundedCornerShape(20.dp),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (input.isNotBlank()) {
+                                    viewModel.sendText(input)
+                                    input = ""
+                                }
+                            },
+                        ),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = palette.text,
                             unfocusedTextColor = palette.text,
@@ -681,6 +708,7 @@ fun VoiceChatScreen(
                 QuickChips(
                     state = state,
                     palette = palette,
+                    showTyping = true,
                     onOpenSettings = { showSettings = true },
                     onToggleText = { showTextInput = !showTextInput },
                 )
@@ -965,6 +993,7 @@ private fun StartButton(connecting: Boolean, palette: VoicePalette, onClick: () 
 private fun QuickChips(
     state: VoiceChatUiState,
     palette: VoicePalette,
+    showTyping: Boolean = true,
     onOpenSettings: () -> Unit,
     onToggleText: () -> Unit,
 ) {
@@ -982,12 +1011,14 @@ private fun QuickChips(
             palette = palette,
             onClick = onOpenSettings,
         )
-        Chip(
-            icon = LumoIcons.Chat,
-            label = stringResource(R.string.voice_typing),
-            palette = palette,
-            onClick = onToggleText,
-        )
+        if (showTyping) {
+            Chip(
+                icon = LumoIcons.Chat,
+                label = stringResource(R.string.voice_typing),
+                palette = palette,
+                onClick = onToggleText,
+            )
+        }
     }
 }
 
@@ -1016,6 +1047,8 @@ private fun HoldButton(
     onRelease: () -> Unit,
 ) {
     // 按住说话：待按是石青描边的宣纸玻璃，按住转朱砂实印（正在录音）。
+    val currentOnPress by rememberUpdatedState(onPress)
+    val currentOnRelease by rememberUpdatedState(onRelease)
     val shape = RoundedCornerShape(999.dp)
     val accent = if (listening) palette.accent else palette.celadon
     Row(
@@ -1029,9 +1062,9 @@ private fun HoldButton(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
-                        if (!onPress()) return@detectTapGestures
+                        if (!currentOnPress()) return@detectTapGestures
                         tryAwaitRelease()
-                        onRelease()
+                        currentOnRelease()
                     },
                 )
             },
@@ -1096,7 +1129,7 @@ private fun VoiceSettingsSheet(
                                 RoundedCornerShape(20.dp),
                             )
                             .clip(RoundedCornerShape(20.dp))
-                            .pointerInput(choice) {
+                            .pointerInput(choice, connected) {
                                 detectTapGestures {
                                     onVoice(choice)
                                     if (connected) onApply()

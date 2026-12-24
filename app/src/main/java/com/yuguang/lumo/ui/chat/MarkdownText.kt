@@ -39,6 +39,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -228,11 +229,13 @@ private fun CodeBlock(
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = stringResource(kindLabelRes),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.cinnabar,
+                            maxLines = 1,
                         )
                     }
                     if (weaving) {
@@ -245,6 +248,7 @@ private fun CodeBlock(
                                 text = stringResource(R.string.artifact_weaving),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
                         }
                     } else {
@@ -268,6 +272,7 @@ private fun CodeBlock(
                                     text = stringResource(R.string.artifact_save),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.cinnabar,
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -290,6 +295,7 @@ private fun CodeBlock(
                                 text = stringResource(R.string.artifact_run),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = palette.sealInk,
+                                maxLines = 1,
                             )
                         }
                     }

@@ -205,6 +205,7 @@ fun TranslateScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val needCameraText = stringResource(R.string.vision_need_camera)
     val cameraUnavailableText = stringResource(R.string.photo_camera_unavailable)
+    val photoCopiedText = stringResource(R.string.photo_copied)
     var pendingCaptureUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val takePhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
@@ -379,7 +380,7 @@ fun TranslateScreen(
                             )
                         },
                         onCapture = {
-                            if (ContextCompat.checkSelfPermission(view.context, Manifest.permission.CAMERA) ==
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                                 PackageManager.PERMISSION_GRANTED
                             ) {
                                 launchCameraCapture()
@@ -392,6 +393,7 @@ fun TranslateScreen(
                             scope.launch {
                                 clipboard.setClipEntry(ClipData.newPlainText(clipLabel, text).toClipEntry())
                             }
+                            android.widget.Toast.makeText(context, photoCopiedText, android.widget.Toast.LENGTH_SHORT).show()
                         },
                         onSpeak = { text -> viewModel.speak("photo-line", text) },
                         modifier = Modifier.fillMaxSize(),

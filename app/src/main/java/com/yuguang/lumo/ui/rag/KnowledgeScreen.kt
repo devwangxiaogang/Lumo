@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -39,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -87,7 +91,8 @@ fun KnowledgeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -101,6 +106,7 @@ fun KnowledgeScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(stringResource(R.string.rag_enable_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -131,7 +137,7 @@ fun KnowledgeScreen(
                             Icon(LumoIcons.Knowledge, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
                         }
-                        Text(stringResource(R.string.rag_import))
+                        Text(stringResource(R.string.rag_import), maxLines = 1)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -159,10 +165,15 @@ fun KnowledgeScreen(
                             onValueChange = viewModel::updateTestQuery,
                             placeholder = { Text(stringResource(R.string.rag_test_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { viewModel.runTestSearch() }),
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedButton(onClick = viewModel::runTestSearch) {
-                            Text(stringResource(R.string.rag_test_btn))
+                        OutlinedButton(
+                            onClick = viewModel::runTestSearch,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(stringResource(R.string.rag_test_btn), maxLines = 1)
                         }
                     }
                     testHits?.let { hits ->
@@ -217,8 +228,11 @@ fun KnowledgeScreen(
                             )
                         }
                         Switch(checked = doc.enabled, onCheckedChange = { viewModel.setDocEnabled(doc.id, it) })
-                        TextButton(onClick = { viewModel.deleteDoc(doc.id) }) {
-                            Text(stringResource(R.string.rag_delete), color = MaterialTheme.colorScheme.error)
+                        TextButton(
+                            onClick = { viewModel.deleteDoc(doc.id) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(stringResource(R.string.rag_delete), color = MaterialTheme.colorScheme.error, maxLines = 1)
                         }
                     }
                 }

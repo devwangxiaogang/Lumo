@@ -4,9 +4,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,15 +97,21 @@ internal fun PhotoStage(
             OutlinedButton(
                 onClick = onCapture,
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Icon(LumoIcons.Camera, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.photo_camera_shot))
+                Text(
+                    stringResource(R.string.photo_camera_shot),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Button(
                 onClick = onTranslate,
                 enabled = state.photoUri != null && !state.photoRunning,
                 modifier = Modifier.weight(1.2f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 if (state.photoRunning) {
                     CircularProgressIndicator(
@@ -113,6 +123,8 @@ internal fun PhotoStage(
                     stringResource(
                         if (state.photoRunning) R.string.photo_running else R.string.photo_run,
                     ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -212,6 +224,7 @@ internal fun PhotoStage(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoOverlayStage(
     uri: Uri,
@@ -221,7 +234,9 @@ private fun PhotoOverlayStage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLumoPalette.current
+    val density = LocalDensity.current
     val shape = RoundedCornerShape(18.dp)
+    var imageAspect by remember(uri) { mutableStateOf<Float?>(null) }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             stringResource(R.string.photo_overlay_tap_hint),
@@ -243,28 +258,69 @@ private fun PhotoOverlayStage(
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit,
+                onSuccess = { success ->
+                    val size = success.painter.intrinsicSize
+                    if (size.width > 0f && size.height > 0f && size.width.isFinite() && size.height.isFinite()) {
+                        imageAspect = size.width / size.height
+                    }
+                },
             )
+            // 计算 ContentScale.Fit 下图片的真实渲染矩形，避免译文贴纸漂移到留白区域
+            val aspect = imageAspect
+            val imgW: Float
+            val imgH: Float
+            val imgLeft: Float
+            val imgTop: Float
+            if (aspect != null && aspect > 0f) {
+                val containerAspect = containerW / containerH
+                if (aspect > containerAspect) {
+                    imgW = containerW
+                    imgH = containerW / aspect
+                    imgLeft = 0f
+                    imgTop = (containerH - imgH) / 2f
+                } else {
+                    imgH = containerH
+                    imgW = containerH * aspect
+                    imgLeft = (containerW - imgW) / 2f
+                    imgTop = 0f
+                }
+            } else {
+                imgW = containerW
+                imgH = containerH
+                imgLeft = 0f
+                imgTop = 0f
+            }
+            val edgePadPx = with(density) { 4.dp.toPx() }
+            val minPillWPx = with(density) { 96.dp.toPx() }.coerceAtMost(containerW)
+            val minPillHPx = with(density) { 44.dp.toPx() }.coerceAtMost(containerH)
             val total = lines.size.coerceAtLeast(1)
             lines.forEachIndexed { idx, line ->
                 val label = line.target.ifBlank { line.source }
                 if (label.isBlank()) return@forEachIndexed
                 val box = line.box
-                val normX = box?.x ?: 0.04f
-                val normY = box?.y ?: (0.06f + (idx.toFloat() / total) * 0.84f)
-                val xPx = (normX * containerW).roundToInt().coerceIn(0, (containerW - 40f).toInt().coerceAtLeast(0))
-                val yPx = (normY * containerH).roundToInt().coerceIn(0, (containerH - 36f).toInt().coerceAtLeast(0))
+                val normX = (box?.x ?: 0.04f).coerceIn(0f, 1f)
+                val normY = (box?.y ?: (0.06f + (idx.toFloat() / total) * 0.84f)).coerceIn(0f, 1f)
+                val maxX = (containerW - minPillWPx - edgePadPx).coerceAtLeast(edgePadPx)
+                val maxY = (containerH - minPillHPx - edgePadPx).coerceAtLeast(edgePadPx)
+                val xF = (imgLeft + normX * imgW).coerceIn(edgePadPx, maxX)
+                val yF = (imgTop + normY * imgH).coerceIn(edgePadPx, maxY)
+                val availW = (containerW - xF - edgePadPx).coerceAtLeast(minPillWPx).coerceAtMost(containerW * 0.86f)
+                val maxPillW = with(density) { availW.toDp() }
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(xPx, yPx) }
-                        .widthIn(max = (maxWidth * 0.86f))
+                        .offset { IntOffset(xF.roundToInt(), yF.roundToInt()) }
+                        .widthIn(max = maxPillW)
                         .glass(shape = RoundedCornerShape(10.dp), level = 0.92f)
                         .border(1.dp, palette.gold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                        .clickable { onCopy(label) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .combinedClickable(
+                            onClick = { onCopy(label) },
+                            onLongClick = { onSpeak(label) },
+                        )
+                        .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             label,
@@ -275,14 +331,20 @@ private fun PhotoOverlayStage(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        Icon(
-                            LumoIcons.Speaker,
-                            contentDescription = stringResource(R.string.photo_read),
+                        Box(
                             modifier = Modifier
-                                .size(13.dp)
-                                .clickable { onSpeak(label) },
-                            tint = palette.gold,
-                        )
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSpeak(label) }
+                                .padding(4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                LumoIcons.Speaker,
+                                contentDescription = stringResource(R.string.photo_read),
+                                modifier = Modifier.size(14.dp),
+                                tint = palette.gold,
+                            )
+                        }
                     }
                 }
             }
@@ -296,13 +358,14 @@ private fun PhotoPickerCard(
     onPick: () -> Unit,
     onCapture: () -> Unit,
 ) {
+    val palette = LocalLumoPalette.current
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 260.dp)
             .glass(shape = shape, level = 0.9f)
-            .border(1.dp, LocalLumoPalette.current.glassBorder, shape)
+            .border(1.dp, palette.glassBorder, shape)
             .clip(shape)
             .clickable(onClick = onPick),
     ) {
@@ -333,17 +396,36 @@ private fun PhotoPickerCard(
                         .heightIn(max = 260.dp),
                     contentScale = ContentScale.Fit,
                 )
+                val overlayBtnColors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = palette.paperGlass.copy(alpha = 0.90f),
+                )
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    OutlinedButton(onClick = onCapture) {
-                        Text(stringResource(R.string.photo_camera_shot))
+                    OutlinedButton(
+                        onClick = onCapture,
+                        colors = overlayBtnColors,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.photo_camera_shot),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    OutlinedButton(onClick = onPick) {
-                        Text(stringResource(R.string.photo_retake))
+                    OutlinedButton(
+                        onClick = onPick,
+                        colors = overlayBtnColors,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.photo_retake),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

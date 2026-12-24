@@ -58,7 +58,6 @@ import com.yuguang.lumo.R
 import com.yuguang.lumo.domain.artifact.Artifact
 import com.yuguang.lumo.domain.artifact.ArtifactKind
 import com.yuguang.lumo.domain.artifact.ArtifactShell
-import com.yuguang.lumo.ui.backdrop.BackdropHost
 import com.yuguang.lumo.ui.components.EmptyState
 import com.yuguang.lumo.ui.components.GlassCard
 import com.yuguang.lumo.ui.components.GlassChip
@@ -69,7 +68,6 @@ import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import com.yuguang.lumo.ui.theme.LocalSkin
 import com.yuguang.lumo.ui.theme.LumoIcons
 import com.yuguang.lumo.ui.theme.LumoType
-import com.yuguang.lumo.ui.theme.SceneryCatalog
 import com.yuguang.lumo.ui.theme.Skin
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -126,87 +124,86 @@ fun WorkshopScreen(
     val tpl2048 = stringResource(R.string.workshop_tpl_2048)
     val tpl2048Prompt = stringResource(R.string.workshop_tpl_2048_prompt)
 
-    BackdropHost(scene = SceneryCatalog.forRoute("workshop", skin)) {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbar) },
-            topBar = {
-                GlassTopBar(
-                    title = stringResource(R.string.workshop_title),
-                    onBack = onBack,
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            GlassTopBar(
+                title = stringResource(R.string.workshop_title),
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Text(
+                    text = stringResource(R.string.workshop_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                    modifier = Modifier.padding(horizontal = 2.dp),
                 )
-            },
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item {
-                    Text(
-                        text = stringResource(R.string.workshop_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                        modifier = Modifier.padding(horizontal = 2.dp),
-                    )
-                }
+            }
 
-                if (all.isNotEmpty()) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .glass(shape = RoundedCornerShape(percent = 50), tone = GlassTone.Paper, level = 0.88f)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                LumoIcons.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (query.isEmpty()) {
-                                            Text(
-                                                text = stringResource(R.string.workshop_search_hint),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        inner()
+            if (all.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glass(shape = RoundedCornerShape(percent = 50), tone = GlassTone.Paper, level = 0.88f)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            LumoIcons.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (query.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.workshop_search_hint),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
-                                },
-                            )
-                            if (query.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { query = "" },
-                                    modifier = Modifier.size(22.dp),
-                                ) {
-                                    Icon(
-                                        LumoIcons.Close,
-                                        contentDescription = stringResource(R.string.close),
-                                        modifier = Modifier.size(14.dp),
-                                    )
+                                    inner()
                                 }
+                            },
+                        )
+                        if (query.isNotEmpty()) {
+                            IconButton(
+                                onClick = { query = "" },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    LumoIcons.Close,
+                                    contentDescription = stringResource(R.string.close),
+                                    modifier = Modifier.size(16.dp),
+                                )
                             }
                         }
                     }
+                }
 
                     item {
                         Row(
@@ -303,7 +300,6 @@ fun WorkshopScreen(
                 }
             }
         }
-    }
 
     renameTarget?.let { target ->
         var draft by remember(target.id) { mutableStateOf(target.title) }

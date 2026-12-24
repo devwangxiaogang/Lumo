@@ -3,6 +3,8 @@ package com.yuguang.lumo.ui.camera
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -35,10 +37,31 @@ class CameraEyeController {
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
     private var currentFront: Boolean = false
+    @Volatile
+    var desiredFront: Boolean = false
+    private var previewWidth: Int = 0
+    private var previewHeight: Int = 0
+    private var sensorOrientation: Int = 90
     private var previewSurface: Surface? = null
 
     fun attach(view: TextureView) {
         textureView = view
+    }
+
+    /** 按中心裁剪（center-crop）计算预览 Matrix，避免横竖比例拉伸变形。 */
+    fun configureTransform(view: TextureView, viewWidth: Int, viewHeight: Int) {
+        if (viewWidth <= 0 || viewHeight <= 0 || previewWidth <= 0 || previewHeight <= 0) return
+        val swapped = sensorOrientation == 90 || sensorOrientation == 270
+        val bufferW = (if (swapped) previewHeight else previewWidth).toFloat()
+        val bufferH = (if (swapped) previewWidth else previewHeight).toFloat()
+        val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
+        val scale = max(viewRect.width() / bufferW, viewRect.height() / bufferH)
+        val matrix = Matrix().apply {
+            val scaleX = (bufferW * scale) / viewRect.width()
+            val scaleY = (bufferH * scale) / viewRect.height()
+            setScale(scaleX, scaleY, viewRect.centerX(), viewRect.centerY())
+        }
+        view.post { view.setTransform(matrix) }
     }
 
     fun captureFrameDataUrl(maxDim: Int = 768, quality: Int = 78): String? {
@@ -93,9 +116,11 @@ class CameraEyeController {
             } ?: manager.cameraIdList.firstOrNull()
         }.getOrNull() ?: return
 
+        val characteristics = runCatching { manager.getCameraCharacteristics(cameraId) }.getOrNull()
+        sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+
         val previewSize = runCatching {
-            val map = manager.getCameraCharacteristics(cameraId)
-                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val map = characteristics?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val choices = map?.getOutputSizes(SurfaceTexture::class.java).orEmpty()
             choices
                 .filter { it.width in 320..1280 && it.height in 240..1280 }
@@ -104,7 +129,10 @@ class CameraEyeController {
         }.getOrNull()
 
         if (previewSize != null) {
+            previewWidth = previewSize.width
+            previewHeight = previewSize.height
             texture.setDefaultBufferSize(previewSize.width, previewSize.height)
+            configureTransform(view, view.width, view.height)
         }
 
         runCatching {
@@ -192,6 +220,7 @@ fun CameraEyePreview(
     frontLens: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    controller.desiredFront = frontLens
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }
@@ -202,10 +231,13 @@ fun CameraEyePreview(
                 controller.attach(tv)
                 tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        controller.open(ctx, frontLens)
+                        controller.open(ctx, controller.desiredFront)
+                        controller.configureTransform(tv, width, height)
                     }
 
-                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                        controller.configureTransform(tv, width, height)
+                    }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                         controller.closeCamera()
@@ -218,7 +250,11 @@ fun CameraEyePreview(
         },
         update = { tv ->
             controller.attach(tv)
-            if (tv.isAvailable) controller.open(tv.context, frontLens)
+            controller.desiredFront = frontLens
+            if (tv.isAvailable) {
+                controller.open(tv.context, frontLens)
+                controller.configureTransform(tv, tv.width, tv.height)
+            }
         },
     )
 }
