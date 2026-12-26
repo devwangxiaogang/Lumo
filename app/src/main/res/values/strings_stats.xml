@@ -9,7 +9,7 @@
     <string name="stats_chart_output">输出</string>
     <string name="stats_models_title">按模型排行</string>
     <string name="stats_empty">还没有用量记录。发一条消息后，这里会显示 token 与估算费用。</string>
-    <string name="stats_note">费用为按公开价格估算，仅作参考；免费模型的费用恒为 0。</string>
+    <string name="stats_note">费用按已知公开价格估算，未定价的模型（包括 OpenAI API）不计入估算总额，标为「—」；实际账单以服务商为准。免费模型费用恒为 0。</string>
     <string name="stats_entry_title">用量统计</string>
 
     <!-- AI 自动标题 -->

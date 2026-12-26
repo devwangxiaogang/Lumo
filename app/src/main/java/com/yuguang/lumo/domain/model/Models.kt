@@ -113,6 +113,19 @@ enum class ProviderId(
         models = emptyList(),
         requiresKey = false,
     ),
+
+    /** Official OpenAI Responses API; current models are refreshed from the authenticated catalog. */
+    OPENAI(
+        nameRes = R.string.provider_openai,
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-6-luna",
+        models = listOf(
+            ModelOption("gpt-6-luna", "GPT-6 Luna", R.string.group_openai, vision = true, reasoning = true),
+            ModelOption("gpt-6.1-terra", "GPT-6.1 Terra", R.string.group_openai, vision = true, reasoning = true),
+            ModelOption("gpt-6.2-sol", "GPT-6.2 Sol", R.string.group_openai, vision = true, reasoning = true),
+            ModelOption("gpt-6.3-astra", "GPT-6.3 Astra", R.string.group_openai, vision = true, reasoning = true),
+        ),
+    ),
     ;
 
     /** 免密钥车道里，Key 不是能力开关。 */
@@ -384,7 +397,17 @@ object ModelCapabilities {
                     id == "kilo-auto/free" ||
                     id == "openrouter/free"
             ProviderId.CUSTOM -> false
+            ProviderId.OPENAI -> supportsOpenAiReasoningSummary(id) ||
+                id.startsWith("gpt-4o") || id.startsWith("gpt-4.1")
         }
+    }
+
+    /** Reasoning summaries are opt-in only for recognized GPT-5/6 reasoning model IDs. */
+    fun supportsOpenAiReasoningSummary(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        return Regex("""^gpt-[56](?:[.-]|$)""").containsMatchIn(id) &&
+            !id.contains("-chat") && !id.contains("-latest") &&
+            !id.contains("-audio") && !id.contains("-realtime")
     }
 
     fun inferImageGen(modelId: String): Boolean {

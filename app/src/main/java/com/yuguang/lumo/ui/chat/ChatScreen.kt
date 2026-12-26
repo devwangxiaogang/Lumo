@@ -418,11 +418,15 @@ fun ChatScreen(
                                 },
                             )
                             // 深度思考对免费车道与 Gemini 原生车道显示（控制 thinking_level）。
+                            val openAiSummary = state.conversation?.let {
+                                it.provider == ProviderId.OPENAI &&
+                                    com.yuguang.lumo.domain.model.ModelCapabilities.supportsOpenAiReasoningSummary(it.model)
+                            } == true
                             if (state.conversation?.provider == ProviderId.FREE ||
-                                state.conversation?.provider == ProviderId.GEMINI
+                                state.conversation?.provider == ProviderId.GEMINI || openAiSummary
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.thinking_toggle)) },
+                                    text = { Text(stringResource(if (openAiSummary) R.string.openai_reasoning_summary else R.string.thinking_toggle)) },
                                     leadingIcon = {
                                         Icon(
                                             if (state.conversation?.thinking == true) {
@@ -798,7 +802,7 @@ private fun UsageSheet(
                 )
                 UsageRow(
                     stringResource(R.string.usage_cost),
-                    if (prompt + completion > 0) formatCost(estimated) else "—",
+                    if (prompt + completion > 0 && hasEstimatedPrice(conversation?.provider, conversation?.model)) formatCost(estimated) else "—",
                 )
                 if (free) {
                     Text(

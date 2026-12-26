@@ -50,6 +50,8 @@ class ModelCatalogRepositoryImpl @Inject constructor(
             val remote = map[provider]?.takeIf { it.isNotEmpty() }
             if (config.enabled) {
                 gateway?.takeIf { it.first == config }?.second?.get(provider).orEmpty()
+            } else if (provider == ProviderId.OPENAI && map.containsKey(provider)) {
+                map.getValue(provider)
             } else if (remote == null) {
                 provider.modelChoices()
             } else if (provider == ProviderId.FREE) {
@@ -60,9 +62,10 @@ class ModelCatalogRepositoryImpl @Inject constructor(
         }
 
     override fun supportsVision(provider: ProviderId, modelId: String): Boolean {
-        val remote = (activeGatewayModels() ?: cache.value)[provider]?.firstOrNull { it.id == modelId }
+        val managed = activeGatewayModels()
+        val remote = (managed ?: cache.value)[provider]?.firstOrNull { it.id == modelId }
         if (remote != null) return remote.vision
-        return provider.staticSupportsVision(modelId)
+        return managed == null && provider.staticSupportsVision(modelId)
     }
 
     /** 免费车道的首选生图模型不存在，返回豆包的（免费档不提供生图）。 */
@@ -80,6 +83,9 @@ class ModelCatalogRepositoryImpl @Inject constructor(
 
     override suspend fun refreshAll(): String? {
         var lastError: String? = null
+        var succeeded = 0
+        var failed = 0
+        val mode = settingsRepository.observeGateway().value
         ProviderId.entries.forEach { provider ->
             val gateway = settingsRepository.observeGateway().value
             if ((!gateway.enabled && provider == ProviderId.CUSTOM) ||
@@ -88,9 +94,14 @@ class ModelCatalogRepositoryImpl @Inject constructor(
             // 免密钥车道（免费池）没有 Key 也要拉目录；其余车道缺 Key 时跳过。
             if (config.apiKey.isBlank() && provider.requiresKey) return@forEach
             val error = refresh(provider)
-            if (error != null) lastError = error
+            if (error != null) {
+                lastError = error
+                failed++
+            } else succeeded++
         }
-        return lastError
+        return if (mode.enabled && mode == settingsRepository.observeGateway().value && succeeded > 0 && failed > 0) {
+            context.getString(R.string.gateway_catalog_partial, succeeded, failed)
+        } else lastError
     }
 
     /** 若缓存仍有效则跳过网络；force 时强制拉取。 */
@@ -110,6 +121,7 @@ class ModelCatalogRepositoryImpl @Inject constructor(
             return context.getString(R.string.gateway_request_blocked)
         }
         if (config.apiKey.isBlank() && provider.requiresKey) {
+            if (!gateway.enabled && provider == ProviderId.OPENAI) clearOpenAiCatalog()
             return context.getString(R.string.need_provider_key, context.getString(provider.nameRes))
         }
         if (provider == ProviderId.CUSTOM && config.baseUrl.isBlank()) {
@@ -131,8 +143,15 @@ class ModelCatalogRepositoryImpl @Inject constructor(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            if (!gateway.enabled && provider == ProviderId.OPENAI &&
+                gateway == settingsRepository.observeGateway().value) clearOpenAiCatalog()
             error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.model_refresh_failed)
         }
+    }
+
+    private fun clearOpenAiCatalog() {
+        cache.update { it + (ProviderId.OPENAI to emptyList()) }
+        persist(cache.value)
     }
 
     private fun isExpired(): Boolean {

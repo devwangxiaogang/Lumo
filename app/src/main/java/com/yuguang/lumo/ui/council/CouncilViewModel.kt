@@ -123,21 +123,7 @@ class CouncilViewModel @Inject constructor(
         Triple(pod, board, activity)
     }
 
-    private val catalogsFlow = combine(
-        modelCatalog.observe(ProviderId.DEEPSEEK),
-        modelCatalog.observe(ProviderId.DOUBAO),
-        modelCatalog.observe(ProviderId.GEMINI),
-        modelCatalog.observe(ProviderId.FREE),
-        modelCatalog.observe(ProviderId.CUSTOM),
-    ) { deepseek, doubao, gemini, free, custom ->
-        mapOf(
-            ProviderId.DEEPSEEK to deepseek,
-            ProviderId.DOUBAO to doubao,
-            ProviderId.GEMINI to gemini,
-            ProviderId.FREE to free,
-            ProviderId.CUSTOM to custom,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    private val catalogsFlow = modelCatalog.observeAllProviders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private val draftFlow = combine(topicFlow, seatsFlow, judgeFlow, interjectionFlow) { topic, seats, judge, note ->
         DraftSlice(topic, seats, judge.first, judge.second, note)

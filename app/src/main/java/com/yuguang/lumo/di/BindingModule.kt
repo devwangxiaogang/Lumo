@@ -11,6 +11,7 @@ import com.yuguang.lumo.data.remote.DeepSeekProvider
 import com.yuguang.lumo.data.remote.DoubaoProvider
 import com.yuguang.lumo.data.remote.FreeProvider
 import com.yuguang.lumo.data.remote.GeminiProvider
+import com.yuguang.lumo.data.remote.OpenAIResponsesProvider
 import com.yuguang.lumo.domain.ArenaRepository
 import com.yuguang.lumo.domain.ArtifactRepository
 import com.yuguang.lumo.domain.ChatRepository
@@ -91,4 +92,10 @@ abstract class BindingModule {
     @ProviderKey(ProviderId.CUSTOM)
     @Singleton
     abstract fun bindCustom(impl: CustomProvider): LlmProvider
+
+    @Binds
+    @IntoMap
+    @ProviderKey(ProviderId.OPENAI)
+    @Singleton
+    abstract fun bindOpenAI(impl: OpenAIResponsesProvider): LlmProvider
 }

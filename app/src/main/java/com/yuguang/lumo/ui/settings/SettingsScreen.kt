@@ -185,6 +185,20 @@ fun SettingsHomeScreen(
                         )
                         InkDivider(alpha = 0.45f)
                     }
+                    configs?.get(ProviderId.OPENAI)?.let { config ->
+                        SettingsRow(
+                            title = stringResource(ProviderId.OPENAI.nameRes),
+                            value = stringResource(
+                                if (gateway.enabled) R.string.gateway_managed
+                                else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
+                                else R.string.settings_status_missing,
+                            ),
+                            valueColor = if (gateway.enabled) MaterialTheme.colorScheme.onSurfaceVariant
+                                else statusColor(config.apiKey.isNotBlank()),
+                            onClick = { onOpenProvider(ProviderId.OPENAI) },
+                        )
+                        InkDivider(alpha = 0.45f)
+                    }
                     if (gateway.enabled) {
                         SettingsRow(
                             title = stringResource(ProviderId.CUSTOM.nameRes),

@@ -72,7 +72,7 @@ class GatewayRoutingTest {
     }
 
     @Test fun authenticatesOnlyGatewayRoutesAndPreservesNativeGemini() {
-        listOf(ProviderId.GEMINI, ProviderId.DOUBAO, ProviderId.DEEPSEEK, ProviderId.CUSTOM).forEach {
+        listOf(ProviderId.GEMINI, ProviderId.DOUBAO, ProviderId.DEEPSEEK, ProviderId.CUSTOM, ProviderId.OPENAI).forEach {
             assertTrue(GatewayRequestPolicy.allows(active, models(it)))
         }
         val geminiStream = models(ProviderId.GEMINI).newBuilder()
@@ -87,6 +87,22 @@ class GatewayRoutingTest {
             .url("https://vps.example:8443/providers/doubao/v1/responses").build()))
         assertFalse(GatewayRequestPolicy.allows(active, models(ProviderId.FREE)))
         assertFalse(GatewayRequestPolicy.allows(direct, geminiStream))
+    }
+
+    @Test fun openAiResponsesEndpointUsesOfficialOrManagedRootExactly() {
+        assertEquals("https://api.openai.com/v1/responses", EndpointUrls.openAiResponses(""))
+        assertEquals("https://api.openai.com/v1/responses", EndpointUrls.openAiResponses("https://api.openai.com/v1/models"))
+        val gateway = active.effective(ProviderConfig(ProviderId.OPENAI, "real", "https://old.example", "gpt-6-luna"))
+        assertEquals(token, gateway.apiKey)
+        val response = models(ProviderId.OPENAI).newBuilder().url(EndpointUrls.openAiResponses(gateway.baseUrl)).post(body).build()
+        assertEquals("https://vps.example:8443/providers/openai/v1/responses", response.url.toString())
+        assertTrue(GatewayRequestPolicy.allows(active, response))
+        assertFalse(GatewayRequestPolicy.allows(active, response.newBuilder().header("Authorization", "Bearer real-provider-key").build()))
+        assertFalse(GatewayRequestPolicy.allows(active, response.newBuilder().url("https://api.openai.com/v1/responses").build()))
+        val official = response.newBuilder().url(EndpointUrls.openAiResponses(""))
+            .header("Authorization", "Bearer sk-synthetic-fixture").build()
+        assertTrue(GatewayRequestPolicy.allows(direct, official))
+        assertFalse(GatewayRequestPolicy.allows(direct, response))
     }
 
     @Test fun rejectsWrongHostsRoutesCredentialsMethodsAndQuery() {

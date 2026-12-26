@@ -30,8 +30,12 @@ private val prices: Map<String, Price> = mapOf(
     "glm-5-2-260617" to Price(0.40, 1.60),
 )
 
+/** OpenAI API billing varies by service, cache, context and model; unknown is not free. */
+fun hasEstimatedPrice(provider: ProviderId?, model: String?): Boolean =
+    provider == ProviderId.FREE || provider != ProviderId.OPENAI && model != null && model in prices
+
 fun estimateCost(provider: ProviderId?, model: String?, promptTokens: Int, completionTokens: Int): Double {
-    if (provider == ProviderId.FREE) return 0.0
+    if (provider == ProviderId.FREE || !hasEstimatedPrice(provider, model)) return 0.0
     val price = model?.let { prices[it] } ?: return 0.0
     return promptTokens / 1_000_000.0 * price.promptPerMillion +
         completionTokens / 1_000_000.0 * price.completionPerMillion

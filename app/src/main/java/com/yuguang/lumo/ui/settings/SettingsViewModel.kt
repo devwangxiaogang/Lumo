@@ -117,21 +117,7 @@ class SettingsViewModel @Inject constructor(
     private val messagesFlow = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val messages = messagesFlow.asSharedFlow()
 
-    val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = combine(
-        modelCatalog.observe(ProviderId.DEEPSEEK),
-        modelCatalog.observe(ProviderId.DOUBAO),
-        modelCatalog.observe(ProviderId.GEMINI),
-        modelCatalog.observe(ProviderId.FREE),
-        modelCatalog.observe(ProviderId.CUSTOM),
-    ) { deepseek, doubao, gemini, free, custom ->
-        mapOf(
-            ProviderId.DEEPSEEK to deepseek,
-            ProviderId.DOUBAO to doubao,
-            ProviderId.GEMINI to gemini,
-            ProviderId.FREE to free,
-            ProviderId.CUSTOM to custom,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = modelCatalog.observeAllProviders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     init {
         viewModelScope.launch {
@@ -253,7 +239,15 @@ class SettingsViewModel @Inject constructor(
         val config = configs?.get(provider) ?: return
         viewModelScope.launch {
             settingsRepository.save(config)
+            if (gateway.value.enabled && provider != ProviderId.FREE && config.model.isNotBlank()) {
+                settingsRepository.rememberRecent(provider, config.model)
+            }
             messagesFlow.emit(context.getString(R.string.saved_provider, context.getString(provider.nameRes)))
+            if (!gateway.value.enabled && provider == ProviderId.OPENAI) {
+                modelCatalog.refresh(provider)?.let { error ->
+                    messagesFlow.emit(context.getString(R.string.connection_failed, error))
+                }
+            }
         }
     }
 
@@ -324,6 +318,11 @@ class SettingsViewModel @Inject constructor(
                 messagesFlow.emit(context.getString(R.string.free_self_test_running))
                 val start = System.currentTimeMillis()
                 val inGateway = gateway.value.enabled
+                if (!inGateway && provider == ProviderId.OPENAI &&
+                    configs?.get(provider)?.apiKey != settingsRepository.getDirect(provider).apiKey) {
+                    messagesFlow.emit(context.getString(R.string.openai_save_first))
+                    return@launch
+                }
                 val error = modelCatalog.refresh(provider)
                 val elapsed = System.currentTimeMillis() - start
                 messagesFlow.emit(

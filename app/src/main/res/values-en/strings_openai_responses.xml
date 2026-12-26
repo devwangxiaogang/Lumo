@@ -1,0 +1,5 @@
+<resources>
+    <string name="openai_responses_invalid_request">Invalid OpenAI request or tool continuation. Check settings and try again.</string>
+    <string name="openai_responses_incomplete">OpenAI did not complete this response. No tools from this round ran.</string>
+    <string name="openai_responses_empty">OpenAI finished the response without returning a visible answer.</string>
+</resources>

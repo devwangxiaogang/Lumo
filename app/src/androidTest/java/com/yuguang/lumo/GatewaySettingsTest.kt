@@ -58,6 +58,46 @@ class GatewaySettingsTest {
         assertFalse(SettingsRepositoryImpl(InMemorySharedPreferences(), marker).observeGateway().value.enabled)
     }
 
+    @Test fun officialOpenAiStoresItsOwnKeyAndLocksDirectOrigin() = runBlocking {
+        val provider = ProviderId.OPENAI
+        val direct = ProviderConfig(provider, "synthetic-openai-key", "https://wrong.example", provider.defaultModel)
+        repo.save(direct)
+        assertEquals("https://api.openai.com/v1", repo.get(provider).baseUrl)
+        assertEquals("synthetic-openai-key", repo.get(provider).apiKey)
+        assertTrue(repo.get(ProviderId.CUSTOM).apiKey.isEmpty())
+        repo.saveGateway(GatewayConfig(true, "https://vps.example", token))
+        assertEquals("https://vps.example/providers/openai/v1", repo.get(provider).baseUrl)
+        assertEquals(token, repo.get(provider).apiKey)
+        assertEquals("synthetic-openai-key", repo.getDirect(provider).apiKey)
+        repo.saveGateway(GatewayConfig())
+        assertEquals("https://api.openai.com/v1", repo.get(provider).baseUrl)
+        assertEquals("synthetic-openai-key", repo.get(provider).apiKey)
+    }
+
+    @Test fun gatewayVisionSelectionUsesOnlyAuthorizedCatalogAndNeverPublicFree() = runBlocking {
+        repo.saveGateway(GatewayConfig(true, "https://vps.example", token))
+        val refreshed = mutableListOf<ProviderId>()
+        val catalog = object : com.yuguang.lumo.domain.ModelCatalogRepository {
+            override fun observe(provider: ProviderId): kotlinx.coroutines.flow.Flow<List<com.yuguang.lumo.domain.model.ModelChoice>> =
+                kotlinx.coroutines.flow.flowOf(if (provider == ProviderId.OPENAI) listOf(
+                    com.yuguang.lumo.domain.model.ModelChoice(provider, "private-vision", "Private vision", vision = true)
+                ) else emptyList())
+            override fun supportsVision(provider: ProviderId, modelId: String): Boolean = false
+            override fun preferredImageGenModel(): String = ""
+            override suspend fun refresh(provider: ProviderId): String? {
+                refreshed.add(provider)
+                return if (provider == ProviderId.OPENAI) null else "not configured"
+            }
+            override suspend fun refreshIfStale(provider: ProviderId, force: Boolean): String? = refresh(provider)
+            override suspend fun refreshAll(): String? = null
+        }
+        val pick = com.yuguang.lumo.domain.selectGatewayVision(repo, catalog)
+        assertEquals(ProviderId.OPENAI, pick?.first)
+        assertEquals("private-vision", pick?.second)
+        assertEquals(token, pick?.third?.apiKey)
+        assertFalse(refreshed.contains(ProviderId.FREE))
+    }
+
     @Test fun gatewayOverridesFreeSpeechForTextTranslationAndDeviceReadingOnly() = runBlocking {
         repo.saveSpeech(SpeechPreferences(tier = SpeechTier.FREE, engine = TtsEngine.DOUBAO))
         repo.rememberRecent(ProviderId.FREE, ProviderId.FREE.defaultModel)

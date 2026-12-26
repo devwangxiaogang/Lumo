@@ -79,12 +79,19 @@ class PhotoTranslator @Inject constructor(
 
     /** 挑一个视觉模型：免费档用公共池，收费档按 Gemini → 豆包 → DeepSeek 顺序。 */
     private suspend fun pickModel(): Pick {
+        if (settingsRepository.observeGateway().value.enabled) {
+            val (provider, model, config) =
+                com.yuguang.lumo.domain.selectGatewayVision(settingsRepository, modelCatalog)
+                    ?: error(context.getString(R.string.vision_no_model))
+            return Pick(provider, model, config.apiKey, config.baseUrl)
+        }
         val speech = settingsRepository.speech()
         val freeLane = speech.tier == SpeechTier.FREE
         // 免费档与「没有填写任何收费 Key」时都走免费池，避免让用户卡在申请 Key 上。
         val gemini = settingsRepository.get(ProviderId.GEMINI)
         val doubao = settingsRepository.get(ProviderId.DOUBAO)
         val deepseek = settingsRepository.get(ProviderId.DEEPSEEK)
+        val openai = settingsRepository.get(ProviderId.OPENAI)
         if (!freeLane && gemini.apiKey.isNotBlank()) {
             val fallback = gemini.model.ifBlank { ProviderId.GEMINI.defaultModel }
             val chosen = pickVision(ProviderId.GEMINI, fallback)
@@ -99,6 +106,10 @@ class PhotoTranslator @Inject constructor(
             val fallback = deepseek.model.ifBlank { ProviderId.DEEPSEEK.defaultModel }
             val chosen = pickVision(ProviderId.DEEPSEEK, fallback)
             return Pick(ProviderId.DEEPSEEK, chosen, deepseek.apiKey, deepseek.baseUrl)
+        }
+        if (!freeLane && openai.apiKey.isNotBlank()) {
+            val fallback = openai.model.ifBlank { ProviderId.OPENAI.defaultModel }
+            return Pick(ProviderId.OPENAI, pickVision(ProviderId.OPENAI, fallback), openai.apiKey, openai.baseUrl)
         }
         val free = settingsRepository.get(ProviderId.FREE)
         // 视觉模型单独一条链：文本模型收到图片会 400/404，用它兜底只会把失败拖长。

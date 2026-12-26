@@ -101,7 +101,9 @@ class SettingsRepositoryImpl @Inject constructor(
         require(!GatewayConfig.validToken(config.apiKey))
         prefs.edit()
             .putString(key(config.provider, "apiKey"), config.apiKey.trim())
-            .putString(key(config.provider, "baseUrl"), EndpointUrls.normalizeBaseUrl(config.baseUrl))
+            .putString(key(config.provider, "baseUrl"),
+                if (config.provider == ProviderId.OPENAI) ProviderId.OPENAI.defaultBaseUrl
+                else EndpointUrls.normalizeBaseUrl(config.baseUrl))
             .putString(key(config.provider, "model"), config.model.trim())
             .putString(key(config.provider, "speechApiKey"), config.speechApiKey.trim())
             .putString(key(config.provider, "speechAppId"), config.speechAppId.trim())
@@ -198,9 +200,9 @@ class SettingsRepositoryImpl @Inject constructor(
             ProviderConfig(
                 provider = provider,
                 apiKey = prefs.getString(key(provider, "apiKey"), "").orEmpty(),
-                baseUrl = prefs.getString(key(provider, "baseUrl"), null)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: provider.defaultBaseUrl,
+                baseUrl = if (provider == ProviderId.OPENAI) ProviderId.OPENAI.defaultBaseUrl
+                    else prefs.getString(key(provider, "baseUrl"), null)
+                        ?.takeIf { it.isNotBlank() } ?: provider.defaultBaseUrl,
                 model = prefs.getString(key(provider, "model"), null)
                     ?.takeIf { it.isNotBlank() }
                     ?: provider.defaultModel,

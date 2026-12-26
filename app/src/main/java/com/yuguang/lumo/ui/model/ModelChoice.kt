@@ -163,7 +163,8 @@ private fun catalogFor(
     includeImageGen: Boolean,
     managed: Boolean,
 ): List<ModelChoice> {
-    val base = if (managed) catalogByProvider[provider].orEmpty()
+    val base = if (managed || provider == ProviderId.OPENAI && catalogByProvider.containsKey(provider))
+        catalogByProvider[provider].orEmpty()
         else catalogByProvider[provider]?.takeIf { it.isNotEmpty() } ?: provider.modelChoices()
     return if (includeImageGen) base else base.filterNot { it.imageGen }
 }

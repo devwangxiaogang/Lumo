@@ -18,6 +18,7 @@ data class UsageStatsUiState(
     val loading: Boolean = true,
     val totalTokens: Int = 0,
     val totalCost: Double = 0.0,
+    val hasUnpricedModels: Boolean = false,
     val conversations: Int = 0,
     val daily: List<DailyBar> = emptyList(),
     val models: List<ModelUsage> = emptyList(),
@@ -46,6 +47,9 @@ class UsageStatsViewModel @Inject constructor(
             loading = false,
             totalTokens = tokens,
             totalCost = models.sumOf { it.cost },
+            hasUnpricedModels = models.any {
+                !com.yuguang.lumo.ui.chat.hasEstimatedPrice(it.provider, it.model)
+            },
             conversations = conversations,
             daily = daily,
             models = models.take(UsageAgg.TOP_MODELS),

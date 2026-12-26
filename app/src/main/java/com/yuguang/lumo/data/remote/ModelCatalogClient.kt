@@ -28,7 +28,11 @@ class ModelCatalogClient @Inject constructor(
     ): List<ModelChoice> =
         withContext(Dispatchers.IO) {
             // 免费车道与自定义端点不要求 Key：前者公开免密，后者常指向本地网关。
-            if (strict && apiKey.isBlank()) error("Gateway credential not configured")
+            if (strict && provider == ProviderId.FREE) error("Public free catalog is not a gateway route")
+            // First-class OpenAI direct setup also checks the real catalog instead of returning
+            // a builtin list on 401/403 or invalid responses.
+            val verified = strict || provider == ProviderId.OPENAI
+            if (verified && apiKey.isBlank()) error("Gateway credential not configured")
             if (apiKey.isBlank() && provider.requiresKey) return@withContext provider.modelChoices()
             if (provider.defaultBaseUrl.isBlank() && baseUrl.isBlank()) {
                 return@withContext provider.modelChoices()
@@ -41,25 +45,31 @@ class ModelCatalogClient @Inject constructor(
                 .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
                 .get()
                 .build()
-            val raw = http.newCall(request).execute().use { response ->
+            val modelHttp = if (provider == ProviderId.OPENAI) http.newBuilder()
+                .followRedirects(false).followSslRedirects(false).build() else http
+            val raw = modelHttp.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    if (strict) error("Gateway model catalog HTTP ${response.code}")
+                    if (verified) error("Model catalog HTTP ${response.code}")
                     return@withContext provider.modelChoices()
                 }
                 response.body?.string().orEmpty()
             }
             val parsed = runCatching {
                 json.decodeFromString<ModelsListResponse>(raw)
-            }.getOrNull() ?: if (strict) error("Invalid gateway model catalog") else return@withContext provider.modelChoices()
-            if (strict && !hasModelArray(raw, "data")) error("Missing gateway model catalog")
+            }.getOrNull() ?: if (verified) error("Invalid model catalog") else return@withContext provider.modelChoices()
+            if (verified) {
+                if (!hasModelArray(raw, "data")) error("Missing gateway model catalog")
+                return@withContext mapManagedCompatible(provider, parsed.data)
+            }
             val mapped = when (provider) {
                 ProviderId.DEEPSEEK -> mapDeepSeek(parsed.data)
                 ProviderId.DOUBAO -> mapArk(parsed.data)
                 ProviderId.GEMINI -> provider.modelChoices()
                 ProviderId.FREE -> mapKilo(parsed.data)
                 ProviderId.CUSTOM -> mapCustom(parsed.data)
+                ProviderId.OPENAI -> mapManagedCompatible(provider, parsed.data)
             }
-            if (strict) mapped else mapped.ifEmpty { provider.modelChoices() }
+            mapped.ifEmpty { provider.modelChoices() }
         }
 
     private fun hasModelArray(raw: String, field: String): Boolean = runCatching {
@@ -90,16 +100,16 @@ class ModelCatalogClient @Inject constructor(
         val parsed = runCatching {
             json.decodeFromString<GeminiModelsResponse>(raw)
         }.getOrNull() ?: if (strict) error("Invalid gateway model catalog") else return ProviderId.GEMINI.modelChoices()
-        if (strict && !hasModelArray(raw, "models")) error("Missing gateway model catalog")
+        if (strict) {
+            if (!hasModelArray(raw, "models")) error("Missing gateway model catalog")
+            return mapManagedGemini(parsed.models)
+        }
         val excluded = listOf(
             "gemini-1.5", "gemini-2.0", "gemini-2.5", "embedding", "aqa",
             "imagen", "veo", "lyria", "transcribe", "tts", "live", "decision", "genie",
             "robotics", "bisect", "learnlm",
         )
-        val remoteIds = parsed.models.map { it.name.removePrefix("models/").trim() }.toSet()
-        val curated = ProviderId.GEMINI.modelChoices().let { models ->
-            if (strict) models.filter { it.id in remoteIds } else models
-        }
+        val curated = ProviderId.GEMINI.modelChoices()
         val curatedIds = curated.map { it.id }.toSet()
         val remoteExtras = parsed.models.mapNotNull { item ->
             val id = item.name.removePrefix("models/").trim()
@@ -121,6 +131,122 @@ class ModelCatalogClient @Inject constructor(
             )
         }.sortedBy { it.id }
         return curated + remoteExtras
+    }
+
+    /**
+     * The server is the model entitlement authority in managed mode. Keep every compatible
+     * ID it returns (including older versions and private aliases), never merge curated IDs.
+     * Metadata wins over name hints; only clearly unsupported non-chat/image routes are removed.
+     */
+    private fun mapManagedCompatible(provider: ProviderId, items: List<RemoteModelDto>): List<ModelChoice> =
+        items.mapNotNull { item ->
+            val id = item.id
+            if (id.isBlank() || unsupportedType(item.type)) return@mapNotNull null
+            // Legacy non-chat completion engines and specialized image endpoints are not Responses models.
+            if (provider == ProviderId.OPENAI && id in setOf("babbage-002", "davinci-002", "gpt-3.5-turbo-instruct")) return@mapNotNull null
+            val input = modalities(item.resolvedInputModalities)
+            val output = modalities(item.resolvedOutputModalities)
+            if (input.isNotEmpty() && input.none { it == "text" || it == "image" }) return@mapNotNull null
+            val textOutput = "text" in output
+            val imageOutput = "image" in output
+            if (output.isNotEmpty() && !textOutput && !imageOutput) return@mapNotNull null
+            val imageGen = imageOutput && !textOutput || (output.isEmpty() || imageOutput) && knownImageModel(id)
+            if (imageGen && provider != ProviderId.DOUBAO) return@mapNotNull null
+            if (!textOutput && !imageOutput && unsupportedName(id)) return@mapNotNull null
+            val known = provider.modelChoices().firstOrNull { it.id == id }
+            val vision = !imageGen && if (input.isNotEmpty()) "image" in input else
+                known?.vision ?: ModelCapabilities.inferVision(provider, id)
+            ModelChoice(
+                provider = provider,
+                id = id,
+                label = item.name?.takeIf { it.isNotBlank() } ?: known?.label ?: id,
+                vision = vision,
+                imageGen = imageGen,
+                groupRes = when (provider) {
+                    ProviderId.DOUBAO -> when {
+                        imageGen -> ModelGroup.SEEDREAM.labelRes
+                        id.startsWith("deepseek", ignoreCase = true) -> ModelGroup.ARK_DEEPSEEK.labelRes
+                        id.startsWith("glm", ignoreCase = true) -> ModelGroup.ARK_GLM.labelRes
+                        else -> ModelGroup.SEED.labelRes
+                    }
+                    ProviderId.CUSTOM -> ModelGroup.CUSTOM.labelRes
+                    ProviderId.OPENAI -> ModelGroup.OPENAI.labelRes
+                    else -> ModelGroup.OFFICIAL.labelRes
+                },
+                contextWindow = item.contextLength ?: item.topProvider?.contextLength ?: known?.contextWindow ?: 0,
+                maxOutput = item.maxCompletionTokens ?: known?.maxOutput ?: 0,
+                reasoning = !imageGen && (item.supportsReasoning() || known?.reasoning == true ||
+                    provider == ProviderId.OPENAI && ModelCapabilities.supportsOpenAiReasoningSummary(id)),
+            )
+        }.distinctBy { it.id }.sortedWith(compareBy<ModelChoice> { it.groupRes }.thenBy { it.id })
+
+    private fun mapManagedGemini(items: List<GeminiModelDto>): List<ModelChoice> =
+        items.mapNotNull { item ->
+            val id = item.name.removePrefix("models/")
+            if (id.isBlank()) return@mapNotNull null
+            val methods = item.supportedGenerationMethods?.map { it.lowercase() }.orEmpty()
+            val generation = methods.any { it in setOf("generatecontent", "streamgeneratecontent",
+                "createinteraction", "interactions", "interactions.create") }
+            // Models declaring only embedding, prediction, caching, or bidi/live methods do not
+            // expose the generation route Lumo actually calls.
+            if (methods.isNotEmpty() && !generation) return@mapNotNull null
+            val input = modalities(item.inputModalities.orEmpty())
+            val output = modalities(item.outputModalities.orEmpty())
+            if (input.isNotEmpty() && input.none { it == "text" || it == "image" }) return@mapNotNull null
+            val textOutput = "text" in output
+            val imageOutput = "image" in output
+            if (output.isNotEmpty() && !textOutput && !imageOutput) return@mapNotNull null
+            if (!generation && !textOutput && !imageOutput && unsupportedName(id)) return@mapNotNull null
+            val known = ProviderId.GEMINI.modelChoices().firstOrNull { it.id == id }
+            val imageGen = imageOutput && !textOutput || (output.isEmpty() || imageOutput) &&
+                (known?.imageGen == true || ModelCapabilities.inferImageGen(id))
+            // Imagen/predict-only families use a different API; do not classify them as Interactions.
+            if (id.substringAfterLast('/').startsWith("imagen-", ignoreCase = true)) return@mapNotNull null
+            val vision = !imageGen && if (input.isNotEmpty()) "image" in input else
+                known?.vision ?: ModelCapabilities.inferVision(ProviderId.GEMINI, id)
+            ModelChoice(
+                provider = ProviderId.GEMINI,
+                id = id,
+                label = item.displayName?.takeIf { it.isNotBlank() } ?: known?.label ?: id,
+                vision = vision,
+                imageGen = imageGen,
+                groupRes = if (imageGen) ModelGroup.GEMINI_IMAGE.labelRes else ModelGroup.GEMINI.labelRes,
+                contextWindow = item.inputTokenLimit ?: known?.contextWindow ?: 0,
+                maxOutput = item.outputTokenLimit ?: known?.maxOutput ?: 0,
+                reasoning = !imageGen && (known?.reasoning ?: id.startsWith("gemini-", ignoreCase = true)),
+            )
+        }.distinctBy { it.id }.sortedBy { it.id }
+
+    private fun modalities(values: List<String>): Set<String> = values.map {
+        when (val value = it.trim().lowercase()) {
+            "chat", "completion" -> "text"
+            "images", "vision" -> "image"
+            else -> value
+        }
+    }.filter { it.isNotBlank() }.toSet()
+
+    private fun unsupportedType(type: String?): Boolean =
+        type?.lowercase() in setOf("embedding", "embeddings", "rerank", "moderation", "speech",
+            "tts", "asr", "transcription", "video", "audio", "realtime", "live")
+
+    // Avoid a chat-family whitelist: this is a fallback for obvious specialized APIs when a
+    // provider offers no modality metadata. An unknown/private alias remains a valid text choice.
+    private fun unsupportedName(id: String): Boolean {
+        val name = id.substringAfterLast('/').lowercase()
+        return Regex("""(^|[-_.])(?:embedding(?:s)?|embed|rerank(?:er)?|moderation|realtime|live-preview|live-api|tts|stt|asr|transcribe|transcription|native-audio|audio-preview|text-to-video|image-to-video|video-generation)(?:[-_.]|$)""")
+            .containsMatchIn(name) ||
+            (name.startsWith("gemini-") && name.endsWith("-live")) ||
+            listOf("whisper", "sora", "veo", "imagen", "lyria", "seedance").any {
+                name == it || name.startsWith("$it-") || name.startsWith("$it.")
+            }
+    }
+
+    private fun knownImageModel(id: String): Boolean {
+        val name = id.substringAfterLast('/').lowercase()
+        return ModelCapabilities.inferImageGen(name) ||
+            listOf("gpt-image", "dall-e", "imagen", "flux", "stable-diffusion", "seededit").any {
+                name == it || name.startsWith("$it-") || name.startsWith("$it.")
+            }
     }
 
     private fun mapDeepSeek(items: List<RemoteModelDto>): List<ModelChoice> =
@@ -252,6 +378,7 @@ private data class RemoteModelDto(
     val id: String,
     val name: String? = null,
     val description: String? = null,
+    val type: String? = null,
     @SerialName("input_modalities") val inputModalities: List<String>? = null,
     @SerialName("output_modalities") val outputModalities: List<String>? = null,
     @SerialName("context_length") val contextLength: Int? = null,
@@ -267,6 +394,8 @@ private data class RemoteModelDto(
 
     val resolvedInputModalities: List<String>
         get() = inputModalities ?: architecture?.inputModalities.orEmpty()
+    val resolvedOutputModalities: List<String>
+        get() = outputModalities ?: architecture?.outputModalities.orEmpty()
 }
 
 @Serializable
@@ -278,6 +407,7 @@ private data class TopProviderDto(
 @Serializable
 private data class ArchitectureDto(
     @SerialName("input_modalities") val inputModalities: List<String>? = null,
+    @SerialName("output_modalities") val outputModalities: List<String>? = null,
 )
 
 @Serializable
@@ -291,4 +421,7 @@ private data class GeminiModelDto(
     val displayName: String? = null,
     val inputTokenLimit: Int? = null,
     val outputTokenLimit: Int? = null,
+    val supportedGenerationMethods: List<String>? = null,
+    val inputModalities: List<String>? = null,
+    val outputModalities: List<String>? = null,
 )

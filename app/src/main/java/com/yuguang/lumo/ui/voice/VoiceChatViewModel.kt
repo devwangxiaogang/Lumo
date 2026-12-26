@@ -518,9 +518,12 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     private suspend fun pickVisualModel(): Triple<ProviderId, String, com.yuguang.lumo.domain.model.ProviderConfig>? {
+        if (settingsRepository.observeGateway().value.enabled) {
+            return com.yuguang.lumo.domain.selectGatewayVision(settingsRepository, modelCatalog)
+        }
         val speech = settingsRepository.speech()
         val freeLane = speech.tier == SpeechTier.FREE
-        val candidates = listOf(ProviderId.GEMINI, ProviderId.DOUBAO, ProviderId.DEEPSEEK)
+        val candidates = listOf(ProviderId.GEMINI, ProviderId.DOUBAO, ProviderId.DEEPSEEK, ProviderId.OPENAI)
         if (!freeLane) {
             for (pid in candidates) {
                 val cfg = settingsRepository.get(pid)

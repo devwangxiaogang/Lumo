@@ -239,6 +239,10 @@ fun ProviderSettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (provider == ProviderId.OPENAI) {
+                        Text(stringResource(R.string.openai_setup_note), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     OutlinedTextField(
                         value = config.apiKey,
                         onValueChange = { viewModel.update(config.copy(apiKey = it)) },
@@ -254,10 +258,12 @@ fun ProviderSettingsScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         singleLine = true,
                     )
-                    TextButton(onClick = { showUrl = !showUrl }) {
+                    if (provider == ProviderId.OPENAI) {
+                        Text(ProviderId.OPENAI.defaultBaseUrl, style = MaterialTheme.typography.bodySmall)
+                    } else TextButton(onClick = { showUrl = !showUrl }) {
                         Text(stringResource(if (showUrl) R.string.hide_endpoint else R.string.show_endpoint))
                     }
-                    if (showUrl) {
+                    if (showUrl && provider != ProviderId.OPENAI) {
                         OutlinedTextField(
                             value = config.baseUrl,
                             onValueChange = { viewModel.update(config.copy(baseUrl = it)) },
@@ -278,6 +284,15 @@ fun ProviderSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.save_provider, stringResource(provider.nameRes)))
+                    }
+                    if (provider == ProviderId.OPENAI) {
+                        Button(
+                            onClick = { viewModel.testConnection(provider) },
+                            enabled = !viewModel.refreshing && config.apiKey.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(stringResource(if (viewModel.refreshing) R.string.free_self_test_running else R.string.test_connection)) }
+                        Text(stringResource(R.string.openai_verify_note), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (provider == ProviderId.GEMINI) {
                         Text(

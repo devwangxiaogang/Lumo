@@ -13,17 +13,18 @@ import org.junit.Test
 
 class GatewayCatalogTest {
     private val token = "lumo_" + "c".repeat(43)
+    private val officialKey = "sk-synthetic-fixture-not-an-api-key"
     private val json = Json { ignoreUnknownKeys = true }
-    private fun fixture(provider: ProviderId, code: Int, body: String): ModelCatalogClient {
+    private fun fixture(provider: ProviderId, code: Int, body: String, official: Boolean = false): ModelCatalogClient {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            assertEquals("/providers/${provider.name.lowercase()}/v1/models", request.url.encodedPath)
-            assertEquals("vps.example", request.url.host)
+            assertEquals(if (official) "/v1/models" else "/providers/${provider.name.lowercase()}/v1/models", request.url.encodedPath)
+            assertEquals(if (official) "api.openai.com" else "vps.example", request.url.host)
             if (provider == ProviderId.GEMINI) {
                 assertEquals(token, request.header("x-goog-api-key"))
                 assertNull(request.header("Authorization"))
             } else {
-                assertEquals("Bearer $token", request.header("Authorization"))
+                assertEquals("Bearer ${if (official) officialKey else token}", request.header("Authorization"))
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .message("fixture").code(code).body(body.toResponseBody()).build()
@@ -46,6 +47,75 @@ class GatewayCatalogTest {
         val body = """{"models":[{"name":"models/gemini-helium"}]}"""
         assertEquals(listOf("gemini-helium"), fetch(ProviderId.GEMINI, 200, body).map { it.id })
         assertTrue(fetch(ProviderId.GEMINI, 200, """{"models":[]}""").isEmpty())
+    }
+
+    @Test fun arkManagedCatalogPreservesEveryAuthorizedVersionAndPrivateAliases() = runBlocking {
+        val body = """{"data":[
+            {"id":"doubao-seed-2-0-lite-260101"},
+            {"id":"doubao-seed-2-0-lite-260428"},
+            {"id":"ep-private-vision","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+            {"id":"project-x-2027"},
+            {"id":"private-live-chat"},
+            {"id":"type-only-vector","type":"embedding","output_modalities":["text"]},
+            {"id":"vector-index","output_modalities":["embedding"]},
+            {"id":"speech-engine","output_modalities":["audio"]},
+            {"id":"video-engine","output_modalities":["video"]},
+            {"id":"doubao-seedream-4-0","output_modalities":["image"]}
+        ]}"""
+        val managed = fetch(ProviderId.DOUBAO, 200, body)
+        assertEquals(setOf("doubao-seed-2-0-lite-260101","doubao-seed-2-0-lite-260428",
+            "ep-private-vision","project-x-2027","private-live-chat","doubao-seedream-4-0"), managed.map { it.id }.toSet())
+        assertTrue(managed.first { it.id == "ep-private-vision" }.vision)
+        assertTrue(managed.first { it.id == "doubao-seedream-4-0" }.imageGen)
+        val direct = fetch(ProviderId.DOUBAO, 200, body, strict = false)
+        assertFalse(direct.any { it.id == "ep-private-vision" || it.id == "doubao-seed-2-0-lite-260101" })
+    }
+
+    @Test fun geminiManagedCatalogUsesRealMethodsNotCuratedModelNames() = runBlocking {
+        val body = """{"models":[
+            {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/private-alias-77","supportedGenerationMethods":["createInteraction"],"inputModalities":["text","image"]},
+            {"name":"models/odd-model"},
+            {"name":"models/gemini-live-preview","supportedGenerationMethods":["bidiGenerateContent"]},
+            {"name":"models/private-vector","supportedGenerationMethods":["embedContent","countTokens"]},
+            {"name":"models/private-voice","supportedGenerationMethods":["generateContent"],"outputModalities":["audio"]},
+            {"name":"models/imagen-4","supportedGenerationMethods":["predict"]},
+            {"name":"models/gemini-nano-banana-3","supportedGenerationMethods":["generateContent"]}
+        ]}"""
+        val managed = fetch(ProviderId.GEMINI, 200, body)
+        assertEquals(setOf("gemini-2.5-flash","private-alias-77","odd-model","gemini-nano-banana-3"),
+            managed.map { it.id }.toSet())
+        assertTrue(managed.first { it.id == "private-alias-77" }.vision)
+        assertTrue(managed.first { it.id == "gemini-nano-banana-3" }.imageGen)
+        assertFalse(managed.any { it.id == "gemini-helium" }) // not returned by server
+        assertFalse(fetch(ProviderId.GEMINI, 200, body, strict = false).any { it.id == "private-alias-77" })
+    }
+
+    @Test fun openAiDirectAndGatewayCatalogKeepAuthorizedTextModelsOnly() = runBlocking {
+        val body = """{"data":[
+            {"id":"gpt-6-luna"},
+            {"id":"gpt-6.3-astra"},
+            {"id":"ft:gpt-4.1-mini:private-org"},
+            {"id":"private-openai-model"},
+            {"id":"gpt-image-2.6-flare"},
+            {"id":"text-embedding-3-small"},
+            {"id":"gpt-4o-realtime-preview"},
+            {"id":"whisper-1"},
+            {"id":"babbage-002"}
+        ]}"""
+        val expected = setOf("gpt-6-luna","gpt-6.3-astra","ft:gpt-4.1-mini:private-org","private-openai-model")
+        assertEquals(expected, fetch(ProviderId.OPENAI, 200, body).map { it.id }.toSet())
+        val direct = fixture(ProviderId.OPENAI, 200, body, official = true).fetch(
+            ProviderId.OPENAI, officialKey, ProviderId.OPENAI.defaultBaseUrl,
+        )
+        assertEquals(expected, direct.map { it.id }.toSet())
+        assertTrue(direct.first { it.id == "gpt-6-luna" }.vision)
+        assertTrue(direct.first { it.id == "gpt-6-luna" }.reasoning)
+        assertTrue(runCatching {
+            fixture(ProviderId.OPENAI, 401, "{}", official = true).fetch(
+                ProviderId.OPENAI, officialKey, ProviderId.OPENAI.defaultBaseUrl,
+            )
+        }.isFailure)
     }
 
     @Test fun customCatalogOnlyShowsAllowedServerModels() = runBlocking {
