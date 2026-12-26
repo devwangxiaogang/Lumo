@@ -350,6 +350,8 @@ func TestAdminAuthCSRFAndNoSecrets(t *testing.T) {
 		{"attacker.example", "http://attacker.example", "password", "nonce", 404},
 		{"127.0.0.1:8788", "", "", "nonce", 401},
 		{"127.0.0.1:8788", "http://evil.example", "password", "nonce", 403},
+		{"127.0.0.1:8788", "null", "password", "nonce", 403},
+		{"127.0.0.1:8788", "", "password", "nonce", 403},
 		{"127.0.0.1:8788", "http://127.0.0.1:8788", "password", "bad", 403},
 	} {
 		w := run("POST", "/revoke", x.host, x.origin, x.pw, url.Values{"id": {"phone"}, "csrf": {x.csrf}})
@@ -362,7 +364,7 @@ func TestAdminAuthCSRFAndNoSecrets(t *testing.T) {
 		t.Fatal("private admin leaks stored secrets")
 	}
 	w = run("POST", "/revoke", "127.0.0.1:8788", "http://127.0.0.1:8788", "password", url.Values{"csrf": {"nonce"}, "id": {"phone"}})
-	if w.Code != 200 {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
 		t.Fatal(fmt.Sprint(w.Code))
 	}
 	if _, e := s.device(context.Background(), token); !errors.Is(e, errMissing) {
@@ -678,7 +680,7 @@ func TestAdminProviderPrefillsAndExplicitPolicyPreservation(t *testing.T) {
 		t.Fatal("admin prefilled HTML incorrect or credential exposed")
 	}
 	w = web("POST", "/provider", url.Values{"csrf": {"nonce"}, "id": {"openai"}, "base": {""}, "models": {""}, "key": {"new-openai-secret"}})
-	if w.Code != 200 || strings.Contains(w.Body.String(), "new-openai-secret") {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || strings.Contains(w.Body.String(), "new-openai-secret") {
 		t.Fatal("admin new provider default save failed or exposed secret")
 	}
 	p, e := s.provider(ctx, "openai")
@@ -686,7 +688,7 @@ func TestAdminProviderPrefillsAndExplicitPolicyPreservation(t *testing.T) {
 		t.Fatal("admin defaults not saved")
 	}
 	w = web("POST", "/provider", url.Values{"csrf": {"nonce"}, "id": {"deepseek"}, "base": {""}, "models": {""}, "key": {"rotated-secret"}})
-	if w.Code != 200 {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
 		t.Fatal("admin rotation failed")
 	}
 	p, e = s.provider(ctx, "deepseek")
@@ -734,5 +736,95 @@ func TestGeminiWildcardCatalogPaginatedAndBounded(t *testing.T) {
 	g.ServeHTTP(w, req("GET", "/providers/gemini/v1/models", token, ""))
 	if w.Code != 502 || calls != 2 || strings.Contains(w.Body.String(), "gemini-loop") {
 		t.Fatal("repeated page token did not fail closed")
+	}
+}
+
+func TestAdminPostRedirectAndOneTimeDeviceToken(t *testing.T) {
+	s, oldToken, _ := fixture(t)
+	a := &adminHandler{s: s, host: "127.0.0.1:8788", pass: "password", csrf: "nonce"}
+	request := func(method, path, origin, pw string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1:8788"+path, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if pw != "" {
+			r.SetBasicAuth("admin", pw)
+		}
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		return w
+	}
+	w := request("GET", "/", "", "password", nil, nil)
+	if w.Code != 200 || w.Header().Get("Referrer-Policy") != "same-origin" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("browser origin policy or cache control wrong")
+	}
+	for _, path := range []string{"/provider", "/device", "/revoke"} {
+		w = request("GET", path, "", "password", nil, nil)
+		if w.Code != 303 || w.Header().Get("Location") != "/" {
+			t.Fatalf("GET %s did not return home", path)
+		}
+	}
+	if _, e := s.device(context.Background(), oldToken); e != nil {
+		t.Fatal("safe GET unexpectedly mutated device")
+	}
+	form := url.Values{"csrf": {"nonce"}, "id": {"browser-device"}, "providers": {"deepseek"}, "rpm": {"12"}, "daily": {"120"}, "parallel": {"2"}}
+	for _, origin := range []string{"null", "", "http://evil.example", "http://127.0.0.1:9999"} {
+		w = request("POST", "/device", origin, "password", form, nil)
+		if w.Code != 403 {
+			t.Fatalf("bad origin %q accepted", origin)
+		}
+	}
+	var created int
+	if e := s.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE id='browser-device'`).Scan(&created); e != nil || created != 0 {
+		t.Fatal("bad origin created device")
+	}
+	w = request("POST", "/device", "http://127.0.0.1:8788", "password", form, nil)
+	if w.Code != 303 || w.Header().Get("Location") != "/" || strings.Contains(w.Body.String(), "lumo_") {
+		t.Fatal("valid same-origin form did not use safe redirect")
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != flashCookie || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].MaxAge != 120 || strings.HasPrefix(cookies[0].Value, "lumo_") {
+		t.Fatal("expected opaque HttpOnly one-time result pointer")
+	}
+	// An unauthenticated GET must not consume the pending token.
+	w = request("GET", "/", "", "", nil, cookies[0])
+	if w.Code != 401 {
+		t.Fatal("flash without admin auth accepted")
+	}
+	w = request("GET", "/", "", "password", nil, cookies[0])
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "设备已创建") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("device result missing")
+	}
+	body := w.Body.String()
+	start := strings.Index(body, "<code>lumo_")
+	if start < 0 {
+		t.Fatal("one-time token absent")
+	}
+	token := strings.SplitN(body[start+len("<code>"):], "</code>", 2)[0]
+	if !validToken(token) {
+		t.Fatal("invalid delivered token")
+	}
+	d, e := s.device(context.Background(), token)
+	if e != nil || d.id != "browser-device" {
+		t.Fatal("returned token does not authenticate created device")
+	}
+	if strings.Contains(cookies[0].Value, token) || strings.Contains(w.Header().Get("Location"), token) {
+		t.Fatal("token in cookie or URL")
+	}
+	deleted := w.Result().Cookies()
+	if len(deleted) != 1 || deleted[0].MaxAge >= 0 {
+		t.Fatal("flash cookie not cleared")
+	}
+	w = request("GET", "/", "", "password", nil, cookies[0])
+	if strings.Contains(w.Body.String(), token) {
+		t.Fatal("flash replay exposed device token")
+	}
+	w = request("GET", "/", "", "password", nil, nil)
+	if strings.Contains(w.Body.String(), token) {
+		t.Fatal("refresh exposed device token")
 	}
 }

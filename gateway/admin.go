@@ -11,14 +11,15 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
 const adminPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Lumo 私有网关管理</title>
 <style>body{font:16px system-ui;margin:24px auto;max-width:1000px;padding:0 16px}label{display:block;margin:.5em 0}input:not([type=submit]),select{width:min(95%,45em);padding:.4em}td,th{border:1px solid #ddd;padding:.4em;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%}section{margin:30px 0}details{border:1px solid #ddd;border-radius:6px;margin:.7em 0;padding:.8em}summary{cursor:pointer;font-weight:600}small{display:block;color:#555;margin:.3em 0}code{overflow-wrap:anywhere}</style>
-<h1>Lumo 私有网关管理</h1><p>临时私有管理会话。真实 API 密钥不显示，仅通过 SSH 隧道访问。</p>
+<h1>Lumo 私有网关管理</h1><p><a href="/">返回管理首页</a></p><p>临时私有管理会话。真实 API 密钥不显示，仅通过 SSH 隧道访问。</p>
 {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
-{{if .Token}}<p>请立即复制设备令牌。仅显示一次，不会明文保存： <code>{{.Token}}</code></p>{{end}}
+{{if .Token}}<p>请立即复制设备令牌。刷新页面后不再显示，不会明文保存： <code>{{.Token}}</code></p>{{end}}
 {{define "table"}}<table>{{range $i,$row:=.}}<tr>{{range $row}}{{if eq $i 0}}<th>{{.}}</th>{{else}}<td>{{.}}</td>{{end}}{{end}}</tr>{{end}}</table>{{end}}
 <section><h2>供应商与密钥</h2>{{template "table" .Providers}}
 <p>选择供应商即可使用默认官方 API 根地址及全部模型。已配置项自动显示现有设置，不会因轮换密钥而扩大权限。全部模型可能增加费用，请配置上游账单限制。</p>
@@ -81,6 +82,75 @@ func providerForms(rows [][]string) []providerForm {
 type adminHandler struct {
 	s                *store
 	host, pass, csrf string
+	flashMu          sync.Mutex
+	flashes          map[string]adminFlash
+}
+
+const flashCookie = "lumo_admin_result"
+const flashTTL = 2 * time.Minute
+
+type adminFlash struct {
+	message, token string
+	expires        time.Time
+}
+
+func (a *adminHandler) saveFlash(w http.ResponseWriter, id, message, token string) {
+	a.flashMu.Lock()
+	now := time.Now()
+	if a.flashes == nil {
+		a.flashes = make(map[string]adminFlash)
+	}
+	for key, value := range a.flashes {
+		if !now.Before(value.expires) {
+			delete(a.flashes, key)
+		}
+	}
+	// Bound the temporary flash store, even if a local client never follows redirects.
+	if len(a.flashes) >= 32 {
+		var oldestKey string
+		var oldest time.Time
+		for key, value := range a.flashes {
+			if oldestKey == "" || value.expires.Before(oldest) {
+				oldestKey = key
+				oldest = value.expires
+			}
+		}
+		delete(a.flashes, oldestKey)
+	}
+	a.flashes[id] = adminFlash{message: message, token: token, expires: now.Add(flashTTL)}
+	a.flashMu.Unlock()
+	time.AfterFunc(flashTTL, func() {
+		a.flashMu.Lock()
+		defer a.flashMu.Unlock()
+		if value, ok := a.flashes[id]; ok && !time.Now().Before(value.expires) {
+			delete(a.flashes, id)
+		}
+	})
+	// The cookie is only an opaque random result pointer, never an API/device credential.
+	// Admin is served on HTTP loopback inside SSH, so Secure cookies are not required
+	// for this pointer; Basic authentication, exact Host and one-time consumption remain mandatory.
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(flashTTL.Seconds())})
+}
+func (a *adminHandler) takeFlash(w http.ResponseWriter, r *http.Request) adminFlash {
+	cookie, e := r.Cookie(flashCookie)
+	if e != nil {
+		return adminFlash{}
+	}
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	if len(cookie.Value) != 32 {
+		return adminFlash{}
+	}
+	a.flashMu.Lock()
+	defer a.flashMu.Unlock()
+	value, ok := a.flashes[cookie.Value]
+	delete(a.flashes, cookie.Value)
+	if !ok || !time.Now().Before(value.expires) {
+		return adminFlash{}
+	}
+	return value
+}
+func adminMutationPath(path string) bool {
+	return path == "/provider" || path == "/device" || path == "/revoke"
 }
 
 func randomString(n int) (string, error) {
@@ -94,7 +164,10 @@ func secureEqual(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a)
 func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	// Chromium applies Referrer-Policy to the Origin header on form POSTs as well.
+	// no-referrer produces Origin: null even for same-origin forms, so keep same-origin
+	// metadata while suppressing all cross-origin referrers. Do not weaken Origin checks.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -112,16 +185,23 @@ func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	ctx := r.Context()
 	if r.Method == http.MethodPost {
-		if r.Header.Get("Origin") != "http://"+a.host || (r.URL.Path != "/provider" && r.URL.Path != "/device" && r.URL.Path != "/revoke") {
+		origins := r.Header.Values("Origin")
+		if len(origins) != 1 || origins[0] != "http://"+a.host || !adminMutationPath(r.URL.Path) {
 			http.Error(w, "Invalid origin or route", http.StatusForbidden)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-		if r.ParseForm() != nil || !secureEqual(r.PostForm.Get("csrf"), a.csrf) {
+		if r.ParseForm() != nil || len(r.PostForm["csrf"]) != 1 || !secureEqual(r.PostForm.Get("csrf"), a.csrf) {
 			http.Error(w, "Invalid form", http.StatusForbidden)
 			return
 		}
-		var err error
+		// Generate the opaque redirect handle before any mutation, so entropy failure
+		// cannot create a device whose token has no delivery path.
+		flashID, err := randomString(24)
+		if err != nil {
+			http.Error(w, "Result unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		switch r.URL.Path {
 		case "/provider":
 			var models []string
@@ -149,8 +229,18 @@ func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			data.Message = "未保存，请检查输入和已存在的设备名。"
 			status = http.StatusBadRequest
 		} else {
-			data.Message = "已保存。"
+			message := "已保存。"
+			if data.Token != "" {
+				message = "设备已创建，请立即复制令牌。"
+			}
+			a.saveFlash(w, flashID, message, data.Token)
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
 		}
+	} else if r.Method == http.MethodGet && adminMutationPath(r.URL.Path) {
+		// Browser refresh/back navigation can revisit a submitted form URL. GET never mutates.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
 	} else if r.Method != http.MethodGet || r.URL.Path != "/" {
 		http.Error(w, "Not found", http.StatusNotFound)
 		return
@@ -171,6 +261,10 @@ func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "Store unavailable", http.StatusServiceUnavailable)
 		return
+	}
+	if r.Method == http.MethodGet {
+		result := a.takeFlash(w, r)
+		data.Message, data.Token = result.message, result.token
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
