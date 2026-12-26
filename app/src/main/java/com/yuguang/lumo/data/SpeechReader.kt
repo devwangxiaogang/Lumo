@@ -10,6 +10,7 @@ import com.yuguang.lumo.data.remote.DoubaoTtsClient
 import com.yuguang.lumo.data.remote.free.FreeTtsClient
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.ProviderId
+import com.yuguang.lumo.domain.model.GatewayConfig
 import com.yuguang.lumo.domain.model.SpeechPreferences
 import com.yuguang.lumo.domain.model.VoiceChoice
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -70,6 +71,7 @@ class SpeechReader @Inject constructor(
         stop()
         val content = text.trim()
         if (content.isEmpty()) return
+        val gatewayAtStart = settingsRepository.observeGateway().value
         lateinit var launched: Job
         launched = scope.launch(start = CoroutineStart.LAZY) {
             speakingState.value = key
@@ -87,7 +89,7 @@ class SpeechReader @Inject constructor(
                             onFailure(SpeakFailure(context.getString(R.string.need_speech_key_or_local), canUseLocal = true))
                             return@launch
                         }
-                        playDoubao(apiKey, appId, accessToken, preferences.speaker, content)
+                        playDoubao(apiKey, appId, accessToken, preferences.speaker, content, expectedGateway = gatewayAtStart)
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -152,6 +154,7 @@ class SpeechReader @Inject constructor(
         val content = text.trim()
         if (content.isEmpty()) return
         stop()
+        val gatewayAtStart = settingsRepository.observeGateway().value
         speakingState.value = key
         try {
             val preferences = settingsRepository.speech()
@@ -175,7 +178,7 @@ class SpeechReader @Inject constructor(
                     if (apiKey.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
                         local.speak(content, pitch = pitch, rate = rate)
                     } else {
-                        playDoubao(apiKey, appId, accessToken, effectiveVoice, content)
+                        playDoubao(apiKey, appId, accessToken, effectiveVoice, content, expectedGateway = gatewayAtStart)
                     }
                 }
             }
@@ -203,6 +206,7 @@ class SpeechReader @Inject constructor(
         onFailure: (SpeakFailure) -> Unit = {},
     ): StreamingSpeaker {
         stop()
+        val gatewayAtStart = settingsRepository.observeGateway().value
         lateinit var created: StreamingSpeaker
         created = StreamingSpeaker(
             key = key,
@@ -210,7 +214,7 @@ class SpeechReader @Inject constructor(
             scope = scope,
             onFailure = onFailure,
             minChunk = minChunk,
-            speak = { text, language -> speakStreamSentence(text, language, created) },
+            speak = { text, language -> speakStreamSentence(text, language, created, gatewayAtStart) },
             onDrain = {
                 val current = synchronized(this) { if (streamSpeaker === created) streamPlayer else null }
                 withContext(Dispatchers.IO) { current?.finish() }
@@ -236,7 +240,7 @@ class SpeechReader @Inject constructor(
     }
 
     /** 流式模式下的单句合成：三条链路共用，播放器跨句复用避免反复建 AudioTrack。 */
-    private suspend fun speakStreamSentence(text: String, lang: String, owner: StreamingSpeaker) {
+    private suspend fun speakStreamSentence(text: String, lang: String, owner: StreamingSpeaker, expectedGateway: GatewayConfig) {
         val preferences = settingsRepository.speech()
         when (SpeechRouter.tts(preferences)) {
             SpeechRouter.TtsRoute.LOCAL -> local.speak(text)
@@ -249,7 +253,7 @@ class SpeechReader @Inject constructor(
                 if (apiKey.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
                     error(context.getString(R.string.need_speech_key_or_local))
                 }
-                playDoubao(apiKey, appId, accessToken, preferences.speaker, text, owner = owner)
+                playDoubao(apiKey, appId, accessToken, preferences.speaker, text, owner = owner, expectedGateway = expectedGateway)
             }
         }
     }
@@ -301,6 +305,7 @@ class SpeechReader @Inject constructor(
         speaker: VoiceChoice,
         text: String,
         owner: StreamingSpeaker? = null,
+        expectedGateway: GatewayConfig,
     ) {
         val voice = (if (speaker == VoiceChoice.CLONE) VoiceChoice.FEMALE else speaker).ttsSpeakerId
         withContext(Dispatchers.IO) {
@@ -308,6 +313,8 @@ class SpeechReader @Inject constructor(
             val playback = if (owner != null) streamPlayerFor(SAMPLE_RATE, owner) else createPlayer(SAMPLE_RATE)
             try {
                 for (chunk in speechChunks(text, DOUBAO_CHUNK)) {
+                    currentCoroutineContext().ensureActive()
+                    check(settingsRepository.observeGateway().value == expectedGateway) { context.getString(R.string.gateway_request_blocked) }
                     ttsClient.synthesize(
                         apiKey = apiKey,
                         speaker = voice,
