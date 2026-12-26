@@ -33,6 +33,10 @@ class TranslationPhotoFilesTest {
                     setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
                     saveAttributes()
                 }
+                assertEquals(
+                    orientation,
+                    ExifInterface(source.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, -1),
+                )
                 assertTrue(files.prepare(Uri.fromFile(source), out))
                 val result = requireNotNull(BitmapFactory.decodeFile(out.absolutePath))
                 try {
@@ -42,9 +46,14 @@ class TranslationPhotoFilesTest {
                     val pixel = result.getPixel(result.width * 3 / 4, result.height / 4)
                     assertTrue("red quadrant is no longer in original position", Color.red(pixel) > 200 && Color.blue(pixel) < 50)
                     val outputOrientation = ExifInterface(out.absolutePath).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
+                        ExifInterface.TAG_ORIENTATION, -1,
                     )
-                    assertEquals(ExifInterface.ORIENTATION_NORMAL, outputOrientation)
+                    // Framework ExifInterface synthesizes UNDEFINED for a JPEG without an EXIF tag.
+                    assertTrue(
+                        "Unexpected orientation $outputOrientation after normalizing $orientation",
+                        outputOrientation == ExifInterface.ORIENTATION_UNDEFINED ||
+                            outputOrientation == ExifInterface.ORIENTATION_NORMAL,
+                    )
                 } finally { result.recycle() }
                 // A gallery file with no capture authority must never be removed.
                 files.deleteCapture(Uri.fromFile(source))
