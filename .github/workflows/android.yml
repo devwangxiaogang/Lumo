@@ -131,4 +131,34 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest --console=plain
+          script: |
+            set +e
+            ./gradlew :app:connectedDebugAndroidTest --console=plain
+            result=$?
+            # Preserve the test result and expose failure details without changing pass criteria.
+            if [ "$result" -ne 0 ]; then
+              python3 - <<'PY'
+            import pathlib
+            import xml.etree.ElementTree as ET
+            for path in pathlib.Path("app/build/outputs/androidTest-results").rglob("*.xml"):
+                try:
+                    root = ET.parse(path).getroot()
+                except ET.ParseError:
+                    continue
+                for case in root.iter("testcase"):
+                    for failure in list(case.findall("failure")) + list(case.findall("error")):
+                        print(f"{case.get('classname')}.{case.get('name')}: {failure.get('message', '')}")
+                        print((failure.text or "")[:12000])
+            PY
+            fi
+            exit "$result"
+
+      - name: Upload instrumented test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumented-test-reports
+          path: |
+            app/build/reports/androidTests/connected/**
+            app/build/outputs/androidTest-results/connected/**
+          if-no-files-found: ignore
