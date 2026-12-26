@@ -26,6 +26,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -34,6 +37,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -52,9 +57,14 @@ data class CouncilUiState(
     val podcastActiveEntryId: Long? = null,
     val podcastPlaying: Boolean = false,
     val generatingBoard: Boolean = false,
+    val startingSession: Boolean = false,
+    val selectedSessionId: Long = 0L,
+    val loadingSession: Boolean = false,
+    val runningSession: Boolean = false,
+    val submittingRound: Boolean = false,
 ) {
     val isStreaming: Boolean
-        get() = activeSession?.entries?.any { it.status == MessageStatus.STREAMING } == true
+        get() = runningSession || activeSession?.entries?.any { it.status == MessageStatus.STREAMING } == true
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -75,19 +85,42 @@ class CouncilViewModel @Inject constructor(
     private val interjectionFlow = MutableStateFlow("")
     private val podcastStateFlow = MutableStateFlow<Pair<Long?, Boolean>>(null to false)
     private val generatingBoardFlow = MutableStateFlow(false)
+    private val startingSession = MutableStateFlow(false)
+    private val submittingRound = MutableStateFlow<Long?>(null)
+    private val selectionOwner = CouncilActionOwner()
+    private val boardOwner = CouncilActionOwner()
+    private val podcastOwner = CouncilActionOwner()
+    private var boardJob: Job? = null
 
     private val messagesFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val messages = messagesFlow.asSharedFlow()
 
-    private val openArtifactFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    data class BoardNavigation(val sessionId: Long, val token: Long, val draft: LiveArtifactDraft)
+
+    private val openArtifactFlow = MutableSharedFlow<BoardNavigation>(extraBufferCapacity = 1)
     val openArtifact = openArtifactFlow.asSharedFlow()
 
     private var podcastJob: Job? = null
     private var podcastQueue: List<CouncilEntry> = emptyList()
     private var podcastIndex: Int = 0
 
+    private data class SessionSlice(val id: Long, val session: CouncilSession?, val loading: Boolean)
+
     private val activeSessionFlow = activeIdFlow.flatMapLatest { id ->
-        if (id == 0L) flowOf(null) else repository.observeSession(id)
+        if (id == 0L) flowOf(SessionSlice(id, null, false))
+        else repository.observeSession(id)
+            .map { SessionSlice(id, it, false) }
+            .onStart { emit(SessionSlice(id, null, true)) }
+    }
+
+    private val activityFlow = combine(activeIdFlow, startingSession, submittingRound, repository.observeRunningSessions()) {
+        id, starting, submitting, running ->
+        ActivitySlice(id, starting, submitting != null, id in running)
+    }
+    private data class ActivitySlice(val id: Long, val starting: Boolean, val submitting: Boolean, val running: Boolean)
+
+    private val presentationFlow = combine(podcastStateFlow, generatingBoardFlow, activityFlow) { pod, board, activity ->
+        Triple(pod, board, activity)
     }
 
     private val catalogsFlow = combine(
@@ -113,20 +146,25 @@ class CouncilViewModel @Inject constructor(
         activeSessionFlow,
         repository.observeSessions(),
         catalogsFlow,
-        combine(podcastStateFlow, generatingBoardFlow) { pod, board -> pod to board },
+        presentationFlow,
     ) { draft, active, sessions, catalogs, flags ->
         CouncilUiState(
             topic = draft.topic,
             seats = draft.seats,
             judgeProvider = draft.judgeProvider,
             judgeModel = draft.judgeModel,
-            activeSession = active,
+            activeSession = active.session?.takeIf { active.id == flags.third.id },
             sessions = sessions,
             catalogs = catalogs,
             interjection = draft.interjection,
             podcastActiveEntryId = flags.first.first,
             podcastPlaying = flags.first.second,
             generatingBoard = flags.second,
+            startingSession = flags.third.starting,
+            selectedSessionId = flags.third.id,
+            loadingSession = active.loading || active.id != flags.third.id,
+            runningSession = flags.third.running,
+            submittingRound = flags.third.submitting,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CouncilUiState())
 
@@ -156,23 +194,32 @@ class CouncilViewModel @Inject constructor(
         interjectionFlow.value = value
     }
 
-    fun newSession() {
+    private fun selectSession(id: Long) {
+        if (activeIdFlow.value == id && !startingSession.value) return
+        selectionOwner.replace()
         stopPodcast()
-        activeIdFlow.value = 0L
+        cancelDecisionBoard()
+        activeIdFlow.value = id
         interjectionFlow.value = ""
     }
 
-    fun openSession(id: Long) {
-        stopPodcast()
-        activeIdFlow.value = id
-    }
+    fun newSession() = selectSession(0L)
+
+    fun openSession(id: Long) = selectSession(id)
 
     fun deleteSession(id: Long) {
         if (activeIdFlow.value == id) {
-            stopPodcast()
-            activeIdFlow.value = 0L
+            selectSession(0L)
         }
-        viewModelScope.launch { repository.delete(id) }
+        viewModelScope.launch {
+            try {
+                repository.delete(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                messagesFlow.tryEmit(context.getString(R.string.request_failed))
+            }
+        }
     }
 
     fun addSeat() {
@@ -236,10 +283,8 @@ class CouncilViewModel @Inject constructor(
         judgeFlow.value = provider to model
     }
 
-    private var startingSession = false
-
     fun startDebate() {
-        if (startingSession || activeIdFlow.value != 0L) return
+        if (startingSession.value || activeIdFlow.value != 0L) return
         val topic = topicFlow.value.trim()
         if (topic.isEmpty()) {
             messagesFlow.tryEmit(context.getString(R.string.council_topic_empty))
@@ -252,40 +297,50 @@ class CouncilViewModel @Inject constructor(
         }
         stopPodcast()
         val (judgeProvider, judgeModel) = judgeFlow.value
-        startingSession = true
+        val token = selectionOwner.replace()
+        startingSession.value = true
         viewModelScope.launch {
             try {
-                activeIdFlow.value = repository.startSession(topic, seats, judgeProvider, judgeModel)
+                val id = repository.startSession(topic, seats, judgeProvider, judgeModel)
+                if (selectionOwner.owns(token)) activeIdFlow.value = id
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 messagesFlow.tryEmit(error.message ?: context.getString(R.string.request_failed))
             } finally {
-                startingSession = false
+                startingSession.value = false
             }
         }
     }
 
     fun nextRound() {
-        val id = activeIdFlow.value
-        if (id == 0L) return
         val note = interjectionFlow.value
-        viewModelScope.launch {
+        submitRound { id ->
             val err = repository.nextRebuttalRound(id, note)
-            if (err != null) {
-                messagesFlow.tryEmit(err)
-            } else {
+            if (err == null && activeIdFlow.value == id && interjectionFlow.value == note) {
                 interjectionFlow.value = ""
             }
+            err
         }
     }
 
-    fun runVerdict() {
+    fun runVerdict() = submitRound(repository::runVerdict)
+
+    private fun submitRound(action: suspend (Long) -> String?) {
         val id = activeIdFlow.value
-        if (id == 0L) return
+        if (id == 0L || submittingRound.value != null || generatingBoardFlow.value || uiState.value.isStreaming) return
+        submittingRound.value = id
         viewModelScope.launch {
-            val err = repository.runVerdict(id)
-            if (err != null) messagesFlow.tryEmit(err)
+            try {
+                val err = action(id)
+                if (err != null && activeIdFlow.value == id) messagesFlow.tryEmit(err)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (activeIdFlow.value == id) messagesFlow.tryEmit(context.getString(R.string.request_failed))
+            } finally {
+                submittingRound.value = null
+            }
         }
     }
 
@@ -296,47 +351,59 @@ class CouncilViewModel @Inject constructor(
 
     /** 开启圆桌播客：按顺序以不同声线朗读整场辩论。 */
     fun startPodcast(fromEntryId: Long? = null) {
-        val session = uiState.value.activeSession ?: return
+        val session = uiState.value.activeSession?.takeIf { it.id == activeIdFlow.value } ?: return
         val playable = session.entries.filter {
             it.status == MessageStatus.DONE && it.content.isNotBlank()
         }
         if (playable.isEmpty()) return
-        stopPodcast()
+        val previous = podcastJob
         podcastQueue = playable
-        podcastIndex = fromEntryId?.let { target -> playable.indexOfFirst { it.id == target }.coerceAtLeast(0) } ?: 0
-        playCurrentPodcastQueue(session)
+        podcastIndex = fromEntryId?.let { target -> playable.indexOfFirst { it.id == target } }
+            ?.takeIf { it >= 0 } ?: 0
+        playCurrentPodcastQueue(session, previous)
     }
 
     fun nextPodcastSpeaker() {
-        val session = uiState.value.activeSession ?: return
-        if (podcastQueue.isEmpty()) return
+        val session = uiState.value.activeSession?.takeIf { it.id == activeIdFlow.value } ?: return
+        if (!podcastStateFlow.value.second || podcastQueue.isEmpty()) return
         if (podcastIndex + 1 >= podcastQueue.size) {
             stopPodcast()
             return
         }
-        podcastJob?.cancel()
-        speechReader.stop()
         podcastIndex++
-        playCurrentPodcastQueue(session)
+        playCurrentPodcastQueue(session, podcastJob)
     }
 
     fun stopPodcast() {
-        podcastJob?.cancel()
-        podcastJob = null
-        speechReader.stop()
+        podcastOwner.replace()
+        if (podcastJob?.isActive == true) {
+            podcastJob?.cancel()
+            speechReader.stop()
+        }
+        podcastQueue = emptyList()
         podcastStateFlow.value = null to false
     }
 
-    private fun playCurrentPodcastQueue(session: CouncilSession) {
+    private fun playCurrentPodcastQueue(session: CouncilSession, previous: Job?) {
+        val token = podcastOwner.replace()
+        if (previous?.isActive == true) {
+            previous.cancel()
+            speechReader.stop()
+        }
+        val queue = podcastQueue
+        var index = podcastIndex
+        podcastStateFlow.value = queue.getOrNull(index)?.id to true
         val isEnglish = context.resources.configuration.locales[0].language.equals("en", ignoreCase = true)
         val seatMap = session.seats.associateBy { it.id }
-        podcastJob = viewModelScope.launch {
+        podcastJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                while (podcastIndex < podcastQueue.size) {
-                    val entry = podcastQueue[podcastIndex]
+                awaitCouncilPredecessor(previous)
+                while (index < queue.size && podcastOwner.owns(token)) {
+                    val entry = queue[index]
+                    podcastIndex = index
                     val speechText = CouncilEngine.podcastSpeechText(entry, isEnglish)
                     if (speechText.isBlank()) {
-                        podcastIndex++
+                        index++
                         continue
                     }
                     val seat = seatMap[entry.seatId]
@@ -363,44 +430,68 @@ class CouncilViewModel @Inject constructor(
                         rate = rate,
                         lang = if (isEnglish) "en" else "zh",
                     )
-                    podcastIndex++
+                    currentCoroutineContext().ensureActive()
+                    index++
                 }
-            } catch (_: CancellationException) {
-                // 用户停播或切下一位
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (podcastOwner.owns(token)) messagesFlow.tryEmit(context.getString(R.string.request_failed))
             } finally {
-                podcastStateFlow.value = null to false
+                if (podcastOwner.owns(token)) podcastStateFlow.value = null to false
             }
         }
     }
 
     /** 一键把整场辩论结晶为可交互 HTML 决策画卷，直接打开活体画卷沙盒。 */
     fun generateDecisionBoard() {
-        val session = uiState.value.activeSession ?: return
-        if (generatingBoardFlow.value) return
+        val session = uiState.value.activeSession?.takeIf { it.id == activeIdFlow.value } ?: return
+        if (generatingBoardFlow.value || submittingRound.value != null || uiState.value.isStreaming ||
+            session.entries.none { it.status == MessageStatus.DONE && it.content.isNotBlank() }) return
+        val token = boardOwner.replace()
         generatingBoardFlow.value = true
-        viewModelScope.launch {
+        boardJob = viewModelScope.launch {
             try {
-                repository.generateDecisionArtifact(session.id)
-                    .onSuccess { html ->
-                        artifactStageBus.openLive(
-                            LiveArtifactDraft(
-                                title = session.topic.take(24),
-                                kind = ArtifactKind.HTML,
-                                code = html,
-                            ),
-                        )
-                        openArtifactFlow.tryEmit(Unit)
-                    }
-                    .onFailure { err ->
-                        messagesFlow.tryEmit(err.message ?: context.getString(R.string.council_artifact_failed))
-                    }
+                val html = repository.generateDecisionArtifact(session.id).getOrThrow()
+                currentCoroutineContext().ensureActive()
+                if (!boardOwner.owns(token) || activeIdFlow.value != session.id) return@launch
+                openArtifactFlow.emit(BoardNavigation(
+                    session.id, token,
+                    LiveArtifactDraft(title = session.topic.take(24), kind = ArtifactKind.HTML, code = html),
+                ))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (boardOwner.owns(token) && activeIdFlow.value == session.id) {
+                    messagesFlow.tryEmit(err.message ?: context.getString(R.string.council_artifact_failed))
+                }
             } finally {
-                generatingBoardFlow.value = false
+                if (boardOwner.owns(token)) generatingBoardFlow.value = false
             }
         }
     }
 
-    override fun onCleared() {
+    fun openGeneratedBoard(event: BoardNavigation): Boolean {
+        if (!boardOwner.owns(event.token) || activeIdFlow.value != event.sessionId) return false
+        artifactStageBus.openLive(event.draft)
+        boardOwner.replace()
+        generatingBoardFlow.value = false
+        return true
+    }
+
+    fun cancelDecisionBoard() {
+        boardOwner.replace()
+        boardJob?.cancel()
+        boardJob = null
+        generatingBoardFlow.value = false
+    }
+
+    fun leaveScreen() {
+        cancelDecisionBoard()
         stopPodcast()
+    }
+
+    override fun onCleared() {
+        leaveScreen()
     }
 }

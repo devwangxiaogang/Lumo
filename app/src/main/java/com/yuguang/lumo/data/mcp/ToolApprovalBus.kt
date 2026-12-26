@@ -35,6 +35,7 @@ class ToolApprovalBus @Inject constructor() {
         serverName: String,
         approvalKey: String,
         argumentsJson: String,
+        destination: String,
     ): ToolApprovalDecision {
         val allowedSet = trusted[conversationId]
         if (allowedSet != null && allowedSet.contains(approvalKey)) {
@@ -54,6 +55,7 @@ class ToolApprovalBus @Inject constructor() {
                 toolName = toolName,
                 serverName = serverName,
                 argumentsJson = argumentsJson,
+                destination = destination,
             )
             try {
                 val decision = withTimeoutOrNull(TIMEOUT_MS) { deferred.await() }

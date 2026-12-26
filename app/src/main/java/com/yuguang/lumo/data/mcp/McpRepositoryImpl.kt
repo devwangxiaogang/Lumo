@@ -3,6 +3,7 @@ package com.yuguang.lumo.data.mcp
 import com.yuguang.lumo.data.local.McpDao
 import com.yuguang.lumo.data.local.McpServerEntity
 import com.yuguang.lumo.domain.McpRepository
+import com.yuguang.lumo.domain.mcp.McpEndpoint
 import com.yuguang.lumo.domain.mcp.McpProtocol
 import com.yuguang.lumo.domain.mcp.McpServer
 import com.yuguang.lumo.domain.mcp.McpTool
@@ -26,7 +27,7 @@ class McpRepositoryImpl @Inject constructor(
     override suspend fun addServer(name: String, endpoint: String, authHeader: String): Long =
         dao.insert(
             McpServerEntity(
-                name = name.trim().ifBlank { endpoint.trim() },
+                name = name.trim().ifBlank { McpEndpoint.origin(endpoint) ?: "MCP" },
                 endpoint = endpoint.trim(),
                 authHeader = authHeader.trim(),
                 enabled = false, // 安全默认：新添加服务默认关闭
@@ -38,7 +39,7 @@ class McpRepositoryImpl @Inject constructor(
         )
 
     override suspend fun updateServer(id: Long, name: String, endpoint: String, authHeader: String) {
-        dao.updateMeta(id, name.trim().ifBlank { endpoint.trim() }, endpoint.trim(), authHeader.trim())
+        dao.updateMeta(id, name.trim().ifBlank { McpEndpoint.origin(endpoint) ?: "MCP" }, endpoint.trim(), authHeader.trim())
     }
 
     override suspend fun setEnabled(id: Long, enabled: Boolean) {
@@ -52,7 +53,7 @@ class McpRepositoryImpl @Inject constructor(
     override suspend fun refreshTools(serverId: Long): Result<List<McpTool>> {
         val entity = dao.get(serverId) ?: return Result.failure(IllegalStateException("MCP server not found"))
         return try {
-            val tools = client.fetchTools(entity.id, entity.name, entity.endpoint, entity.authHeader)
+            val tools = client.fetchTools(entity.id, safeName(entity), entity.endpoint, entity.authHeader)
             val updated = dao.updateSyncResult(
                 id = entity.id,
                 endpoint = entity.endpoint,
@@ -87,13 +88,14 @@ class McpRepositoryImpl @Inject constructor(
     override suspend fun callTool(
         namespacedName: String,
         argumentsJson: String,
-        approve: suspend (tool: McpTool, approvalKey: String) -> Boolean,
+        approve: suspend (tool: McpTool, approvalKey: String, destination: String) -> Boolean,
     ): String {
         val (id, _) = McpProtocol.parseNamespacedToolName(namespacedName)
             ?: return "Invalid MCP tool name"
         val binding = resolve(id, namespacedName) ?: return "MCP tool unavailable; refresh the server"
         val key = approvalKey(binding.first, binding.second)
-        if (!approve(binding.second, key)) return "User denied MCP tool execution"
+        val destination = McpEndpoint.origin(binding.first.endpoint) ?: return "Invalid MCP endpoint"
+        if (!approve(binding.second, key, destination)) return "User denied MCP tool execution"
         // Settings and discovery can change while the approval sheet is visible.
         val (entity, tool) = resolve(id, namespacedName) ?: return "MCP tool is no longer available"
         if (approvalKey(entity, tool) != key) return "MCP configuration changed; request approval again"
@@ -123,9 +125,12 @@ class McpRepositoryImpl @Inject constructor(
             .digest(bytes), android.util.Base64.NO_WRAP)
     }
 
+    private fun safeName(entity: McpServerEntity): String =
+        if (entity.name == entity.endpoint) McpEndpoint.origin(entity.endpoint) ?: "MCP" else entity.name
+
     private fun McpServerEntity.toDomain(): McpServer = McpServer(
         id = id,
-        name = name,
+        name = safeName(this),
         endpoint = endpoint,
         authHeader = authHeader,
         enabled = enabled,
@@ -136,7 +141,7 @@ class McpRepositoryImpl @Inject constructor(
 
     private fun decodeTools(entity: McpServerEntity): List<McpTool> = runCatching {
         json.decodeFromString<List<McpTool>>(entity.toolsJson).map {
-            it.copy(serverId = entity.id, serverName = entity.name)
+            it.copy(serverId = entity.id, serverName = safeName(entity))
         }
     }.getOrDefault(emptyList())
 }

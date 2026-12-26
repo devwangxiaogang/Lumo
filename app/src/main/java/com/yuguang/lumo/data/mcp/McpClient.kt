@@ -1,16 +1,23 @@
 package com.yuguang.lumo.data.mcp
 
+import com.yuguang.lumo.domain.mcp.McpEndpoint
 import com.yuguang.lumo.domain.mcp.McpProtocol
 import com.yuguang.lumo.domain.mcp.McpTool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -25,6 +32,10 @@ class McpClient @Inject constructor(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
         .build()
 
     suspend fun fetchTools(
@@ -40,6 +51,17 @@ class McpClient @Inject constructor(
             sessionId = sessionId,
             body = McpProtocol.buildToolsListRequest(2).toString(),
         )
+        val envelope = json.parseToJsonElement(listRes.payload) as? JsonObject
+            ?: error("Invalid MCP tools/list response")
+        check(envelope["jsonrpc"] == JsonPrimitive("2.0") && envelope["id"] == JsonPrimitive(2)) {
+            "Invalid MCP tools/list response"
+        }
+        // Missing or malformed results are errors, not an empty but successful discovery.
+        if (envelope["error"] == null) {
+            check((envelope["result"] as? JsonObject)?.get("tools") is JsonArray) {
+                "Missing MCP tool list"
+            }
+        }
         McpProtocol.parseToolsList(listRes.payload, serverId, serverName, json)
     }
 
@@ -60,7 +82,7 @@ class McpClient @Inject constructor(
     }
 
     /** MCP 2025-03-26 lifecycle: initialize → initialized notification → operation. */
-    private fun initialize(endpoint: String, authHeader: String): String? {
+    private suspend fun initialize(endpoint: String, authHeader: String): String? {
         val ack = postJsonRpc(endpoint, authHeader, null, McpProtocol.buildInitializeRequest(1).toString())
         val envelope = json.parseToJsonElement(ack.payload) as? JsonObject
             ?: error("Invalid MCP initialize response")
@@ -75,16 +97,13 @@ class McpClient @Inject constructor(
         return ack.sessionId
     }
 
-    private fun postJsonRpc(
+    private suspend fun postJsonRpc(
         endpoint: String,
         authHeader: String,
         sessionId: String?,
         body: String,
     ): RpcResult {
-        val cleanUrl = endpoint.trim()
-        require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
-            "MCP endpoint must start with http:// or https://"
-        }
+        val cleanUrl = requireNotNull(McpEndpoint.parse(endpoint)) { "Invalid MCP endpoint" }
         val builder = Request.Builder()
             .url(cleanUrl)
             .header("Accept", "application/json, text/event-stream")
@@ -98,16 +117,27 @@ class McpClient @Inject constructor(
         if (!sessionId.isNullOrBlank()) {
             builder.header("Mcp-Session-Id", sessionId)
         }
-        http.newCall(builder.build()).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                error("MCP HTTP ${response.code}: ${raw.take(200)}")
-            }
-            val payload = McpProtocol.extractJsonRpcPayload(raw, response.header("Content-Type"))
-            return RpcResult(
-                payload = payload,
-                sessionId = response.header("Mcp-Session-Id") ?: sessionId,
-            )
+        return suspendCancellableCoroutine { continuation ->
+            val call = http.newCall(builder.build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resumeWith(runCatching {
+                        response.use {
+                            if (!it.isSuccessful) error("MCP HTTP ${it.code}")
+                            val raw = it.body?.string().orEmpty()
+                            RpcResult(
+                                payload = McpProtocol.extractJsonRpcPayload(raw, it.header("Content-Type")),
+                                sessionId = it.header("Mcp-Session-Id") ?: sessionId,
+                            )
+                        }
+                    })
+                }
+            })
         }
     }
 

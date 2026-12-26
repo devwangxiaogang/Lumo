@@ -329,7 +329,7 @@
     <string name="voice_connect_failed">连接失败</string>
 <string name="voice_connect_timeout">连接实时语音超时（10 秒内没有建立会话）：请确认账号已开通「实时语音（Seeduplex）」且网络可达，已切换到按住说话模式</string>
     <string name="backup_title">会话备份</string>
-    <string name="backup_note">导出为 ZIP（会话、消息与图片），可保存到文件管理器；导入会作为新会话加入</string>
+    <string name="backup_note">导出 ZIP：包含会话（含分支和图片）及已收藏的造物。导入会新增记录，造物仍可离线打开但不会关联原会话。不包含圆桌历史、长期记忆、知识库或服务商配置。</string>
     <string name="backup_export">导出会话</string>
     <string name="backup_import">导入会话</string>
     <string name="backup_export_done">已导出 %1$d 个会话</string>

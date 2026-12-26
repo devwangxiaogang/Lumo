@@ -1,6 +1,11 @@
 package com.yuguang.lumo.ui.mindmap
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -18,12 +23,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +85,10 @@ fun MemoryMapScreen(
     onOpenMemorySettings: () -> Unit = {},
     viewModel: MemoryMapViewModel = hiltViewModel(),
 ) {
-    val map by viewModel.starMap.collectAsStateWithLifecycle()
+    val loaded by viewModel.starMap.collectAsStateWithLifecycle()
+    val map = loaded
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) { viewModel.errors.collect { snackbar.showSnackbar(it) } }
     val skin = LocalSkin.current
     val arcane = skin == Skin.Arcane
     val palette = LocalLumoPalette.current
@@ -84,30 +99,39 @@ fun MemoryMapScreen(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var selectedStarId by remember { mutableStateOf<Long?>(null) }
     var selectedHubId by remember { mutableStateOf<Long?>(null) }
+    var showList by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<Long?>(null) }
 
     val coreLabel = stringResource(if (arcane) R.string.memory_map_center_arcane else R.string.memory_map_center_lumos)
 
-    val selectedStar: MemoryStar? = selectedStarId?.let { id -> map.stars.firstOrNull { it.memoryId == id } }
-    val selectedHub: MemoryHub? = selectedHubId?.let { id -> map.hubs.firstOrNull { it.conversationId == id } }
+    val selectedStar: MemoryStar? = selectedStarId?.let { id -> map?.stars?.firstOrNull { it.memoryId == id } }
+    val selectedHub: MemoryHub? = selectedHubId?.let { id -> map?.hubs?.firstOrNull { it.conversationId == id } }
 
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             GlassTopBar(
                 title = stringResource(R.string.memory_map_title),
                 onBack = onBack,
+                actions = {
+                    if (map?.stars?.isNotEmpty() == true) TextButton(onClick = { showList = true }) {
+                        Text(stringResource(R.string.workflow_memory_list))
+                    }
+                },
             )
         },
     ) { padding ->
-        if (map.stars.isEmpty()) {
+        if (map == null || map.stars.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                EmptyState(
+                if (map == null) CircularProgressIndicator()
+                else EmptyState(
                     icon = LumoIcons.Sparkles,
                     title = stringResource(R.string.memory_map_empty_title),
                     body = stringResource(R.string.memory_map_empty_body),
@@ -147,7 +171,10 @@ fun MemoryMapScreen(
                             val z = currentZoomScale
                             val u = currentUnit
                             val m = currentMap
-                            val starHit = m.stars.firstOrNull { star ->
+                            val starHit = m.stars.minByOrNull { star ->
+                                val p = c + pOff + Offset(star.x * u * z, star.y * u * z)
+                                hypot(tap.x - p.x, tap.y - p.y)
+                            }?.takeIf { star ->
                                 val p = c + pOff + Offset(star.x * u * z, star.y * u * z)
                                 hypot(tap.x - p.x, tap.y - p.y) <= 28.dp.toPx()
                             }
@@ -156,7 +183,10 @@ fun MemoryMapScreen(
                                 selectedHubId = null
                                 return@detectTapGestures
                             }
-                            val hubHit = m.hubs.firstOrNull { hub ->
+                            val hubHit = m.hubs.minByOrNull { hub ->
+                                val p = c + pOff + Offset(hub.x * u * z, hub.y * u * z)
+                                hypot(tap.x - p.x, tap.y - p.y)
+                            }?.takeIf { hub ->
                                 val p = c + pOff + Offset(hub.x * u * z, hub.y * u * z)
                                 hypot(tap.x - p.x, tap.y - p.y) <= 30.dp.toPx()
                             }
@@ -330,11 +360,17 @@ fun MemoryMapScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = selectedStar.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = selectedStar.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f).heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+                        )
+                        IconButton(onClick = { selectedStarId = null }) {
+                            Icon(LumoIcons.Close, contentDescription = stringResource(R.string.close))
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -363,8 +399,7 @@ fun MemoryMapScreen(
                         }
                         TextButton(
                             onClick = {
-                                viewModel.deleteMemory(selectedStar.memoryId)
-                                selectedStarId = null
+                                deleteTarget = selectedStar.memoryId
                             },
                         ) { Text(stringResource(R.string.delete)) }
                     }
@@ -411,5 +446,51 @@ fun MemoryMapScreen(
                 }
             }
         }
+    }
+    if (showList && map != null) {
+        AlertDialog(
+            onDismissRequest = { showList = false },
+            title = { Text(stringResource(R.string.workflow_memory_list)) },
+            text = {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(map.hubs, key = { "hub-${it.conversationId}" }) { hub ->
+                        Text(
+                            stringResource(R.string.workflow_memory_group, hub.title, hub.memoryCount),
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                selectedHubId = hub.conversationId; selectedStarId = null; showList = false
+                            }.padding(vertical = 12.dp),
+                        )
+                    }
+                    items(map.stars, key = { "star-${it.memoryId}" }) { star ->
+                        Text(
+                            star.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                selectedStarId = star.memoryId; selectedHubId = null; showList = false
+                            }.padding(vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showList = false }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text(stringResource(R.string.workflow_memory_delete_title)) },
+            text = { Text(stringResource(R.string.workflow_memory_delete_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (map?.stars?.any { it.memoryId == target } == true) viewModel.deleteMemory(target)
+                    if (selectedStarId == target) selectedStarId = null
+                    deleteTarget = null
+                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }

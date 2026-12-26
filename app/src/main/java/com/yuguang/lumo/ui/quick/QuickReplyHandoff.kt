@@ -9,8 +9,9 @@ internal data class QuickTurn(val question: String, val answer: String, val prov
 /** Main-thread confined. A streaming preview is never a completed, claimable turn. */
 internal class QuickReplyHandoff {
     private var ready: QuickTurn? = null
+    private var generation = 0L
 
-    fun reset() { ready = null }
+    fun reset() { generation++; ready = null }
 
     val canClaim: Boolean get() = ready != null
 
@@ -19,15 +20,16 @@ internal class QuickReplyHandoff {
         preview: (String) -> Unit,
     ): String? {
         reset()
+        val token = generation
         val reply = StringBuilder()
         val terminal = events.firstOrNull { event ->
-            if (event is StreamEvent.Delta) {
+            if (generation == token && event is StreamEvent.Delta) {
                 reply.append(event.text)
                 preview(reply.toString())
             }
             event is StreamEvent.Completed || event is StreamEvent.Failed
         }
-        if (terminal is StreamEvent.Completed && reply.isNotBlank() && question.isNotBlank()) {
+        if (generation == token && terminal is StreamEvent.Completed && reply.isNotBlank() && question.isNotBlank()) {
             ready = QuickTurn(question, reply.toString(), provider, model)
         }
         return (terminal as? StreamEvent.Failed)?.message

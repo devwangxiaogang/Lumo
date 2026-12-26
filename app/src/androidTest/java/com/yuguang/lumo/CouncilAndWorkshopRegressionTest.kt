@@ -91,7 +91,9 @@ class CouncilAndWorkshopRegressionTest {
         withTimeout(5_000) { started.await() }
         assertEquals(1, results.count { it == null })
         assertEquals(1, calls.get())
+        assertEquals(setOf(id), repo.observeRunningSessions().first())
         repo.delete(id)
+        assertTrue(repo.observeRunningSessions().first().isEmpty())
         assertTrue(db.councilDao().getEntries(id).isEmpty())
     }
 

@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,26 +82,22 @@ fun WorkshopScreen(
     onOpenChat: (Long) -> Unit,
     viewModel: WorkshopViewModel = hiltViewModel(),
 ) {
-    val all by viewModel.artifacts.collectAsStateWithLifecycle()
+    val loaded by viewModel.artifacts.collectAsStateWithLifecycle()
+    val all = loaded.orEmpty()
+    val starting by viewModel.startingTemplate.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val skin = LocalSkin.current
     val themeTokens = rememberArtifactThemeTokens()
 
     var filterKind by remember { mutableStateOf<ArtifactKind?>(null) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<Artifact?>(null) }
     var deleteTarget by remember { mutableStateOf<Artifact?>(null) }
-    var exportTarget by remember { mutableStateOf<Artifact?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/html"),
     ) { uri ->
-        val item = exportTarget
-        exportTarget = null
-        if (uri != null && item != null) {
-            val wrapped = ArtifactShell.wrap(item.kind, item.code, themeTokens)
-            viewModel.exportHtml(uri, wrapped)
-        }
+        viewModel.finishExport(uri)
     }
 
     LaunchedEffect(Unit) {
@@ -236,43 +234,50 @@ fun WorkshopScreen(
                     }
                 }
 
-                if (filtered.isEmpty()) {
+                if (loaded != null) {
                     item {
-                        EmptyState(
+                        Text(
+                            text = stringResource(R.string.workshop_try_templates),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlassChip(tplMortgage, false, { viewModel.startFromTemplate(tplMortgagePrompt) },
+                                enabled = !starting, leadingIcon = LumoIcons.Craft)
+                            GlassChip(tplPomodoro, false, { viewModel.startFromTemplate(tplPomodoroPrompt) },
+                                enabled = !starting, leadingIcon = LumoIcons.Clock)
+                            GlassChip(tpl2048, false, { viewModel.startFromTemplate(tpl2048Prompt) },
+                                enabled = !starting, leadingIcon = LumoIcons.Bolt)
+                        }
+                        if (starting) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(stringResource(R.string.workflow_starting), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+                if (loaded == null) {
+                    item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    } }
+                } else if (filtered.isEmpty()) {
+                    item {
+                        if (all.isEmpty()) EmptyState(
                             icon = LumoIcons.Craft,
                             title = stringResource(R.string.workshop_empty_title),
                             body = stringResource(R.string.workshop_empty_body),
-                            actions = {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = stringResource(R.string.workshop_try_templates),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    GlassChip(
-                                        text = tplMortgage,
-                                        selected = false,
-                                        leadingIcon = LumoIcons.Craft,
-                                        onClick = { viewModel.startFromTemplate(tplMortgagePrompt) },
-                                    )
-                                    GlassChip(
-                                        text = tplPomodoro,
-                                        selected = false,
-                                        leadingIcon = LumoIcons.Clock,
-                                        onClick = { viewModel.startFromTemplate(tplPomodoroPrompt) },
-                                    )
-                                    GlassChip(
-                                        text = tpl2048,
-                                        selected = false,
-                                        leadingIcon = LumoIcons.Bolt,
-                                        onClick = { viewModel.startFromTemplate(tpl2048Prompt) },
-                                    )
-                                }
-                            },
+                        ) else EmptyState(
+                            icon = LumoIcons.Search,
+                            title = stringResource(R.string.workflow_workshop_no_matches),
+                            actions = { TextButton(onClick = { query = ""; filterKind = null }) {
+                                Text(stringResource(R.string.workflow_workshop_clear_filters))
+                            } },
                         )
                     }
                 } else {
@@ -285,7 +290,7 @@ fun WorkshopScreen(
                             onRename = { renameTarget = artifact },
                             onShortcut = { viewModel.pinToHomeScreen(artifact, skin) },
                             onExport = {
-                                exportTarget = artifact
+                                viewModel.prepareExport(ArtifactShell.wrap(artifact.kind, artifact.code, themeTokens))
                                 val name = artifact.title.replace(Regex("""[\\/:*?"<>|]"""), "_").take(32).ifBlank { "artifact" }
                                 exportLauncher.launch("$name.html")
                             },

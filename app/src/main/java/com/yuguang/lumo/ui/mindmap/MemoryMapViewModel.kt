@@ -10,6 +10,9 @@ import com.yuguang.lumo.domain.mindmap.MemoryConstellation
 import com.yuguang.lumo.domain.mindmap.MemoryStarMap
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -24,7 +27,7 @@ class MemoryMapViewModel @Inject constructor(
     private val chatRepository: ChatRepository,
 ) : ViewModel() {
 
-    val starMap: StateFlow<MemoryStarMap> = combine(
+    val starMap: StateFlow<MemoryStarMap?> = combine(
         memoryStore.observe(),
         chatRepository.observeConversations(),
     ) { memories, conversations ->
@@ -37,14 +40,25 @@ class MemoryMapViewModel @Inject constructor(
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
-        MemoryConstellation.build(emptyList(), emptyMap(), ""),
+        null,
     )
 
-    fun setMemoryEnabled(id: Long, enabled: Boolean) {
-        viewModelScope.launch { memoryStore.setEnabled(id, enabled) }
+    private val errorsFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
+    val errors = errorsFlow.asSharedFlow()
+
+    private fun mutate(action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                errorsFlow.tryEmit(context.getString(R.string.request_failed))
+            }
+        }
     }
 
-    fun deleteMemory(id: Long) {
-        viewModelScope.launch { memoryStore.delete(id) }
-    }
+    fun setMemoryEnabled(id: Long, enabled: Boolean) = mutate { memoryStore.setEnabled(id, enabled) }
+
+    fun deleteMemory(id: Long) = mutate { memoryStore.delete(id) }
 }

@@ -62,4 +62,25 @@ class QuickReplyHandoffTest {
         gate.receive(flowOf(StreamEvent.Delta("new"), done), "new question", "r2", "m2") {}
         assertEquals("m2", gate.claim()?.model)
     }
+
+    @Test fun stoppedOldReplyCannotPromoteAfterReplacement() = runBlocking {
+        val gate = QuickReplyHandoff()
+        val releaseOld = CompletableDeferred<Unit>()
+        val previews = mutableListOf<String>()
+        val old = launch(start = CoroutineStart.UNDISPATCHED) {
+            gate.receive(flow {
+                emit(StreamEvent.Delta("old partial"))
+                // Simulates an old provider completing after the UI invalidates ownership.
+                releaseOld.await()
+                emit(StreamEvent.Delta(" stale"))
+                emit(done)
+            }, "old", "r", "m") { previews += it }
+        }
+        gate.reset() // Stop
+        gate.receive(flowOf(StreamEvent.Delta("new answer"), done), "new", "r", "m") { previews += it }
+        releaseOld.complete(Unit)
+        old.join()
+        assertEquals(listOf("old partial", "new answer"), previews)
+        assertEquals("new", gate.claim()?.question)
+    }
 }

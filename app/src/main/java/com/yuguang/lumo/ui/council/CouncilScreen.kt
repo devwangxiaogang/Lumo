@@ -45,6 +45,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +90,11 @@ fun CouncilScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var showHistory by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<Long?>(null) }
+
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.leaveScreen() }
+    }
     var pickingSeatId by remember { mutableStateOf<String?>(null) }
     var pickingJudge by remember { mutableStateOf(false) }
 
@@ -96,7 +102,7 @@ fun CouncilScreen(
         viewModel.messages.collect { snackbar.showSnackbar(it) }
     }
     LaunchedEffect(Unit) {
-        viewModel.openArtifact.collect { onOpenArtifactLive() }
+        viewModel.openArtifact.collect { event -> if (viewModel.openGeneratedBoard(event)) onOpenArtifactLive() }
     }
 
     Scaffold(
@@ -108,7 +114,7 @@ fun CouncilScreen(
                 title = stringResource(R.string.council_title),
                 onBack = onBack,
                 actions = {
-                    if (state.activeSession != null) {
+                    if (state.selectedSessionId > 0L) {
                         TextButton(
                             onClick = viewModel::newSession,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -141,12 +147,18 @@ fun CouncilScreen(
                     },
                     onNextSpeaker = viewModel::nextPodcastSpeaker,
                     onGenerateBoard = viewModel::generateDecisionBoard,
+                    onCancelBoard = viewModel::cancelDecisionBoard,
                 )
             }
         },
     ) { padding ->
         val session = state.activeSession
-        if (session == null) {
+        if (state.loadingSession || (state.selectedSessionId > 0L && session == null)) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                if (state.loadingSession) CircularProgressIndicator()
+                else Text(stringResource(R.string.council_missing))
+            }
+        } else if (session == null) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -200,11 +212,13 @@ fun CouncilScreen(
                         Spacer(Modifier.height(6.dp))
                         Button(
                             onClick = viewModel::startDebate,
+                            enabled = !state.startingSession && state.topic.isNotBlank() && state.seats.size >= 2,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(LumoIcons.Council, contentDescription = null, modifier = Modifier.size(18.dp))
+                            if (state.startingSession) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Icon(LumoIcons.Council, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.council_start), maxLines = 1)
+                            Text(stringResource(if (state.startingSession) R.string.workflow_starting else R.string.council_start), maxLines = 1)
                         }
                     }
                 }
@@ -249,7 +263,7 @@ fun CouncilScreen(
             }
             val listState = rememberLazyListState()
             val totalItems = 1 + grouped.size + session.entries.size
-            LaunchedEffect(session.entries.size) {
+            LaunchedEffect(session.id, session.entries.size) {
                 if (session.entries.isNotEmpty() && totalItems > 1) {
                     listState.animateScrollToItem(totalItems - 1)
                 }
@@ -279,6 +293,17 @@ fun CouncilScreen(
                             "${stringResource(R.string.council_judge_label)}：${session.judgeModel}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (session.entries.isEmpty()) {
+                    item {
+                        Text(
+                            stringResource(if (state.isStreaming) R.string.workflow_starting else R.string.workflow_council_no_entries),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
                         )
                     }
                 }
@@ -346,7 +371,20 @@ fun CouncilScreen(
         )
     }
 
-    if (showHistory) {
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text(stringResource(R.string.workflow_council_delete_title)) },
+            text = { Text(stringResource(R.string.workflow_council_delete_body)) },
+            confirmButton = {
+                TextButton(onClick = { deleteTarget = null; viewModel.deleteSession(target) }) {
+                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    if (showHistory && deleteTarget == null) {
         AlertDialog(
             onDismissRequest = { showHistory = false },
             title = { Text(stringResource(R.string.council_history)) },
@@ -384,7 +422,7 @@ fun CouncilScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
-                                    onClick = { viewModel.deleteSession(s.id) },
+                                    onClick = { deleteTarget = s.id },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 ) {
                                     Text(
@@ -536,7 +574,7 @@ private fun CouncilEntryCard(
             }
             if (entry.status == MessageStatus.STREAMING) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            } else if (entry.content.isNotBlank()) {
+            } else if (entry.status == MessageStatus.DONE && entry.content.isNotBlank()) {
                 IconButton(onClick = onPlayFromHere, modifier = Modifier.size(36.dp)) {
                     Icon(
                         LumoIcons.Speaker,
@@ -575,10 +613,13 @@ private fun CouncilControlBar(
     onTogglePodcast: () -> Unit,
     onNextSpeaker: () -> Unit,
     onGenerateBoard: () -> Unit,
+    onCancelBoard: () -> Unit,
 ) {
     val palette = LocalLumoPalette.current
     val compactBtnPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
     val compactTextPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+    val playable = state.activeSession?.entries?.any { it.status == MessageStatus.DONE && it.content.isNotBlank() } == true
+    val readyForRound = !state.isStreaming && !state.submittingRound && !state.generatingBoard
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -629,11 +670,11 @@ private fun CouncilControlBar(
                     Text(stringResource(R.string.council_stop), fontSize = 12.sp, maxLines = 1)
                 }
             } else {
-                FilledTonalButton(onClick = onVerdict, contentPadding = compactBtnPadding) {
-                    Text(stringResource(R.string.council_verdict_btn), fontSize = 12.sp, maxLines = 1)
+                FilledTonalButton(onClick = onVerdict, enabled = readyForRound && playable, contentPadding = compactBtnPadding) {
+                    Text(stringResource(if (state.submittingRound) R.string.workflow_starting else R.string.council_verdict_btn), fontSize = 12.sp, maxLines = 1)
                 }
             }
-            OutlinedButton(onClick = onTogglePodcast, contentPadding = compactBtnPadding) {
+            OutlinedButton(onClick = onTogglePodcast, enabled = playable || state.podcastPlaying, contentPadding = compactBtnPadding) {
                 Icon(LumoIcons.Speaker, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
@@ -645,8 +686,8 @@ private fun CouncilControlBar(
                 )
             }
             OutlinedButton(
-                onClick = onGenerateBoard,
-                enabled = !state.generatingBoard && !state.isStreaming,
+                onClick = if (state.generatingBoard) onCancelBoard else onGenerateBoard,
+                enabled = state.generatingBoard || (readyForRound && playable),
                 contentPadding = compactBtnPadding,
             ) {
                 if (state.generatingBoard) {
@@ -657,7 +698,7 @@ private fun CouncilControlBar(
                 Spacer(Modifier.width(4.dp))
                 Text(
                     stringResource(
-                        if (state.generatingBoard) R.string.council_generating_board else R.string.council_decision_board,
+                        if (state.generatingBoard) R.string.workflow_council_cancel_board else R.string.council_decision_board,
                     ),
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -676,13 +717,13 @@ private fun CouncilControlBar(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
-                    onSend = { if (!state.isStreaming) onNextRound() },
+                    onSend = { if (readyForRound) onNextRound() },
                 ),
                 modifier = Modifier.weight(1f),
             )
             Button(
                 onClick = onNextRound,
-                enabled = !state.isStreaming,
+                enabled = readyForRound,
                 contentPadding = compactBtnPadding,
             ) {
                 Text(stringResource(R.string.council_next_round), fontSize = 12.sp, maxLines = 1)

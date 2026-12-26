@@ -1,0 +1,13 @@
+<resources>
+    <string name="photo_target_language">译为：%1$s</string>
+    <string name="photo_remove">移除图片</string>
+    <string name="photo_send_notice">选相册仅本地预览；拍照翻译或点「联网翻译」才会将图片发给视觉模型。</string>
+    <string name="photo_cancel_work">取消本次处理</string>
+    <string name="photo_translate_online">联网翻译</string>
+    <string name="photo_preparing">正在读取图片…</string>
+    <string name="photo_ready">图片已就绪，可以联网翻译。</string>
+    <string name="photo_no_positions">模型未提供完整位置，已切换为逐行对照。</string>
+    <string name="photo_preview_failed">预览失败，请重新选图或查看列表。</string>
+    <string name="photo_preview_description">待翻译图片预览</string>
+    <string name="photo_no_text">图片中未找到可翻译的文字，请尝试换图。</string>
+</resources>

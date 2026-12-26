@@ -10,10 +10,15 @@ import com.yuguang.lumo.domain.ChatRepository
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.artifact.Artifact
 import com.yuguang.lumo.domain.artifact.ArtifactKind
+import com.yuguang.lumo.domain.model.SelectedModel
 import com.yuguang.lumo.ui.theme.Skin
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,8 +40,18 @@ class WorkshopViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
 ) : ViewModel() {
 
-    val artifacts: StateFlow<List<Artifact>> = artifactRepository.observeAll()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val artifacts: StateFlow<List<Artifact>?> = combine(
+        artifactRepository.observeAll(), chatRepository.observeConversations(),
+    ) { items, chats ->
+        val available = chats.mapTo(hashSetOf()) { it.id }
+        // Remove broken links from the presentation, never modify archived metadata.
+        items.map { if (it.conversationId > 0L && it.conversationId !in available) it.copy(conversationId = 0L) else it }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val startingTemplateFlow = MutableStateFlow(false)
+    val startingTemplate: StateFlow<Boolean> = startingTemplateFlow
+    private var pendingExport: String? = null
+    private var pendingConversation: Pair<SelectedModel, Long>? = null
 
     private val messagesFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val messages = messagesFlow.asSharedFlow()
@@ -44,19 +59,23 @@ class WorkshopViewModel @Inject constructor(
     private val navFlow = MutableSharedFlow<WorkshopNav>(extraBufferCapacity = 1)
     val nav = navFlow.asSharedFlow()
 
-    fun togglePinned(artifact: Artifact) {
+    private fun mutate(action: suspend () -> Unit) {
         viewModelScope.launch {
-            artifactRepository.setPinned(artifact.id, !artifact.pinned)
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                messagesFlow.tryEmit(context.getString(R.string.request_failed))
+            }
         }
     }
 
-    fun rename(id: Long, title: String) {
-        viewModelScope.launch { artifactRepository.rename(id, title) }
-    }
+    fun togglePinned(artifact: Artifact) = mutate { artifactRepository.setPinned(artifact.id, !artifact.pinned) }
 
-    fun delete(id: Long) {
-        viewModelScope.launch { artifactRepository.delete(id) }
-    }
+    fun rename(id: Long, title: String) = mutate { artifactRepository.rename(id, title) }
+
+    fun delete(id: Long) = mutate { artifactRepository.delete(id) }
 
     fun pinToHomeScreen(artifact: Artifact, skin: Skin) {
         if (!ArtifactShortcut.isSupported(context)) {
@@ -71,7 +90,15 @@ class WorkshopViewModel @Inject constructor(
         )
     }
 
-    fun exportHtml(uri: Uri, wrappedHtml: String) {
+    fun prepareExport(wrappedHtml: String) { pendingExport = wrappedHtml }
+
+    fun finishExport(uri: Uri?) {
+        val html = pendingExport
+        pendingExport = null
+        if (uri != null && html != null) exportHtml(uri, html)
+    }
+
+    private fun exportHtml(uri: Uri, wrappedHtml: String) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -91,13 +118,37 @@ class WorkshopViewModel @Inject constructor(
     }
 
     fun startFromTemplate(description: String) {
+        if (startingTemplateFlow.value) return
+        startingTemplateFlow.value = true
         viewModelScope.launch {
-            val selected = settingsRepository.startingModel()
-            val conversationId = chatRepository.createConversation(selected.provider, selected.model)
-            val prompt = context.getString(R.string.artifact_build_prompt, description)
-            val reason = chatRepository.send(conversationId, prompt)
-            if (reason != null) messagesFlow.tryEmit(reason)
-            navFlow.emit(WorkshopNav.OpenChat(conversationId))
+            try {
+                val selected = settingsRepository.startingModel()
+                val config = settingsRepository.get(selected.provider)
+                if (selected.provider.requiresKey && config.apiKey.isBlank()) {
+                    messagesFlow.tryEmit(context.getString(R.string.need_provider_key, context.getString(selected.provider.nameRes)))
+                    return@launch
+                }
+                val pending = pendingConversation?.takeIf { it.first == selected }?.second
+                val conversationId = pending?.takeIf { id ->
+                    val chat = chatRepository.observeConversation(id).first()
+                    chat != null && chat.provider == selected.provider && chat.model == selected.model &&
+                        chatRepository.observeMessages(id).first().isEmpty()
+                } ?: chatRepository.createConversation(selected.provider, selected.model).also { pendingConversation = selected to it }
+                val prompt = context.getString(R.string.artifact_build_prompt, description)
+                val reason = chatRepository.send(conversationId, prompt)
+                if (reason != null) {
+                    messagesFlow.tryEmit(reason)
+                } else {
+                    pendingConversation = null
+                    navFlow.emit(WorkshopNav.OpenChat(conversationId))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                messagesFlow.tryEmit(context.getString(R.string.request_failed))
+            } finally {
+                startingTemplateFlow.value = false
+            }
         }
     }
 

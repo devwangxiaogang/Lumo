@@ -1,0 +1,13 @@
+<resources>
+    <string name="photo_target_language">Translate to: %1$s</string>
+    <string name="photo_remove">Remove photo</string>
+    <string name="photo_send_notice">Gallery selection is a local preview. Capture &amp; translate or Translate online sends the photo to a vision model.</string>
+    <string name="photo_cancel_work">Cancel this request</string>
+    <string name="photo_translate_online">Translate online</string>
+    <string name="photo_preparing">Preparing photo…</string>
+    <string name="photo_ready">Photo ready. You can translate online.</string>
+    <string name="photo_no_positions">The model did not provide every position; showing a line-by-line list.</string>
+    <string name="photo_preview_failed">Preview unavailable. Choose another photo or view the list.</string>
+    <string name="photo_preview_description">Preview of the selected photo</string>
+    <string name="photo_no_text">No translatable text found. Try a different photo.</string>
+</resources>

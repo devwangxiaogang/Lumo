@@ -1,0 +1,5 @@
+<resources>
+    <string name="gemini_setup_native_note">This provider uses the native Google Gemini Interactions API. Enter a Gemini API key; ordinary OpenAI-compatible endpoints are not supported here.</string>
+    <string name="gemini_setup_url_note">Default: https://generativelanguage.googleapis.com/v1. A custom gateway must support the native Interactions API. Send your key only to a trusted service.</string>
+    <string name="gemini_setup_verify_note">Saving a key or seeing the model list does not verify connectivity: the catalog may contain built-in recommendations. To verify chat, save, select a Gemini model, and send a short non-sensitive test message (this may use quota).</string>
+</resources>

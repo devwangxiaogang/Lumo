@@ -21,6 +21,7 @@ import com.yuguang.lumo.domain.model.ModelChoice
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +47,8 @@ data class MindMapUiState(
     ),
     val catalog: List<ModelChoice> = emptyList(),
     val generating: Boolean = false,
+    val loaded: Boolean = false,
+    val submitting: Boolean = false,
 )
 
 sealed interface MindMapNav {
@@ -73,6 +76,11 @@ class MindMapViewModel @Inject constructor(
     private val navFlow = MutableSharedFlow<MindMapNav>(extraBufferCapacity = 1)
     val nav = navFlow.asSharedFlow()
 
+    private val submitting = MutableStateFlow(false)
+    private val actionErrorFlow = MutableStateFlow<String?>(null)
+    val actionError: StateFlow<String?> = actionErrorFlow
+    fun clearActionError() { actionErrorFlow.value = null }
+
     private val conversationFlow = chatRepository.observeConversation(conversationId)
     private val catalogFlow = conversationFlow.flatMapLatest { conversation ->
         if (conversation == null) flowOf(emptyList())
@@ -84,7 +92,8 @@ class MindMapViewModel @Inject constructor(
         chatRepository.observeMessages(conversationId),
         catalogFlow,
         chatRepository.isGenerating(conversationId),
-    ) { conversation, messages, catalog, generating ->
+        submitting,
+    ) { conversation, messages, catalog, generating, pending ->
         val layout = MindMapGraph.build(messages, conversation?.leafMessageId ?: 0L)
         MindMapUiState(
             conversation = conversation,
@@ -92,74 +101,59 @@ class MindMapViewModel @Inject constructor(
             layout = layout,
             catalog = catalog,
             generating = generating,
+            loaded = true,
+            submitting = pending,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MindMapUiState())
 
     fun canMerge(idA: Long, idB: Long): Boolean =
         BranchMerge.canMerge(state.value.messages, idA, idB)
 
-    fun switchTo(nodeId: Long) {
+    private fun submit(action: suspend () -> String?) {
+        if (submitting.value) return
         if (state.value.generating) {
-            errorsFlow.tryEmit(context.getString(R.string.mindmap_busy))
+            val reason = context.getString(R.string.mindmap_busy)
+            actionErrorFlow.value = reason
+            errorsFlow.tryEmit(reason)
             return
         }
+        actionErrorFlow.value = null
+        submitting.value = true
         viewModelScope.launch {
-            val reason = chatRepository.switchBranch(conversationId, nodeId)
-            if (reason == null) {
-                navFlow.emit(MindMapNav.BackToChat)
-            } else {
+            try {
+                val reason = action()
+                if (reason == null) {
+                    navFlow.emit(MindMapNav.BackToChat)
+                } else {
+                    actionErrorFlow.value = reason
+                    errorsFlow.tryEmit(reason)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val reason = context.getString(R.string.request_failed)
+                actionErrorFlow.value = reason
                 errorsFlow.tryEmit(reason)
+            } finally {
+                submitting.value = false
             }
         }
     }
 
-    fun forkFrom(nodeId: Long, prompt: String, modelOverride: String?) {
-        if (state.value.generating) {
-            errorsFlow.tryEmit(context.getString(R.string.mindmap_busy))
-            return
-        }
-        viewModelScope.launch {
-            val reason = chatRepository.forkFromNode(
-                conversationId = conversationId,
-                nodeId = nodeId,
-                text = prompt,
-                modelOverride = modelOverride,
-            )
-            if (reason == null) {
-                navFlow.emit(MindMapNav.BackToChat)
-            } else {
-                errorsFlow.tryEmit(reason)
-            }
-        }
+    fun switchTo(nodeId: Long) = submit {
+        chatRepository.switchBranch(conversationId, nodeId)
     }
 
-    fun merge(
-        branchALeafId: Long,
-        branchBLeafId: Long,
-        mode: MergeMode,
-        instruction: String,
-    ) {
-        if (state.value.generating) {
-            errorsFlow.tryEmit(context.getString(R.string.mindmap_busy))
-            return
-        }
-        viewModelScope.launch {
-            val reason = chatRepository.mergeBranches(
-                conversationId = conversationId,
-                branchALeafId = branchALeafId,
-                branchBLeafId = branchBLeafId,
-                mode = mode,
-                userInstruction = instruction,
-            )
-            if (reason == null) {
-                navFlow.emit(MindMapNav.BackToChat)
-            } else {
-                errorsFlow.tryEmit(reason)
-            }
-        }
+    fun forkFrom(nodeId: Long, prompt: String, modelOverride: String?) = submit {
+        chatRepository.forkFromNode(conversationId, nodeId, prompt, modelOverride)
+    }
+
+    fun merge(branchALeafId: Long, branchBLeafId: Long, mode: MergeMode, instruction: String) = submit {
+        chatRepository.mergeBranches(conversationId, branchALeafId, branchBLeafId, mode, instruction)
     }
 
     fun openNodeArtifact(node: MindMapNode) {
+        if (submitting.value) return
         val fallback = context.getString(R.string.artifact_default_title)
         val extracted = ArtifactExtractor.firstArtifact(node.message.content, fallback) ?: return
         artifactStageBus.openLive(

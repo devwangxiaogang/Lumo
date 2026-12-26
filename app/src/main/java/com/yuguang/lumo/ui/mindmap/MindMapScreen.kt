@@ -1,6 +1,9 @@
 package com.yuguang.lumo.ui.mindmap
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +102,7 @@ fun MindMapScreen(
     viewModel: MindMapViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val skin = LocalSkin.current
     val arcane = skin == Skin.Arcane
@@ -109,6 +114,7 @@ fun MindMapScreen(
     var mergeBranchA by remember { mutableStateOf<Long?>(null) }
     var mergeBranchB by remember { mutableStateOf<Long?>(null) }
     var showMergeDialog by remember { mutableStateOf(false) }
+    var showNodeList by remember { mutableStateOf(false) }
     var forkTarget by remember { mutableStateOf<MindMapNode?>(null) }
 
     var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -127,7 +133,14 @@ fun MindMapScreen(
     LaunchedEffect(Unit) {
         viewModel.nav.collect { event ->
             when (event) {
-                MindMapNav.BackToChat -> onBack()
+                MindMapNav.BackToChat -> {
+                    forkTarget = null
+                    showMergeDialog = false
+                    mergeMode = false
+                    mergeBranchA = null
+                    mergeBranchB = null
+                    onBack()
+                }
                 MindMapNav.ArtifactLive -> onOpenArtifactLive()
             }
         }
@@ -137,6 +150,30 @@ fun MindMapScreen(
     val selectedNode = selectedNodeId?.let { nodesById[it] }
     val canMergeTwo = mergeBranchA != null && mergeBranchB != null
 
+    fun selectNode(tappedId: Long) {
+        if (state.submitting) return
+        if (mergeMode) {
+            when {
+                mergeBranchA == null -> mergeBranchA = tappedId
+                mergeBranchA == tappedId -> {
+                    mergeBranchA = null
+                    mergeBranchB = null
+                }
+                mergeBranchB == tappedId -> mergeBranchB = null
+                else -> {
+                    if (viewModel.canMerge(mergeBranchA!!, tappedId)) {
+                        mergeBranchB = tappedId
+                    } else {
+                        mergeBranchB = null
+                        invalidMergeSignal++
+                    }
+                }
+            }
+        } else {
+            selectedNodeId = if (selectedNodeId == tappedId) null else tappedId
+        }
+    }
+
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -145,6 +182,11 @@ fun MindMapScreen(
             GlassTopBar(
                 title = stringResource(if (arcane) R.string.mindmap_title_arcane else R.string.mindmap_title),
                 onBack = onBack,
+                actions = {
+                    if (layout.nodes.isNotEmpty()) TextButton(onClick = { showNodeList = true }, enabled = !state.submitting) {
+                        Text(stringResource(R.string.workflow_mindmap_nodes))
+                    }
+                },
             )
         },
     ) { padding ->
@@ -155,10 +197,11 @@ fun MindMapScreen(
                     .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                EmptyState(
+                if (!state.loaded) CircularProgressIndicator()
+                else EmptyState(
                     icon = LumoIcons.MindMap,
-                    title = stringResource(R.string.mindmap_empty_title),
-                    body = stringResource(R.string.mindmap_empty_body),
+                    title = stringResource(if (state.conversation == null) R.string.conversation_missing else R.string.mindmap_empty_title),
+                    body = if (state.conversation == null) null else stringResource(R.string.mindmap_empty_body),
                 )
             }
             return@Scaffold
@@ -230,25 +273,7 @@ fun MindMapScreen(
                         panOffset = centroid + (panOffset - centroid) * ratio + pan
                         zoomScale = nextScale
                     },
-                    onTapNode = { tappedId ->
-                        if (mergeMode) {
-                            when {
-                                mergeBranchA == null -> mergeBranchA = tappedId
-                                mergeBranchA == tappedId -> mergeBranchA = null
-                                mergeBranchB == tappedId -> mergeBranchB = null
-                                else -> {
-                                    if (viewModel.canMerge(mergeBranchA!!, tappedId)) {
-                                        mergeBranchB = tappedId
-                                    } else {
-                                        mergeBranchB = null
-                                        invalidMergeSignal++
-                                    }
-                                }
-                            }
-                        } else {
-                            selectedNodeId = if (selectedNodeId == tappedId) null else tappedId
-                        }
-                    },
+                    onTapNode = { selectNode(it) },
                     onTapEmpty = {
                         if (!mergeMode) selectedNodeId = null
                     },
@@ -345,7 +370,10 @@ fun MindMapScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(percent = 50))
                                         .background(palette.cinnabar)
-                                        .clickable { showMergeDialog = true }
+                                        .clickable(enabled = !state.submitting && !state.generating) {
+                                    viewModel.clearActionError()
+                                    showMergeDialog = true
+                                }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
                                     Text(
@@ -364,8 +392,10 @@ fun MindMapScreen(
                     NodeInspectorCard(
                         node = selectedNode,
                         canSetMerge = layout.branchCount >= 2,
+                        actionsEnabled = !state.submitting && !state.generating,
+                        previewEnabled = !state.submitting,
                         onSwitch = { viewModel.switchTo(selectedNode.message.id) },
-                        onFork = { forkTarget = selectedNode },
+                        onFork = { viewModel.clearActionError(); forkTarget = selectedNode },
                         onRunArtifact = if (selectedNode.artifactCount > 0) {
                             { viewModel.openNodeArtifact(selectedNode) }
                         } else {
@@ -391,11 +421,10 @@ fun MindMapScreen(
         ForkNodeDialog(
             catalog = state.catalog,
             currentModel = state.conversation?.model.orEmpty(),
-            onConfirm = { prompt, model ->
-                forkTarget = null
-                viewModel.forkFrom(target.message.id, prompt, model)
-            },
-            onDismiss = { forkTarget = null },
+            submitting = state.submitting,
+            error = actionError,
+            onConfirm = { prompt, model -> viewModel.forkFrom(target.message.id, prompt, model) },
+            onDismiss = { if (!state.submitting) forkTarget = null },
         )
     }
 
@@ -408,18 +437,44 @@ fun MindMapScreen(
             snippetA = nodeA?.snippet.orEmpty(),
             snippetB = nodeB?.snippet.orEmpty(),
             hasArtifacts = hasArtifacts,
+            submitting = state.submitting,
+            error = actionError,
             onConfirm = { mode, instruction ->
                 val a = mergeBranchA!!
                 val b = mergeBranchB!!
-                showMergeDialog = false
-                mergeMode = false
-                mergeBranchA = null
-                mergeBranchB = null
                 viewModel.merge(a, b, mode, instruction)
             },
-            onDismiss = { showMergeDialog = false },
+            onDismiss = { if (!state.submitting) showMergeDialog = false },
         )
     }
+    if (showNodeList) {
+        AlertDialog(
+            onDismissRequest = { showNodeList = false },
+            title = { Text(stringResource(R.string.workflow_mindmap_nodes)) },
+            text = {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(layout.nodes, key = { it.message.id }) { node ->
+                        val role = stringResource(when (node.message.role) {
+                            Role.USER -> R.string.mindmap_role_user
+                            Role.ASSISTANT -> R.string.mindmap_role_assistant
+                            else -> R.string.mindmap_role_other
+                        })
+                        val snippet = node.snippet.ifBlank { stringResource(R.string.mindmap_node_empty) }
+                        val badge = if (node.onActivePath) " · " + stringResource(R.string.mindmap_active_badge) else ""
+                        Column(Modifier.fillMaxWidth().clickable {
+                            selectNode(node.message.id)
+                            showNodeList = false
+                        }.padding(vertical = 10.dp)) {
+                            Text(role + badge, style = MaterialTheme.typography.labelSmall)
+                            Text(snippet, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showNodeList = false }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+
 }
 
 @Composable
@@ -706,6 +761,8 @@ private fun MindMapCanvas(
 private fun NodeInspectorCard(
     node: MindMapNode,
     canSetMerge: Boolean,
+    actionsEnabled: Boolean,
+    previewEnabled: Boolean,
     onSwitch: () -> Unit,
     onFork: () -> Unit,
     onRunArtifact: (() -> Unit)?,
@@ -781,12 +838,14 @@ private fun NodeInspectorCard(
                 text = stringResource(R.string.mindmap_action_switch),
                 selected = false,
                 onClick = onSwitch,
+                enabled = actionsEnabled,
             )
             GlassChip(
                 text = stringResource(R.string.mindmap_action_fork),
                 selected = true,
                 leadingIcon = LumoIcons.MindMap,
                 onClick = onFork,
+                enabled = actionsEnabled,
             )
             if (onRunArtifact != null) {
                 GlassChip(
@@ -794,6 +853,7 @@ private fun NodeInspectorCard(
                     selected = false,
                     leadingIcon = LumoIcons.Play,
                     onClick = onRunArtifact,
+                    enabled = previewEnabled,
                 )
             }
             if (canSetMerge) {
@@ -802,6 +862,7 @@ private fun NodeInspectorCard(
                     selected = false,
                     leadingIcon = LumoIcons.Merge,
                     onClick = onPickMerge,
+                    enabled = actionsEnabled,
                 )
             }
         }
@@ -812,6 +873,8 @@ private fun NodeInspectorCard(
 private fun ForkNodeDialog(
     catalog: List<com.yuguang.lumo.domain.model.ModelChoice>,
     currentModel: String,
+    submitting: Boolean,
+    error: String?,
     onConfirm: (prompt: String, modelOverride: String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -827,6 +890,7 @@ private fun ForkNodeDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
                 Text(
                     stringResource(R.string.mindmap_fork_note),
                     style = MaterialTheme.typography.bodySmall,
@@ -864,13 +928,13 @@ private fun ForkNodeDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(prompt, pickedModel.takeIf { it != currentModel }) },
-                enabled = prompt.isNotBlank(),
+                enabled = prompt.isNotBlank() && !submitting,
             ) {
-                Text(stringResource(R.string.mindmap_fork_send))
+                Text(stringResource(if (submitting) R.string.workflow_starting else R.string.mindmap_fork_send))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onDismiss, enabled = !submitting) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -880,6 +944,8 @@ private fun MergeBranchesDialog(
     snippetA: String,
     snippetB: String,
     hasArtifacts: Boolean,
+    submitting: Boolean,
+    error: String?,
     onConfirm: (MergeMode, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -897,6 +963,7 @@ private fun MergeBranchesDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
                 Text(
                     text = "${stringResource(R.string.mindmap_merge_branch_a)}: ${snippetA.ifBlank { "—" }}",
                     style = MaterialTheme.typography.bodySmall,
@@ -948,12 +1015,12 @@ private fun MergeBranchesDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(mode, instruction) }) {
-                Text(stringResource(R.string.mindmap_merge_confirm))
+            Button(onClick = { onConfirm(mode, instruction) }, enabled = !submitting) {
+                Text(stringResource(if (submitting) R.string.workflow_starting else R.string.mindmap_merge_confirm))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onDismiss, enabled = !submitting) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

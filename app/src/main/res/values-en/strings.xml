@@ -330,7 +330,7 @@
     <string name="voice_connect_failed">Connection failed</string>
 <string name="voice_connect_timeout">Realtime voice timed out (no session in 10s). Check that Seeduplex is enabled and the network is reachable; switched to hold-to-talk.</string>
     <string name="backup_title">Backup</string>
-    <string name="backup_note">Export a ZIP with conversations, messages and images; importing adds them as new conversations</string>
+    <string name="backup_note">The ZIP includes conversations (with branches and images) and saved artifacts. Import adds new records; restored artifacts work offline but lose links to their original chats. Council history, long-term memory, knowledge bases and provider settings are not included.</string>
     <string name="backup_export">Export</string>
     <string name="backup_import">Import</string>
     <string name="backup_export_done">Exported %1$d conversations</string>

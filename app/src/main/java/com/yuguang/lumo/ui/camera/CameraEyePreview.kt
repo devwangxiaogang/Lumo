@@ -11,6 +11,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -19,6 +21,9 @@ import android.view.TextureView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -40,6 +45,9 @@ class CameraEyeController {
     private val callbackHandler = Handler(Looper.getMainLooper())
     private val leases = CameraOpenLeases<SurfaceTexture>()
     private var resumed = false
+    private val frames = CameraFrameGate()
+    var frameReady by mutableStateOf(false)
+        private set
 
     var desiredFront: Boolean = false
     private var previewWidth: Int = 0
@@ -82,9 +90,15 @@ class CameraEyeController {
         view.setTransform(matrix)
     }
 
+    fun surfaceFrameUpdated(view: TextureView, texture: SurfaceTexture) {
+        if (textureView === view && resumed && captureSession != null && frames.accepts(texture.timestamp)) {
+            frameReady = true
+        }
+    }
+
     fun captureFrameDataUrl(maxDim: Int = 768, quality: Int = 78): String? {
         val view = textureView ?: return null
-        if (!resumed || captureSession == null || !view.isAvailable || view.width <= 0 || view.height <= 0) return null
+        if (!resumed || !frameReady || captureSession == null || !view.isAvailable || view.width <= 0 || view.height <= 0) return null
         val ratio = (maxDim.toFloat() / max(view.width, view.height)).coerceAtMost(1f)
         val w = (view.width * ratio).toInt().coerceAtLeast(1)
         val h = (view.height * ratio).toInt().coerceAtLeast(1)
@@ -187,8 +201,22 @@ class CameraEyeController {
                             return
                         }
                         captureSession = session
-                        runCatching { session.setRepeatingRequest(requestBuilder.build(), null, callbackHandler) }
-                            .onFailure { closeCamera() }
+                        runCatching {
+                            session.setRepeatingRequest(
+                                requestBuilder.build(),
+                                object : CameraCaptureSession.CaptureCallback() {
+                                    override fun onCaptureCompleted(
+                                        session: CameraCaptureSession,
+                                        request: CaptureRequest,
+                                        result: TotalCaptureResult,
+                                    ) {
+                                        if (!leases.owns(lease)) return
+                                        frames.onCapture(result.get(CaptureResult.SENSOR_TIMESTAMP))
+                                    }
+                                },
+                                callbackHandler,
+                            )
+                        }.onFailure { closeCamera() }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -202,6 +230,8 @@ class CameraEyeController {
     }
 
     private fun closeCamera() {
+        frameReady = false
+        frames.reset()
         leases.clear()
         runCatching { captureSession?.close() }
         captureSession = null
@@ -255,7 +285,9 @@ fun CameraEyePreview(
                         return true
                     }
 
-                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                        controller.surfaceFrameUpdated(tv, surface)
+                    }
                 }
             }
         },

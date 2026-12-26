@@ -25,6 +25,7 @@ import com.yuguang.lumo.domain.model.WireMessage
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.sync.Mutex
@@ -57,6 +58,9 @@ class CouncilRepositoryImpl @Inject constructor(
     // Serialize short DAO setup only; different sessions still stream concurrently.
     private val roundSetup = Mutex()
     private val jobs = ConcurrentHashMap<Long, Job>()
+    private val runningSessions = MutableStateFlow<Set<Long>>(emptySet())
+    override fun observeRunningSessions(): Flow<Set<Long>> = runningSessions
+
     private val revision = MutableStateFlow(0L)
 
     override fun observeSessions(limit: Int): Flow<List<CouncilSession>> =
@@ -272,10 +276,17 @@ class CouncilRepositoryImpl @Inject constructor(
     }
 
     private fun launchRoundJob(sessionId: Long, block: suspend () -> Unit) {
-        jobs[sessionId]?.cancel()
-        val job = appScope.launch { block() }
-        jobs[sessionId] = job
-        job.invokeOnCompletion { jobs.remove(sessionId, job) }
+        val job = appScope.launch(start = CoroutineStart.LAZY) { block() }
+        synchronized(jobs) {
+            jobs[sessionId] = job
+            runningSessions.update { it + sessionId }
+        }
+        job.invokeOnCompletion {
+            synchronized(jobs) {
+                if (jobs.remove(sessionId, job)) runningSessions.update { it - sessionId }
+            }
+        }
+        job.start()
     }
 
     private suspend fun streamSeatEntry(

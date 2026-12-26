@@ -110,28 +110,31 @@ class ProviderBoundaryTest {
             val bus = ToolApprovalBus()
             val keys = mutableMapOf<Long, String>()
             suspend fun prepare(id: Long): String {
-                repo.callTool(McpProtocol.namespacedToolName(id, "lookup"), "{}") { _, key -> keys[id] = key; false }
+                repo.callTool(McpProtocol.namespacedToolName(id, "lookup"), "{}") { _, key, destination ->
+                    assertEquals("https://${if (id == a) "a" else "b"}.invalid", destination)
+                    keys[id] = key; false
+                }
                 return keys.getValue(id)
             }
             val ka = prepare(a)
             val kb = prepare(b)
             assertNotEquals(ka, kb)
             val trust = async(start = CoroutineStart.UNDISPATCHED) {
-                bus.requestApproval(1L, "lookup", "Shared label", ka, "{}")
+                bus.requestApproval(1L, "lookup", "Shared label", ka, "{}", "https://a.invalid")
             }
             bus.resolve(bus.pending.value!!.id, ToolApprovalDecision.TRUST_CONVERSATION)
             assertEquals(ToolApprovalDecision.TRUST_CONVERSATION, trust.await())
-            assertEquals(ToolApprovalDecision.ALLOW_ONCE, bus.requestApproval(1L, "lookup", "Shared label", ka, "{}"))
+            assertEquals(ToolApprovalDecision.ALLOW_ONCE, bus.requestApproval(1L, "lookup", "Shared label", ka, "{}", "https://a.invalid"))
             val second = async(start = CoroutineStart.UNDISPATCHED) {
-                bus.requestApproval(1L, "lookup", "Shared label", kb, "{}")
+                bus.requestApproval(1L, "lookup", "Shared label", kb, "{}", "https://b.invalid")
             }
-            assertNotNull(bus.pending.value)
+            assertEquals("https://b.invalid", bus.pending.value?.destination)
             bus.resolve(bus.pending.value!!.id, ToolApprovalDecision.DENY)
             assertEquals(ToolApprovalDecision.DENY, second.await())
 
-            repo.callTool(McpProtocol.namespacedToolName(a, "missing"), "{}") { _, _ -> error("not listed") }
-            assertEquals("ok", repo.callTool(McpProtocol.namespacedToolName(a, "lookup"), "{}") { _, _ -> true })
-            repo.callTool(McpProtocol.namespacedToolName(b, "lookup"), "{}") { _, _ ->
+            repo.callTool(McpProtocol.namespacedToolName(a, "missing"), "{}") { _, _, _ -> error("not listed") }
+            assertEquals("ok", repo.callTool(McpProtocol.namespacedToolName(a, "lookup"), "{}") { _, _, _ -> true })
+            repo.callTool(McpProtocol.namespacedToolName(b, "lookup"), "{}") { _, _, _ ->
                 repo.updateServer(b, "Shared label", "https://c.invalid/mcp", "")
                 true
             }

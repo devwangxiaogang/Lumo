@@ -10,6 +10,9 @@ interface CouncilRepository {
 
     fun observeSession(sessionId: Long): Flow<CouncilSession?>
 
+    /** Includes setup-to-cleanup lifetime, even before a STREAMING entry reaches Room. */
+    fun observeRunningSessions(): Flow<Set<Long>>
+
     suspend fun startSession(
         topic: String,
         seats: List<CouncilSeat>,

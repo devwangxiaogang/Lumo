@@ -1,11 +1,7 @@
 package com.yuguang.lumo.ui.translate
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -18,22 +14,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,13 +40,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.yuguang.lumo.R
+import com.yuguang.lumo.ui.shortLanguageLabel
 import com.yuguang.lumo.ui.components.ErrorCard
-import com.yuguang.lumo.ui.components.GlassCard
 import com.yuguang.lumo.ui.components.glass
 import com.yuguang.lumo.ui.theme.LumoIcons
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,61 +66,68 @@ internal fun PhotoStage(
     onPick: () -> Unit,
     onCapture: () -> Unit,
     onTranslate: () -> Unit,
+    onCancel: () -> Unit,
+    onClear: () -> Unit,
+    onPickTarget: () -> Unit,
     onCopy: (String) -> Unit,
     onSpeak: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var overlayMode by remember(state.photoUri) { mutableStateOf(true) }
+    var prefersOverlay by remember(state.photoUri) { mutableStateOf(true) }
+    val hasCoordinates = state.photoLines.isNotEmpty() && state.photoLines.all { it.box != null }
+    val overlayMode = prefersOverlay && hasCoordinates
+    val working = state.photoPreparing || state.photoRunning
     Column(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state.photoUri == null || state.photoLines.isEmpty() || !overlayMode) {
-            PhotoPickerCard(state.photoUri, onPick = onPick, onCapture = onCapture)
-        }
-        // 提示与错误都收进卡片，不再以裸字铺在画心上
-        if (message != null) {
-            ErrorCard(message = message, modifier = Modifier.fillMaxWidth())
-        }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(
-                onClick = onCapture,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Icon(LumoIcons.Camera, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    stringResource(R.string.photo_camera_shot),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            OutlinedButton(onClick = onPickTarget) {
+                Text(stringResource(R.string.photo_target_language, shortLanguageLabel(state.textTarget)))
+            }
+            if (state.photoUri != null || state.photoPreparing) {
+                TextButton(onClick = onClear) { Text(stringResource(R.string.photo_remove)) }
+            }
+        }
+        Text(
+            stringResource(R.string.photo_send_notice),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onPick, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.photo_album_pick))
+            }
+            OutlinedButton(onClick = onCapture, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.photo_camera_shot))
+            }
+        }
+        if (message != null) ErrorCard(message = message, modifier = Modifier.fillMaxWidth())
+        if (state.photoLines.isEmpty()) {
+            PhotoPickerCard(state.photoUri, state.photoPreparing, onPick = onPick, modifier = Modifier.weight(1f))
+        }
+        Button(
+            onClick = if (working) onCancel else onTranslate,
+            enabled = working || state.photoUri != null,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (working) {
+                CircularProgressIndicator(
+                    modifier = Modifier.padding(end = 8.dp).size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
                 )
             }
-            Button(
-                onClick = onTranslate,
-                enabled = state.photoUri != null && !state.photoRunning,
-                modifier = Modifier.weight(1.2f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                if (state.photoRunning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.padding(end = 8.dp).size(18.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
-                Text(
-                    stringResource(
-                        if (state.photoRunning) R.string.photo_running else R.string.photo_run,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(stringResource(when {
+                working -> R.string.photo_cancel_work
+                else -> R.string.photo_translate_online
+            }))
         }
         // 模型名 / 回退提示合成一条玻璃小条：labelSmall 直接压背景在浅色下不达标
         if (state.photoModel.isNotBlank() || state.photoFallback) {
@@ -155,7 +156,10 @@ internal fun PhotoStage(
                 }
             }
         }
-        if (state.photoLines.isNotEmpty()) {
+        if (state.photoLines.isNotEmpty() && !hasCoordinates) {
+            Text(stringResource(R.string.photo_no_positions), style = MaterialTheme.typography.bodySmall)
+        }
+        if (hasCoordinates) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -164,35 +168,27 @@ internal fun PhotoStage(
                 com.yuguang.lumo.ui.components.GlassChip(
                     text = stringResource(R.string.photo_mode_overlay),
                     selected = overlayMode,
-                    onClick = { overlayMode = true },
+                    onClick = { prefersOverlay = true },
                 )
                 com.yuguang.lumo.ui.components.GlassChip(
                     text = stringResource(R.string.photo_mode_list),
                     selected = !overlayMode,
-                    onClick = { overlayMode = false },
+                    onClick = { prefersOverlay = false },
                 )
             }
         }
         when {
             state.photoLines.isEmpty() -> {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    level = 0.9f,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.photo_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        stringResource(R.string.photo_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+                Text(
+                    stringResource(when {
+                        state.photoPreparing -> R.string.photo_preparing
+                        state.photoRunning -> R.string.photo_running
+                        state.photoUri != null -> R.string.photo_ready
+                        else -> R.string.photo_hint
+                    }),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             overlayMode && state.photoUri != null -> {
@@ -237,6 +233,7 @@ private fun PhotoOverlayStage(
     val density = LocalDensity.current
     val shape = RoundedCornerShape(18.dp)
     var imageAspect by remember(uri) { mutableStateOf<Float?>(null) }
+    var imageFailed by remember(uri) { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             stringResource(R.string.photo_overlay_tap_hint),
@@ -258,57 +255,38 @@ private fun PhotoOverlayStage(
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit,
+                onError = { imageAspect = null; imageFailed = true },
                 onSuccess = { success ->
+                    imageFailed = false
                     val size = success.painter.intrinsicSize
                     if (size.width > 0f && size.height > 0f && size.width.isFinite() && size.height.isFinite()) {
                         imageAspect = size.width / size.height
                     }
                 },
             )
-            // 计算 ContentScale.Fit 下图片的真实渲染矩形，避免译文贴纸漂移到留白区域
             val aspect = imageAspect
-            val imgW: Float
-            val imgH: Float
-            val imgLeft: Float
-            val imgTop: Float
-            if (aspect != null && aspect > 0f) {
-                val containerAspect = containerW / containerH
-                if (aspect > containerAspect) {
-                    imgW = containerW
-                    imgH = containerW / aspect
-                    imgLeft = 0f
-                    imgTop = (containerH - imgH) / 2f
-                } else {
-                    imgH = containerH
-                    imgW = containerH * aspect
-                    imgLeft = (containerW - imgW) / 2f
-                    imgTop = 0f
-                }
-            } else {
-                imgW = containerW
-                imgH = containerH
-                imgLeft = 0f
-                imgTop = 0f
+            if (aspect == null) {
+                Text(
+                    stringResource(if (imageFailed) R.string.photo_preview_failed else R.string.photo_preparing),
+                    modifier = Modifier.align(Alignment.Center).padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                return@BoxWithConstraints
             }
-            val edgePadPx = with(density) { 4.dp.toPx() }
-            val minPillWPx = with(density) { 96.dp.toPx() }.coerceAtMost(containerW)
-            val minPillHPx = with(density) { 44.dp.toPx() }.coerceAtMost(containerH)
-            val total = lines.size.coerceAtLeast(1)
-            lines.forEachIndexed { idx, line ->
+            val fit = fitPhoto(containerW, containerH, aspect)
+            val pillW = with(density) { 96.dp.toPx() }.coerceAtMost(fit.width)
+            val pillH = with(density) { 48.dp.toPx() }.coerceAtMost(fit.height)
+            lines.forEach { line ->
                 val label = line.target.ifBlank { line.source }
-                if (label.isBlank()) return@forEachIndexed
-                val box = line.box
-                val normX = (box?.x ?: 0.04f).coerceIn(0f, 1f)
-                val normY = (box?.y ?: (0.06f + (idx.toFloat() / total) * 0.84f)).coerceIn(0f, 1f)
-                val maxX = (containerW - minPillWPx - edgePadPx).coerceAtLeast(edgePadPx)
-                val maxY = (containerH - minPillHPx - edgePadPx).coerceAtLeast(edgePadPx)
-                val xF = (imgLeft + normX * imgW).coerceIn(edgePadPx, maxX)
-                val yF = (imgTop + normY * imgH).coerceIn(edgePadPx, maxY)
-                val availW = (containerW - xF - edgePadPx).coerceAtLeast(minPillWPx).coerceAtMost(containerW * 0.86f)
+                val box = line.box ?: return@forEach
+                if (label.isBlank()) return@forEach
+                val xF = fit.x(box.x).coerceIn(fit.left, (fit.left + fit.width - pillW).coerceAtLeast(fit.left))
+                val yF = fit.y(box.y).coerceIn(fit.top, (fit.top + fit.height - pillH).coerceAtLeast(fit.top))
+                val availW = (fit.left + fit.width - xF).coerceAtLeast(1f)
                 val maxPillW = with(density) { availW.toDp() }
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(xF.roundToInt(), yF.roundToInt()) }
+                        .absoluteOffset { IntOffset(xF.roundToInt(), yF.roundToInt()) }
                         .widthIn(max = maxPillW)
                         .glass(shape = RoundedCornerShape(10.dp), level = 0.92f)
                         .border(1.dp, palette.gold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
@@ -355,79 +333,42 @@ private fun PhotoOverlayStage(
 @Composable
 private fun PhotoPickerCard(
     uri: Uri?,
+    preparing: Boolean,
     onPick: () -> Unit,
-    onCapture: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalLumoPalette.current
     val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier = Modifier
+    var failed by remember(uri) { mutableStateOf(false) }
+    Box(
+        modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = 260.dp)
             .glass(shape = shape, level = 0.9f)
             .border(1.dp, palette.glassBorder, shape)
             .clip(shape)
             .clickable(onClick = onPick),
+        contentAlignment = Alignment.Center,
     ) {
-        if (uri == null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
+        when {
+            preparing -> CircularProgressIndicator()
+            uri == null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
-                    LumoIcons.Picture,
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    LumoIcons.Picture, contentDescription = null,
+                    modifier = Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.photo_pick), style = MaterialTheme.typography.bodyLarge)
             }
-        } else {
-            Box {
+            else -> {
                 AsyncImage(
                     model = uri,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp),
+                    contentDescription = stringResource(R.string.photo_preview_description),
+                    modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit,
+                    onError = { failed = true },
+                    onSuccess = { failed = false },
                 )
-                val overlayBtnColors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = palette.paperGlass.copy(alpha = 0.90f),
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onCapture,
-                        colors = overlayBtnColors,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.photo_camera_shot),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onPick,
-                        colors = overlayBtnColors,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.photo_retake),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                if (failed) Text(stringResource(R.string.photo_preview_failed))
             }
         }
     }

@@ -23,6 +23,6 @@ interface McpRepository {
     suspend fun callTool(
         namespacedName: String,
         argumentsJson: String,
-        approve: suspend (tool: McpTool, approvalKey: String) -> Boolean,
+        approve: suspend (tool: McpTool, approvalKey: String, destination: String) -> Boolean,
     ): String
 }

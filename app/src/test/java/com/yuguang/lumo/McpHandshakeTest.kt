@@ -1,6 +1,13 @@
 package com.yuguang.lumo
 
 import com.yuguang.lumo.data.mcp.McpClient
+import com.yuguang.lumo.domain.mcp.McpEndpoint
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -13,13 +20,16 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class McpHandshakeTest {
     private val initOk = """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}}"""
     private class Exchange(val method: String, val session: String?, val hasId: Boolean)
-    private fun client(log: MutableList<Exchange>, init: String, notifyStatus: Int = 202): McpClient {
+    private fun client(log: MutableList<Exchange>, init: String, notifyStatus: Int = 202,
+        toolsList: String = """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup"}]}}""",
+    ): McpClient {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val buffer = Buffer()
@@ -31,7 +41,7 @@ class McpHandshakeTest {
             val payload = when (method) {
                 "initialize" -> { builder.header("Mcp-Session-Id", "fixture-session"); init }
                 "notifications/initialized" -> ""
-                "tools/list" -> """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup"}]}}"""
+                "tools/list" -> toolsList
                 "tools/call" -> """{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}"""
                 else -> error("Unexpected fixture request")
             }
@@ -67,5 +77,48 @@ class McpHandshakeTest {
         val fixture = client(log, initOk, notifyStatus = 403)
         assertTrue(runCatching { fixture.callTool(endpoint, "", "lookup", "{}") }.isFailure)
         assertEquals(listOf("initialize", "notifications/initialized"), log.map { it.method })
+    }
+
+    @Test fun emptyDiscoveryIsValidButMissingOrWrongResultIsNot() = runBlocking {
+        val empty = client(mutableListOf(), initOk, toolsList =
+            """{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}""")
+        assertTrue(empty.fetchTools(7L, "fixture", "https://fixture.invalid/mcp", "").isEmpty())
+        for (payload in listOf("{}", """{"jsonrpc":"2.0","id":2,"result":{}}""",
+                """{"jsonrpc":"2.0","id":9,"result":{"tools":[]}}""")) {
+            val malformed = client(mutableListOf(), initOk, toolsList = payload)
+            assertTrue(runCatching { malformed.fetchTools(7L, "fixture", "https://fixture.invalid/mcp", "") }.isFailure)
+        }
+    }
+
+    @Test fun cancellingDiscoveryCancelsHttpAndNeverContinuesHandshake() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Boolean>()
+        val methods = CopyOnWriteArrayList<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val buffer = Buffer()
+            chain.request().body!!.writeTo(buffer)
+            methods += Json.parseToJsonElement(buffer.readUtf8()).jsonObject["method"]!!.jsonPrimitive.content
+            started.complete(Unit)
+            // Bounded fixture even when regression fails; no real network.
+            val deadline = System.nanoTime() + 3_000_000_000L
+            while (!chain.call().isCanceled() && System.nanoTime() < deadline) Thread.sleep(5)
+            cancelled.complete(chain.call().isCanceled())
+            throw IOException("fake cancelled request")
+        }.build()
+        val fixture = McpClient(http, Json)
+        val job = launch { fixture.fetchTools(7L, "fixture", "https://fixture.invalid/mcp", "") }
+        withTimeout(3_000) { started.await() }
+        job.cancelAndJoin()
+        assertTrue(withTimeout(3_000) { cancelled.await() })
+        assertEquals(listOf("initialize"), methods.toList())
+    }
+
+    @Test fun approvedDestinationOmitsCredentialsAndPathButKeepsSchemeAndPort() {
+        assertEquals("https://fixture.invalid:8443",
+            McpEndpoint.origin("https://fixture.invalid:8443/mcp?token=dummy"))
+        assertEquals("http://[::1]:8080", McpEndpoint.origin("http://[::1]:8080/api"))
+        assertNull(McpEndpoint.origin("https://user:dummy@fixture.invalid/mcp"))
+        assertNull(McpEndpoint.origin("https://fixture.invalid/mcp#fragment"))
+        assertNull(McpEndpoint.origin("file:///tmp/mcp"))
     }
 }

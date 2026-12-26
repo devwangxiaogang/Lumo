@@ -4,6 +4,8 @@ import com.yuguang.lumo.domain.rag.KnowledgeChunk
 import com.yuguang.lumo.domain.rag.KnowledgeRetriever
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import java.util.concurrent.CancellationException
 import org.junit.Test
 
 class KnowledgeRetrieverTest {
@@ -25,5 +27,17 @@ class KnowledgeRetrieverTest {
 
         val block = KnowledgeRetriever.formatPromptBlock(zhHits)
         assertTrue(block.contains("[1] 《出行指南》#1"))
+    }
+
+    @Test
+    fun `cancelled search checks activity between chunks`() {
+        val chunks = (1..10).map { KnowledgeChunk(it.toLong(), content = "matching phrase") }
+        var checks = 0
+        assertThrows(CancellationException::class.java) {
+            KnowledgeRetriever.search("matching", chunks) {
+                if (++checks == 3) throw CancellationException("new query")
+            }
+        }
+        assertEquals(3, checks)
     }
 }

@@ -38,4 +38,5 @@ data class ToolApprovalRequest(
     val toolName: String,
     val serverName: String,
     val argumentsJson: String,
+    val destination: String,
 )

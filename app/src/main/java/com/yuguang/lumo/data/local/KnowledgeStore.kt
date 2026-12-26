@@ -7,6 +7,7 @@ import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "knowledge_docs")
@@ -71,6 +72,15 @@ interface KnowledgeDao {
 
     @Insert
     suspend fun insertChunks(entities: List<KnowledgeChunkEntity>)
+
+    @Transaction
+    suspend fun insertDocument(entity: KnowledgeDocEntity, chunks: List<String>): Long {
+        val id = insertDoc(entity)
+        insertChunks(chunks.mapIndexed { index, content ->
+            KnowledgeChunkEntity(docId = id, chunkIndex = index, content = content)
+        })
+        return id
+    }
 
     @Query("UPDATE knowledge_docs SET enabled = :enabled WHERE id = :id")
     suspend fun setDocEnabled(id: Long, enabled: Boolean)

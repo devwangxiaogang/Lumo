@@ -742,13 +742,14 @@ class ChatRepositoryImpl @Inject constructor(
                 )
                 executable.forEach { call ->
                     val result = if (McpProtocol.isMcpToolName(call.name)) {
-                        mcpRepository.callTool(call.name, call.argumentsJson) { tool, approvalKey ->
+                        mcpRepository.callTool(call.name, call.argumentsJson) { tool, approvalKey, destination ->
                             toolApprovalBus.requestApproval(
                                 conversationId = conversation.id,
                                 toolName = tool.name,
                                 serverName = tool.serverName,
                                 approvalKey = approvalKey,
                                 argumentsJson = call.argumentsJson,
+                                destination = destination,
                             ) != ToolApprovalDecision.DENY
                         }
                     } else {
