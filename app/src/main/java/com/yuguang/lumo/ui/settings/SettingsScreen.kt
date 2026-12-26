@@ -227,15 +227,16 @@ fun SettingsHomeScreen(
                     configs.get(ProviderId.FREE)?.let { _ ->
                         SettingsRow(
                             title = stringResource(ProviderId.FREE.nameRes),
-                            value = if (gateway.enabled) {
-                                stringResource(R.string.gateway_unavailable)
+                            subtitle = if (gateway.enabled) stringResource(R.string.gateway_free_managed_short) else null,
+                            value = if (gateway.enabled && freeCount == 0) {
+                                stringResource(R.string.gateway_free_not_loaded)
                             } else if (freeCount > 0) {
                                 stringResource(R.string.free_models_available, freeCount)
                             } else {
                                 // 目录还没拉回来时不谎报状态，留一个占位符。
                                 "—"
                             },
-                            valueColor = statusColor(!gateway.enabled),
+                            valueColor = statusColor(!gateway.enabled || freeCount > 0),
                             onClick = { onOpenProvider(ProviderId.FREE) },
                         )
                     }

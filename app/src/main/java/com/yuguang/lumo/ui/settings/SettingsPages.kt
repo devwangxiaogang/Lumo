@@ -142,9 +142,9 @@ fun ProviderSettingsScreen(
             if (gateway.enabled) {
                 SettingsGroup(stringResource(R.string.gateway_title), mark = "设") {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(stringResource(if (provider == ProviderId.FREE) R.string.gateway_free_disabled else R.string.gateway_provider_note))
-                        if (provider != ProviderId.FREE) {
-                            Text(gateway.origin, style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(if (provider == ProviderId.FREE) R.string.gateway_free_managed_note else R.string.gateway_provider_note))
+                        Text(gateway.origin, style = MaterialTheme.typography.bodySmall)
+                        run {
                             Button(
                                 onClick = { viewModel.testConnection(provider) },
                                 enabled = gateway.ready && !viewModel.refreshing,

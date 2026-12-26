@@ -15,9 +15,11 @@ suspend fun selectGatewayVision(
     val gateway = settings.observeGateway().value
     if (!gateway.enabled || !gateway.ready) return null
     val selected = settings.startingModel()
-    val candidates = listOf(selected.provider, ProviderId.GEMINI, ProviderId.DOUBAO,
-        ProviderId.DEEPSEEK, ProviderId.OPENAI, ProviderId.CUSTOM).distinct()
-        .filterNot { it == ProviderId.FREE }
+    // A selected free model may fall back to another authorized free vision model,
+    // but must never select a paid provider. Paid selections retain their existing policy.
+    val candidates = if (selected.provider == ProviderId.FREE) listOf(ProviderId.FREE) else
+        listOf(selected.provider, ProviderId.GEMINI, ProviderId.DOUBAO,
+            ProviderId.DEEPSEEK, ProviderId.OPENAI, ProviderId.CUSTOM).distinct()
     for (provider in candidates) {
         if (settings.observeGateway().value != gateway) return null
         // Only gateway-authorized catalog rows qualify; no static default fallback.

@@ -88,8 +88,7 @@ class ModelCatalogRepositoryImpl @Inject constructor(
         val mode = settingsRepository.observeGateway().value
         ProviderId.entries.forEach { provider ->
             val gateway = settingsRepository.observeGateway().value
-            if ((!gateway.enabled && provider == ProviderId.CUSTOM) ||
-                (gateway.enabled && provider == ProviderId.FREE)) return@forEach
+            if (!gateway.enabled && provider == ProviderId.CUSTOM) return@forEach
             val config = settingsRepository.get(provider)
             // 免密钥车道（免费池）没有 Key 也要拉目录；其余车道缺 Key 时跳过。
             if (config.apiKey.isBlank() && provider.requiresKey) return@forEach
@@ -117,7 +116,7 @@ class ModelCatalogRepositoryImpl @Inject constructor(
     private suspend fun refreshLocked(provider: ProviderId): String? {
         val gateway = settingsRepository.observeGateway().value
         val config = settingsRepository.get(provider)
-        if (gateway.enabled && (provider == ProviderId.FREE || !gateway.ready)) {
+        if (gateway.enabled && !gateway.ready) {
             return context.getString(R.string.gateway_request_blocked)
         }
         if (config.apiKey.isBlank() && provider.requiresKey) {
@@ -145,6 +144,10 @@ class ModelCatalogRepositoryImpl @Inject constructor(
         } catch (error: Exception) {
             if (!gateway.enabled && provider == ProviderId.OPENAI &&
                 gateway == settingsRepository.observeGateway().value) clearOpenAiCatalog()
+            if (gateway.enabled && provider == ProviderId.FREE && gateway == settingsRepository.observeGateway().value) {
+                val current = gatewayCatalog.value?.takeIf { it.first == gateway }?.second.orEmpty()
+                gatewayCatalog.value = gateway to (current - provider)
+            }
             error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.model_refresh_failed)
         }
     }

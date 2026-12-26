@@ -38,6 +38,7 @@ var providerRoutes = map[string]map[string]string{
 	"doubao":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
 	"openai":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
 	"custom":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
+	"free": {"models":http.MethodGet,"chat/completions":http.MethodPost},
 }
 
 func parseRoute(r *http.Request) (route, bool) {
@@ -308,6 +309,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body []byte
+	var requestedModel string
 	if r.Method == http.MethodPost {
 		contentType, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if e != nil || contentType != "application/json" || r.Header.Get("Content-Encoding") != "" {
@@ -335,13 +337,15 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusBadRequest, "invalid JSON model request or output token limit")
 			return
 		}
+		requestedModel = model
+		if p.id == "free" && !validFreeRequest(body) { respondError(w,http.StatusBadRequest,"free route accepts only single-model chat parameters"); return }
 		if !p.allowsModel(model) || !d.allowsModel(p.id, model) {
 			respondError(w, http.StatusForbidden, "model not allowed")
 			return
 		}
 	}
 	now := time.Now()
-	if err = g.s.reserve(r.Context(), d, now); err != nil {
+	if err = g.s.reserve(r.Context(), d, now, p.id); err != nil {
 		if errors.Is(err, errQuota) {
 			w.Header().Set("Retry-After", "60")
 			respondError(w, http.StatusTooManyRequests, "device request quota exceeded")
@@ -355,8 +359,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		g.s.record(ctx, d, now, written, success)
+		g.s.record(ctx, d, now, written, success, p.id)
 	}()
+	// Verify current upstream zero pricing before inference; never trust a stale client catalog.
+	if p.id == "free" && route.operation == "chat/completions" {
+		ok, e := g.verifyFreeModel(r.Context(), p, d, requestedModel)
+		if e != nil { respondError(w,http.StatusBadGateway,"free model catalog unavailable"); return }
+		if !ok { respondError(w,http.StatusForbidden,"model is not currently in the authorized free catalog"); return }
+	}
 	target, err := url.Parse(p.base + "/" + route.operation)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "provider unavailable")
@@ -384,7 +394,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.id == "gemini" {
 		req.Header.Set("X-Goog-Api-Key", p.key)
-	} else {
+	} else if p.id != "free" {
 		req.Header.Set("Authorization", "Bearer "+p.key)
 	}
 	resp, err := g.http.Do(req)
@@ -503,7 +513,7 @@ func parseCatalog(raw []byte, p provider, d device) ([]catalogItem, string, erro
 		if p.id == "gemini" {
 			id = strings.TrimPrefix(id, "models/")
 		}
-		if p.allowsModel(id) && d.allowsModel(p.id, id) {
+		if p.allowsModel(id) && d.allowsModel(p.id, id) && (p.id != "free" || freeCatalogEntry(entry)) {
 			result = append(result, catalogItem{id, item})
 		}
 	}

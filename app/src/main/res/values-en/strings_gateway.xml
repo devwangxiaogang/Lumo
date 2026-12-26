@@ -38,4 +38,7 @@
     <string name="gateway_check_failed">Connection check failed. Check the network and device token.</string>
     <string name="gateway_recheck">Check connection again</string>
     <string name="settings_mcp_enabled_count">%1$d enabled</string>
+    <string name="gateway_free_managed_note">Your VPS authorizes free models and obtains the catalog from Kilo; no provider API key is needed on the phone. The upstream IP quota is shared and there is no fallback to paid models. Some free or trial models may log prompts and responses. Do not send personal or confidential data.</string>
+    <string name="gateway_free_managed_short">Gateway-managed, free only</string>
+    <string name="gateway_free_not_loaded">Catalog not loaded</string>
 </resources>

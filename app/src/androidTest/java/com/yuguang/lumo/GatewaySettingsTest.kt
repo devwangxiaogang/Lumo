@@ -128,6 +128,11 @@ class GatewaySettingsTest {
         assertEquals("private-vision", pick?.second)
         assertEquals(token, pick?.third?.apiKey)
         assertFalse(refreshed.contains(ProviderId.FREE))
+        // An explicitly selected managed free model never falls back to a paid vision model.
+        refreshed.clear()
+        repo.rememberRecent(ProviderId.FREE, "fixture/text:free")
+        assertNull(com.yuguang.lumo.domain.selectGatewayVision(repo, catalog))
+        assertEquals(listOf(ProviderId.FREE), refreshed)
     }
 
     @Test fun gatewayOverridesFreeSpeechForTextTranslationAndDeviceReadingOnly() = runBlocking {
@@ -138,6 +143,10 @@ class GatewaySettingsTest {
         assertEquals(SpeechRouter.TranslateRoute.DOUBAO_SEED, SpeechRouter.translate(repo.speech()))
         assertEquals("", repo.get(ProviderId.DOUBAO).speechApiKey)
         assertNotEquals(ProviderId.FREE, repo.startingModel().provider)
+        repo.rememberRecent(ProviderId.FREE, "fixture/managed:free")
+        assertEquals(ProviderId.FREE, repo.startingModel().provider)
+        assertEquals("fixture/managed:free", repo.startingModel().model)
+        assertEquals(token, repo.get(ProviderId.FREE).apiKey)
         repo.saveGateway(GatewayConfig())
         assertEquals(SpeechTier.FREE, repo.speech().tier)
         assertEquals(TtsEngine.DOUBAO, repo.speech().engine)

@@ -118,6 +118,15 @@ class GatewayCatalogTest {
         }.isFailure)
     }
 
+    @Test fun freeCatalogIsOnlyServerAuthorizedAndNeverFallsBackToBuiltins() = runBlocking {
+        val body = """{"data":[{"id":"fixture/new:free","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}}]}"""
+        val managed = fetch(ProviderId.FREE, 200, body)
+        assertEquals(listOf("fixture/new:free"), managed.map { it.id })
+        assertTrue(managed.single().vision)
+        assertTrue(fetch(ProviderId.FREE, 200, """{"data":[]}""").isEmpty())
+        assertTrue(runCatching { fetch(ProviderId.FREE, 403, "{}") }.isFailure)
+    }
+
     @Test fun customCatalogOnlyShowsAllowedServerModels() = runBlocking {
         val body = """{"data":[{"id":"allowed-model","name":"Allowed Model"}]}"""
         assertEquals(listOf("allowed-model"), fetch(ProviderId.CUSTOM, 200, body).map { it.id })

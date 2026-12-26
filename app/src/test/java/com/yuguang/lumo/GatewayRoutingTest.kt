@@ -47,7 +47,7 @@ class GatewayRoutingTest {
             val routed = active.effective(stored)
             assertEquals("my-model", routed.model)
             assertEquals("https://vps.example:8443/providers/${provider.name.lowercase()}/v1", routed.baseUrl)
-            assertEquals(if (provider == ProviderId.FREE) "" else token, routed.apiKey)
+            assertEquals(token, routed.apiKey)
             assertEquals("", routed.speechApiKey)
             assertEquals("", routed.speechAccessToken)
             assertEquals("", routed.speechAppId)
@@ -85,7 +85,11 @@ class GatewayRoutingTest {
         assertTrue(GatewayRequestPolicy.allows(active, image))
         assertTrue(GatewayRequestPolicy.allows(active, image.newBuilder()
             .url("https://vps.example:8443/providers/doubao/v1/responses").build()))
-        assertFalse(GatewayRequestPolicy.allows(active, models(ProviderId.FREE)))
+        assertTrue(GatewayRequestPolicy.allows(active, models(ProviderId.FREE)))
+        val free = models(ProviderId.FREE).newBuilder().url("https://vps.example:8443/providers/free/v1/chat/completions").post(body).build()
+        assertTrue(GatewayRequestPolicy.allows(active, free))
+        assertFalse(GatewayRequestPolicy.allows(active, free.newBuilder().url("https://ai-gateway.kilo.ai/api/v1/chat/completions").build()))
+        assertFalse(GatewayRequestPolicy.allows(active, free.newBuilder().url("https://vps.example:8443/providers/free/v1/responses").build()))
         assertFalse(GatewayRequestPolicy.allows(direct, geminiStream))
     }
 

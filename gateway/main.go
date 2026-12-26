@@ -21,6 +21,8 @@ const usage = `lumo-gateway COMMAND [flags]
   device-create --id ID --providers CSV [--models provider:model,...] [--rpm 12 --daily 120 --parallel 2]
   device-list                     show devices and quotas (no credentials)
   device-revoke --id ID           revoke device token for new requests
+  device-grant-free --id ID       add free route to an unscoped active device, without token rotation
+  provider-usage                  list UTC daily requests by provider
   usage                           list UTC daily request counts, successful responses and response bytes
   admin --listen 127.0.0.1:8788   optional temporary SSH-tunneled private management page
 Environment: LUMO_GATEWAY_DATA_DIR defaults to /var/lib/lumo-gateway
@@ -141,7 +143,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) error {
 		}
 		fmt.Fprintln(out, token)
 		return nil
-	case "device-revoke":
+	case "device-revoke", "device-grant-free":
 		id := fs.String("id", "", "device ID")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -154,12 +156,15 @@ func run(args []string, in io.Reader, out, errOut io.Writer) error {
 			return err
 		}
 		defer s.db.Close()
-		if err = s.revoke(ctx, *id); err != nil {
-			return err
+		if command == "device-grant-free" {
+			if err = s.grantFree(ctx,*id); err != nil {return err}
+			fmt.Fprintln(out,"free route granted; token unchanged")
+		} else {
+			if err = s.revoke(ctx, *id); err != nil { return err }
+			fmt.Fprintln(out, "device revoked for new requests")
 		}
-		fmt.Fprintln(out, "device revoked for new requests")
 		return nil
-	case "provider-list", "device-list", "usage":
+	case "provider-list", "device-list", "usage", "provider-usage":
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -176,6 +181,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) error {
 			lines, err = s.listProviders(ctx)
 		} else if command == "device-list" {
 			lines, err = s.listDevices(ctx)
+		} else if command=="provider-usage" {
+			lines,err=s.listProviderUsage(ctx)
 		} else {
 			lines, err = s.listUsage(ctx)
 		}
@@ -228,6 +235,9 @@ func (s *store) listDevices(ctx context.Context) ([][]string, error) {
 }
 func (s *store) listUsage(ctx context.Context) ([][]string, error) {
 	return s.queryRows(ctx, 5, `SELECT device,date(day*86400,'unixepoch'),requests,successes,bytes FROM usage_day ORDER BY day DESC,device`, []string{"DEVICE", "UTC_DAY", "REQUESTS", "SUCCESSFUL", "RESPONSE_BYTES"})
+}
+func (s *store) listProviderUsage(ctx context.Context) ([][]string,error) {
+	return s.queryRows(ctx,6,"SELECT device,provider,date(day*86400,'unixepoch'),requests,successes,bytes FROM usage_provider_day ORDER BY day DESC,device,provider",[]string{"DEVICE","PROVIDER","UTC_DAY","REQUESTS","SUCCESSFUL","RESPONSE_BYTES"})
 }
 func (s *store) queryRows(ctx context.Context, n int, query string, head []string) ([][]string, error) {
 	rows, e := s.db.QueryContext(ctx, query)

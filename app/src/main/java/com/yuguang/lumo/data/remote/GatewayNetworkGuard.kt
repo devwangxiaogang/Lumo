@@ -48,7 +48,7 @@ object GatewayRequestPolicy {
         val endpoint = segments.drop(3).joinToString("/")
         val methods = when (provider) {
             "gemini" -> setOf("interactions")
-            "deepseek", "custom" -> setOf("chat/completions")
+            "deepseek", "custom", "free" -> setOf("chat/completions")
             "openai" -> setOf("chat/completions", "responses")
             "doubao" -> setOf("chat/completions", "images/generations", "responses")
             else -> return false

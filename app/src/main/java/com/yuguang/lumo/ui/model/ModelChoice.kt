@@ -57,7 +57,7 @@ fun ModelPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val managed = LocalGatewayMode.current
-    val visibleProviders = if (managed) providers.filter { it != ProviderId.FREE } else providers
+    val visibleProviders = providers
     val known = visibleProviders.any { provider ->
         catalogFor(provider, catalogByProvider, includeImageGen, managed).any { it.id == selectedId }
     }

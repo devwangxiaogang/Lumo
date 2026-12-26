@@ -128,7 +128,7 @@ class SettingsViewModel @Inject constructor(
             var succeeded = 0
             var failed = 0
             try {
-                for (provider in ProviderId.entries.filterNot { it == ProviderId.FREE }) {
+                for (provider in ProviderId.entries) {
                     if (gateway.value != config || generation != gatewayCheckGeneration) return@launch
                     if (modelCatalog.refresh(provider) == null) succeeded++ else failed++
                 }
@@ -280,7 +280,7 @@ class SettingsViewModel @Inject constructor(
             if (configs?.get(provider) == config) {
                 configs = configs.orEmpty() + (provider to settingsRepository.getDirect(provider))
             }
-            if (gateway.value.enabled && provider != ProviderId.FREE && config.model.isNotBlank()) {
+            if (gateway.value.enabled && config.model.isNotBlank()) {
                 settingsRepository.rememberRecent(provider, config.model)
             }
             messagesFlow.emit(context.getString(R.string.saved_provider, context.getString(provider.nameRes)))

@@ -23,16 +23,18 @@ import (
 )
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,179}$`)
-var providerIDs = map[string]bool{"deepseek": true, "gemini": true, "doubao": true, "openai": true, "custom": true}
+var modelID = regexp.MustCompile(`^[A-Za-z0-9~][A-Za-z0-9_./:@~-]{0,179}$`)
+var providerIDs = map[string]bool{"deepseek": true, "gemini": true, "doubao": true, "openai": true, "custom": true, "free": true}
 
 const allProviderModels = "*"
+const freeProviderRoot = "https://ai-gateway.kilo.ai/api/v1"
 
 var officialProviderRoots = map[string]string{
 	"deepseek": "https://api.deepseek.com/v1",
 	"gemini":   "https://generativelanguage.googleapis.com/v1",
 	"doubao":   "https://ark.cn-beijing.volces.com/api/v3",
 	"openai":   "https://api.openai.com/v1",
+	"free": freeProviderRoot,
 }
 var errQuota = errors.New("request allowance exceeded")
 var errMissing = errors.New("not configured or revoked")
@@ -133,7 +135,8 @@ func openStore(dir string) (*store, error) {
  CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, base TEXT NOT NULL, nonce BLOB NOT NULL, secret BLOB NOT NULL, models TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, providers TEXT NOT NULL, model_scopes TEXT NOT NULL DEFAULT '', rpm INT NOT NULL, daily INT NOT NULL, parallel INT NOT NULL, revoked INT NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS quota (device TEXT PRIMARY KEY REFERENCES devices(id), minute INT NOT NULL, minute_calls INT NOT NULL);
- CREATE TABLE IF NOT EXISTS usage_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));`)
+ CREATE TABLE IF NOT EXISTS usage_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));
+ CREATE TABLE IF NOT EXISTS usage_provider_day (device TEXT NOT NULL REFERENCES devices(id), provider TEXT NOT NULL, day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,provider,day));`)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -194,7 +197,7 @@ func validateProviderModels(models []string) error {
 	return nil
 }
 func (p provider) allowsModel(id string) bool {
-	if !modelID.MatchString(id) {
+	if !modelID.MatchString(id) || (p.id == "free" && !explicitFreeID(id)) {
 		return false
 	}
 	if contains(p.models, allProviderModels) {
@@ -217,7 +220,7 @@ func normalizeBase(raw string) (string, error) {
 	return u.String(), nil
 }
 func (s *store) setProvider(ctx context.Context, id, base, key string, models []string) error {
-	if !providerIDs[id] || len(key) < 1 || len(key) > 4096 || strings.ContainsAny(key, "\r\n\t ") {
+	if !providerIDs[id] || (id != "free" && len(key) < 1) || len(key) > 4096 || strings.ContainsAny(key, "\r\n\t ") || (id == "free" && key != "") {
 		return errors.New("invalid provider or key")
 	}
 	// Resolve defaults and update inside one transaction. No migration changes pre-existing
@@ -250,10 +253,16 @@ func (s *store) setProvider(ctx context.Context, id, base, key string, models []
 	if err = validateProviderModels(models); err != nil {
 		return err
 	}
+	if id == "free" && !contains(models, allProviderModels) {
+		for _, model := range models {
+			if !explicitFreeID(model) { return errors.New("free allowlist requires explicitly named free models") }
+		}
+	}
 	base, err = normalizeBase(base)
 	if err != nil {
 		return err
 	}
+	if id == "free" && base != freeProviderRoot { return errors.New("free provider requires the official anonymous Kilo root") }
 	nonce := make([]byte, s.aead.NonceSize())
 	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
 		return err
@@ -284,6 +293,7 @@ func (s *store) provider(ctx context.Context, id string) (provider, error) {
 	}
 	defer clear(plain)
 	p.key = string(plain)
+	if id == "free" && (p.key != "" || p.base != freeProviderRoot) { return provider{id: id}, errors.New("invalid anonymous free provider configuration") }
 	p.models = strings.Split(models, ",")
 	if err = validateProviderModels(p.models); err != nil {
 		return provider{id: id}, err
@@ -358,7 +368,24 @@ func (s *store) revoke(ctx context.Context, id string) error {
 	}
 	return err
 }
-func (s *store) reserve(ctx context.Context, d device, now time.Time) error {
+// Grant only free access, retaining the device token and all its existing quotas.
+// A scoped device must be recreated explicitly rather than accidentally widened.
+func (s *store) grantFree(ctx context.Context, id string) error {
+	if !identifier.MatchString(id) { return errors.New("invalid device name") }
+	tx, err := s.db.BeginTx(ctx,nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	var providers, scopes string
+	err = tx.QueryRowContext(ctx, "SELECT providers,model_scopes FROM devices WHERE id=? AND revoked=0",id).Scan(&providers,&scopes)
+	if errors.Is(err,sql.ErrNoRows) { return errMissing }
+	if err != nil { return err }
+	if contains(strings.Split(providers,","),"free") { return tx.Commit() }
+	if scopes != "" { return errors.New("explicit model-scoped device requires explicit free model scopes") }
+	_, err=tx.ExecContext(ctx,"UPDATE devices SET providers=? WHERE id=? AND revoked=0",providers+",free",id)
+	if err != nil { return err }
+	return tx.Commit()
+}
+func (s *store) reserve(ctx context.Context, d device, now time.Time, routeProvider ...string) error {
 	minute, day := now.Unix()/60, now.Unix()/86400
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -396,16 +423,25 @@ func (s *store) reserve(ctx context.Context, d device, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if len(routeProvider) == 1 && providerIDs[routeProvider[0]] {
+		_, err = tx.ExecContext(ctx, "INSERT INTO usage_provider_day(device,provider,day,requests) VALUES(?,?,?,1) ON CONFLICT(device,provider,day) DO UPDATE SET requests=requests+1", d.id, routeProvider[0], day)
+		if err != nil { return err }
+		_, err = tx.ExecContext(ctx, "DELETE FROM usage_provider_day WHERE day<?",day-31)
+		if err != nil { return err }
+	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM usage_day WHERE day<?`, day-31)
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
 }
-func (s *store) record(ctx context.Context, d device, now time.Time, n int64, success bool) {
+func (s *store) record(ctx context.Context, d device, now time.Time, n int64, success bool, routeProvider ...string) {
 	ok := 0
 	if success {
 		ok = 1
 	}
 	_, _ = s.db.ExecContext(ctx, `UPDATE usage_day SET bytes=bytes+?,successes=successes+? WHERE device=? AND day=?`, n, ok, d.id, now.Unix()/86400)
+	if len(routeProvider) == 1 && providerIDs[routeProvider[0]] {
+		_, _ = s.db.ExecContext(ctx,"UPDATE usage_provider_day SET bytes=bytes+?,successes=successes+? WHERE device=? AND provider=? AND day=?",n,ok,d.id,routeProvider[0],now.Unix()/86400)
+	}
 }

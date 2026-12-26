@@ -28,7 +28,6 @@ class ModelCatalogClient @Inject constructor(
     ): List<ModelChoice> =
         withContext(Dispatchers.IO) {
             // 免费车道与自定义端点不要求 Key：前者公开免密，后者常指向本地网关。
-            if (strict && provider == ProviderId.FREE) error("Public free catalog is not a gateway route")
             // First-class OpenAI direct setup also checks the real catalog instead of returning
             // a builtin list on 401/403 or invalid responses.
             val verified = strict || provider == ProviderId.OPENAI
@@ -170,6 +169,7 @@ class ModelCatalogClient @Inject constructor(
                         else -> ModelGroup.SEED.labelRes
                     }
                     ProviderId.CUSTOM -> ModelGroup.CUSTOM.labelRes
+                    ProviderId.FREE -> ModelGroup.FREE.labelRes
                     ProviderId.OPENAI -> ModelGroup.OPENAI.labelRes
                     else -> ModelGroup.OFFICIAL.labelRes
                 },

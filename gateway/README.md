@@ -7,6 +7,7 @@
 - 手机仅持有设备专用访问令牌（256-bit 随机、数据库只保存 SHA-256），真实厂商 API key 在 VPS 用 AES-256-GCM 加密保存。管理员可轮换厂商密钥、撤销设备令牌、限制供应商和模型；撤销影响新请求，不强制中断已经获得许可的流。
 - 服务仅监听 `127.0.0.1:8787`，要求独立 HTTPS 反向代理（或受信任私网 HTTPS 入口）；不抢占现有手机代理端口，不直接绑定公网。
 - 支持独立 OpenAI 官方供应商及 OpenAI 兼容文本、视觉、图片生成、Responses，以及 Gemini 原生 Interactions（含 SSE 原样流式传输、模型目录过滤）。Gemini 的客户端 `/v1` 和 `/v1beta` 均映射到管理员配置的实际 API 根地址，不擅自更改 Google API 版本。
+- **免费模型也可独立纳入私有网关。** 免费线路固定使用官方 Kilo 匿名地址，不配置任何上游密钥；目录仅返回明确标为免费且所有已知价格为零的条目，实际推理前重查价格，禁止客户端指定备用模型、付费插件或路由。IP 免费额度受上游限制，部分试用模型可能记录内容，请勿提交机密信息。详见 [Kilo 鉴权](https://kilo.ai/docs/gateway/authentication) 与 [用量计费](https://kilo.ai/docs/gateway/usage-and-billing)。私有部署不改变上游规则，不绕过额度。
 - **豆包实时 WebSocket ASR / TTS / 实时语音 / 同传不在第一阶段。** 现有 App 的免费、直连、语音能力按客户端实际模式保留。私有网关模式不应自动回退直连，以免意外泄露客户端厂家密钥。
 - 默认每个设备每 UTC 分钟 12 次、每天 120 次、并发 2 次；服务整体默认并发 2。新供应商默认允许全部有效模型（`*`），可按需指定英文逗号分隔的白名单；管理员可再限制设备模型（`provider:model`）。已有显式模型限制和自定义根地址不会在升级、或省略参数轮换密钥时自动放宽。上游账号自身仍可能否决模型。
 - **计量不是美元、Token 或精确费用预算**：SQLite 持久化最近约 31 天请求计数、成功完成数、响应字节数；远端失败也计数。分钟计数按固定时间窗，边界可能出现突发。上游厂商可能单次请求产生较高费用，请同时在上游设置账单上限、低余额告警和服务端专用 key（如支持，限制模型、IP 与项目）。
@@ -81,6 +82,12 @@ unset KEY
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-create \
  --id phone-1 --providers deepseek,gemini,openai --rpm 12 --daily 120 --parallel 2
 # 输出是仅显示一次的受限设备令牌。不要保存命令输出到日志。
+# 免费模型默认动态选择符合免费政策的目录，拒绝密钥或其他上游地址。
+sudo -u lumo-gateway /usr/local/bin/lumo-gateway provider-set --id free --models '*' </dev/null
+# 为现有未按模型细分权限的设备增加免费线路，不更换令牌。
+sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-grant-free --id phone-1
+# 新设备在 --providers 中显式加入 free；仅免费设备可只填 free。
+sudo -u lumo-gateway /usr/local/bin/lumo-gateway provider-usage
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway provider-list
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-list
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway usage
@@ -98,6 +105,7 @@ sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-revoke --id phone-1
 | doubao | /providers/doubao/v1 | GET /models, POST /chat/completions, /images/generations, /responses |
 | openai | /providers/openai/v1 | GET /models, POST /chat/completions, /responses, /images/generations（后端路由，App 支持以当前版本为准） |
 | custom | /providers/custom/v1 | GET /models, POST /chat/completions, /images/generations, /responses |
+| free | /providers/free/v1 | GET /models（实时免费过滤）, POST /chat/completions（独立匿名、无付费回退） |
 | health | /healthz | GET，仅返回最小存活状态，不检查上游 |
 
 ## 运行与验收

@@ -122,7 +122,10 @@ class SettingsRepositoryImpl @Inject constructor(
         val model = prefs.getString(RECENT_MODEL, null)?.takeIf { it.isNotBlank() }
         // 记住的模型后来被实测剔除（或上游下线）时，不能继续当默认，否则新建对话直接失败。
         val stillUsable = provider != null && model != null &&
-            !(provider == ProviderId.FREE && (model in freeModelBlocklist || gatewayState.value.enabled))
+            !(provider == ProviderId.FREE && (
+                if (gatewayState.value.enabled) !prefs.getBoolean(RECENT_MANAGED_FREE, false)
+                else model in freeModelBlocklist
+            ))
         if (stillUsable) return SelectedModel(provider!!, model!!)
         // 没有任何密钥时默认走免费车道：装完就能聊，不让「先去申请 Key」挡住第一次使用。
         val configured = if (gatewayState.value.enabled) {
@@ -140,6 +143,7 @@ class SettingsRepositoryImpl @Inject constructor(
         prefs.edit()
             .putString(RECENT_PROVIDER, provider.name)
             .putString(RECENT_MODEL, chosen)
+            .putBoolean(RECENT_MANAGED_FREE, gatewayState.value.enabled && provider == ProviderId.FREE)
             .apply()
     }
 
@@ -291,6 +295,7 @@ class SettingsRepositoryImpl @Inject constructor(
         const val MEMORY_ENABLED = "memoryEnabled"
         const val AUTO_TITLE = "autoTitleEnabled"
         const val RAG_ENABLED = "ragEnabled"
+        const val RECENT_MANAGED_FREE = "recentManagedFree"
         const val GATEWAY_ENABLED = "gatewayEnabled"
         const val GATEWAY_ORIGIN = "gatewayOrigin"
         const val GATEWAY_TOKEN = "gatewayToken"

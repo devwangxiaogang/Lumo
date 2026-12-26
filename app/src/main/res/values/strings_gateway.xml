@@ -38,4 +38,7 @@
     <string name="gateway_check_failed">连接检测失败，请检查网络和设备令牌。</string>
     <string name="gateway_recheck">重新检测连接</string>
     <string name="settings_mcp_enabled_count">已启用 %1$d 个</string>
+    <string name="gateway_free_managed_note">免费模型由 VPS 统一授权并从 Kilo 获取目录；无需在手机填写 API Key。免费额度受上游 IP 限制，耗尽后不会转用付费模型。部分免费或试用模型可能记录请求与回答，请勿提交个人敏感或机密内容。</string>
+    <string name="gateway_free_managed_short">由私有网关管理，仅免费模型</string>
+    <string name="gateway_free_not_loaded">待验证目录</string>
 </resources>

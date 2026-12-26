@@ -27,28 +27,29 @@ const adminPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 {{range .ProviderForms}}
 <details name="provider-forms"><summary>{{.Label}} · {{if .Configured}}已配置{{else}}未配置{{end}}</summary>
 <form method="post" action="/provider"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
-<label>HTTPS API 根地址<input name="base" value="{{.Base}}" type="url" {{if eq .ID "custom"}}list="custom-roots" {{if not .Configured}}required{{end}} placeholder="https://api.openai.com/v1"{{else}}placeholder="{{.Official}}"{{end}}></label>
+<label>HTTPS API 根地址<input name="base" value="{{.Base}}" type="url" {{if eq .ID "free"}}readonly{{else if eq .ID "custom"}}list="custom-roots" {{if not .Configured}}required{{end}} placeholder="https://api.openai.com/v1"{{else}}placeholder="{{.Official}}"{{end}}></label>
 {{if .Configured}}<small>留空时保留现有地址；如需改用官方地址，请明确填写。</small>{{else if eq .ID "custom"}}<small>自定义兼容接口请选择建议地址或填写可信 HTTPS 根地址。</small>{{else}}<small>已填官方地址，可按需修改。</small>{{end}}
 <label>允许的模型（* 表示全部，指定模型用英文逗号分隔）<input name="models" value="{{.Models}}"></label>
 <small>新供应商默认全部模型；已配置项留空保留原限制，明确填写 * 才改为全部。设备自己的模型限制仍有效。</small>
-<label>新 API 密钥（不回显）<input name="key" type="password" autocomplete="new-password" required></label><button>保存或轮换密钥</button></form></details>
+{{if eq .ID "free"}}<small>匿名免费线路不接受任何 API 密钥或付费回退；* 只包含目录中明确免费且全部价格为零的模型。免费配额由 VPS IP 共享，部分试用模型可能记录内容。</small><button>保存免费模型策略</button>{{else}}<label>新 API 密钥（不回显）<input name="key" type="password" autocomplete="new-password" required></label><button>保存或轮换密钥</button>{{end}}</form></details>
 {{end}}</section>
 <section><h2>设备与令牌</h2>{{template "table" .Devices}}
 <form method="post" action="/device"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <label>唯一设备名称<input name="id" required></label>
-<label>允许的供应商<input name="providers" placeholder="deepseek,gemini,openai" required></label>
+<label>允许的供应商<input name="providers" placeholder="deepseek,gemini,openai,free" required></label>
 <label>可选模型权限（供应商:模型）<input name="models" placeholder="deepseek:deepseek-chat,gemini:gemini-example"></label>
 <label>每分钟请求<input name="rpm" type="number" min="1" max="120" value="12" required></label>
 <label>每天请求<input name="daily" type="number" min="1" max="10000" value="120" required></label>
 <label>并发请求<input name="parallel" type="number" min="1" max="4" value="2" required></label><button>生成设备令牌</button></form>
+<form method="post" action="/grant-free"><input type="hidden" name="csrf" value="{{.CSRF}}"><label>为已有无模型细分限制的设备授权免费线路（令牌不变）<input name="id" required></label><button>添加免费线路权限</button></form>
 <form method="post" action="/revoke"><input type="hidden" name="csrf" value="{{.CSRF}}"><label>要撤销的设备名称<input name="id" required></label><button>撤销设备的新请求权限</button></form></section>
-<section><h2>最近使用统计（UTC）</h2><p>统计请求和响应字节数，而非金额。包含失败的上游请求。</p>{{template "table" .Usage}}</section></html>`
+<section><h2>最近使用统计（UTC）</h2><p>统计请求和响应字节数，而非金额。包含失败的上游请求。</p>{{template "table" .Usage}}<h3>按供应商用量（升级后新请求）</h3>{{template "table" .ProviderUsage}}</section></html>`
 
 var adminTemplate = template.Must(template.New("admin").Parse(adminPage))
 
 type adminData struct {
 	CSRF, Message, Token      string
-	Providers, Devices, Usage [][]string
+	Providers, Devices, Usage, ProviderUsage [][]string
 	ProviderForms             []providerForm
 }
 type providerForm struct {
@@ -62,6 +63,7 @@ func providerForms(rows [][]string) []providerForm {
 		{ID: "gemini", Label: "Google Gemini"},
 		{ID: "doubao", Label: "豆包（火山引擎方舟）"},
 		{ID: "openai", Label: "OpenAI 官方"},
+		{ID: "free", Label: "免费模型 · Kilo（匿名、仅免费）"},
 		{ID: "custom", Label: "自定义（OpenRouter 等兼容接口）"},
 	}
 	for i := range forms {
@@ -150,7 +152,7 @@ func (a *adminHandler) takeFlash(w http.ResponseWriter, r *http.Request) adminFl
 	return value
 }
 func adminMutationPath(path string) bool {
-	return path == "/provider" || path == "/device" || path == "/revoke"
+	return path == "/provider" || path == "/device" || path == "/revoke" || path == "/grant-free"
 }
 
 func randomString(n int) (string, error) {
@@ -222,6 +224,8 @@ func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					data.Token, err = a.s.newDevice(ctx, d)
 				}
 			}
+		case "/grant-free":
+			err = a.s.grantFree(ctx,r.PostForm.Get("id"))
 		case "/revoke":
 			err = a.s.revoke(ctx, r.PostForm.Get("id"))
 		}
@@ -257,6 +261,8 @@ func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Store unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	data.ProviderUsage, err = a.s.listProviderUsage(ctx)
+	if err != nil { http.Error(w,"Store unavailable",http.StatusServiceUnavailable);return }
 	data.Usage, err = a.s.listUsage(ctx)
 	if err != nil {
 		http.Error(w, "Store unavailable", http.StatusServiceUnavailable)

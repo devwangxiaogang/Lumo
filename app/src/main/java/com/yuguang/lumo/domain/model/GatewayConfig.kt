@@ -15,7 +15,7 @@ data class GatewayConfig(
         // Even an invalid persisted gateway configuration must not fall back to provider defaults.
         val root = normalizedOrigin(origin) ?: "https://gateway-disabled.invalid"
         val provider = direct.provider
-        val allowed = ready && provider != ProviderId.FREE
+        val allowed = ready
         return direct.copy(
             apiKey = if (allowed) token else "",
             baseUrl = "$root/providers/${provider.name.lowercase(java.util.Locale.ROOT)}/v1",
