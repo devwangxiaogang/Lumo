@@ -63,11 +63,15 @@ class GatewayRoutingTest {
         assertEquals(token, cfg.effective(directVoice).speechApiKey)
         assertEquals("", cfg.effective(directVoice).speechAppId)
         assertEquals("", cfg.effective(directVoice).speechAccessToken)
-        for (cap in listOf("tts","asr","status")) {
+        for (cap in listOf("tts","asr","ast","realtime","status")) {
             val builder = com.yuguang.lumo.data.remote.GatewaySpeechRequest.builder(cfg, cap)
             if (cap == "tts") builder.post(body)
             val request = builder.build()
             assertTrue(GatewayRequestPolicy.allows(cfg, request))
+            assertEquals("/providers/speech/v1/$cap", request.url.encodedPath)
+            assertEquals("Bearer $token", request.header("Authorization"))
+            assertFalse(request.headers.names().any { it.startsWith("X-Api-", ignoreCase = true) })
+            assertFalse(GatewayRequestPolicy.allows(cfg.copy(revision = cfg.revision + 1), request))
             assertFalse(GatewayRequestPolicy.allows(cfg, request.newBuilder()
                 .header("X-Api-Key", "not-a-gateway-credential").build()))
             assertFalse(GatewayRequestPolicy.allows(direct, request))
@@ -78,6 +82,12 @@ class GatewayRoutingTest {
             .url("https://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream").build()))
         assertFalse(GatewayRequestPolicy.allows(cfg, asr.newBuilder()
             .url("https://vps.example:8443/providers/speech/v1/ast").build()))
+        val rt = com.yuguang.lumo.data.remote.GatewaySpeechRequest.builder(cfg, "realtime").build()
+        assertFalse(GatewayRequestPolicy.allows(cfg, rt.newBuilder().post(body).build()))
+        assertFalse(GatewayRequestPolicy.allows(cfg, rt.newBuilder()
+            .url("https://vps.example:8443/providers/speech/v1/realtime?token=bad").build()))
+        assertFalse(GatewayRequestPolicy.allows(cfg, rt.newBuilder().header("X-Api-Connect-Id", "vendor-id").build()))
+        assertFalse(GatewayRequestPolicy.allows(cfg, rt.newBuilder().header("x-goog-api-key", token).build()))
     }
 
     @Test fun invalidGatewayDoesNotReturnDirectBaseUrl() {

@@ -27,6 +27,8 @@ import com.yuguang.lumo.domain.LlmProvider
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.ChatRequest
+import com.yuguang.lumo.domain.model.GatewayConfig
+import com.yuguang.lumo.data.remote.GatewaySpeechClient
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.domain.model.SpeechTier
@@ -99,6 +101,7 @@ class VoiceChatViewModel @Inject constructor(
     private val modelCatalog: ModelCatalogRepository,
     private val database: AppDatabase,
     private val client: DoubaoVoiceChatClient,
+    private val speechGateway: GatewaySpeechClient,
     private val speechReader: SpeechReader,
     private val speechRecognizer: DoubaoAsrClient,
     private val freeRecognizer: FreeAsrClient,
@@ -108,6 +111,7 @@ class VoiceChatViewModel @Inject constructor(
         private set
 
     private var session: VoiceSession? = null
+    private var sessionGateway: GatewayConfig? = null
     private var connectJob: Job? = null
     private var captureJob: Job? = null
     private var localJob: Job? = null
@@ -130,9 +134,10 @@ class VoiceChatViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             settingsRepository.observeGateway().collect { gateway ->
-                if (gateway.enabled && (session != null || state.connecting)) {
+                val active = sessionGateway
+                if (active != null && active != gateway) {
                     stopSession()
-                    state = state.copy(error = context.getString(R.string.gateway_speech_unavailable))
+                    state = state.copy(error = context.getString(R.string.gateway_speech_changed))
                 }
             }
         }
@@ -240,6 +245,8 @@ class VoiceChatViewModel @Inject constructor(
         if (state.connecting || state.savingTranscript || state.connected || session != null) return
         connectJob?.cancel()
         val generation = ++sessionGeneration
+        val openingGateway = settingsRepository.observeGateway().value
+        sessionGateway = openingGateway
         state = state.copy(
             connecting = true,
             error = null,
@@ -265,14 +272,24 @@ class VoiceChatViewModel @Inject constructor(
         lastRealtimeReplyLogged = ""
         connectJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                if (settingsRepository.observeGateway().value.enabled) {
-                    withContext(Dispatchers.Main.immediate) {
-                        if (generation != sessionGeneration) return@withContext
-                        state = state.copy(connecting = false, connected = true, fallback = true,
-                            freeTier = false, error = context.getString(R.string.gateway_speech_unavailable))
-                        startTicker()
+                if (openingGateway.enabled) {
+                    // Staged text/camera mode remains usable if realtime isn't explicitly authorized.
+                    // No direct or paid fallback request is sent after a failed realtime connection.
+                    val realtime = if (openingGateway.speechReady) {
+                        try { speechGateway.status(openingGateway).realtime }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { false }
+                    } else false
+                    check(speechGateway.isCurrent(openingGateway)) { context.getString(R.string.gateway_speech_changed) }
+                    if (!realtime) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (generation != sessionGeneration) return@withContext
+                            state = state.copy(connecting = false, connected = true, fallback = true,
+                                freeTier = false, error = context.getString(R.string.gateway_realtime_staged_note))
+                            startTicker()
+                        }
+                        return@launch
                     }
-                    return@launch
                 }
                 val preferences = settingsRepository.speech()
                 // 免费档没有端到端实时语音：直接进入逐轮对话，不去尝试 Seeduplex。
@@ -290,7 +307,9 @@ class VoiceChatViewModel @Inject constructor(
                     }
                     return@launch
                 }
+                check(speechGateway.isCurrent(openingGateway)) { context.getString(R.string.gateway_speech_changed) }
                 val config = settingsRepository.get(ProviderId.DOUBAO)
+                check(speechGateway.isCurrent(openingGateway)) { context.getString(R.string.gateway_speech_changed) }
                 val speaker = (if (state.voice == VoiceChoice.CLONE) VoiceChoice.FEMALE else state.voice).let { it.speakerId ?: it.ttsSpeakerId }
                 val created = client.connect(
                     apiKey = config.speechApiKey.trim(),
@@ -301,8 +320,13 @@ class VoiceChatViewModel @Inject constructor(
                     speed = state.speed,
                 ) { event -> dispatchVoiceEvent(generation, event) }
                 withContext(Dispatchers.Main.immediate) {
-                    if (generation != sessionGeneration) {
+                    if (generation != sessionGeneration || !speechGateway.isCurrent(openingGateway) || !created.active()) {
                         created.close()
+                        if (generation == sessionGeneration) {
+                            sessionGateway = null
+                            state = state.copy(connecting = false, connected = false,
+                                error = context.getString(R.string.voice_connect_failed))
+                        }
                         return@withContext
                     }
                     session = created
@@ -317,13 +341,13 @@ class VoiceChatViewModel @Inject constructor(
                     if (generation != sessionGeneration) return@withContext
                     state = state.copy(
                         connecting = false,
-                        connected = true,
+                        connected = !openingGateway.enabled,
                         holding = false,
                         speaking = false,
-                        fallback = true,
+                        fallback = !openingGateway.enabled,
                         error = context.getString(R.string.voice_connect_timeout),
                     )
-                    startTicker()
+                    if (openingGateway.enabled) sessionGateway = null else startTicker()
                 }
             } catch (cancelled: CancellationException) {
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
@@ -339,13 +363,13 @@ class VoiceChatViewModel @Inject constructor(
                     val detail = error.message?.takeIf { it.isNotBlank() }
                     state = state.copy(
                         connecting = false,
-                        connected = true,
+                        connected = !openingGateway.enabled,
                         holding = false,
                         speaking = false,
-                        fallback = true,
+                        fallback = !openingGateway.enabled,
                         error = detail,
                     )
-                    startTicker()
+                    if (openingGateway.enabled) sessionGateway = null else startTicker()
                 }
             }
         }
@@ -354,6 +378,7 @@ class VoiceChatViewModel @Inject constructor(
     fun stopSession() {
         val shouldPersist = transcript.isNotEmpty() && !transcriptSaved
         sessionGeneration++
+        sessionGateway = null
         connectJob?.cancel()
         connectJob = null
         stopCapture()
@@ -416,13 +441,25 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     /** 按住：打断当前播报，开始上行音频（实时语音模式）。 */
-    fun pressStart() {
-        val current = session ?: return
+    fun pressStart(): Boolean {
+        val current = session ?: return false
+        if (!current.active() || sessionGateway != settingsRepository.observeGateway().value) return false
         player.flush()
         current.cancelResponse()
         current.unmute()
         state = state.copy(holding = true, error = null)
         startCapture(current)
+        return true
+    }
+
+    /** If authorization/route changes while held, stop capture without committing old audio. */
+    fun cancelHold() {
+        stopCapture()
+        session?.takeIf { it.active() }?.let {
+            it.mute()
+            it.cancelResponse()
+        }
+        state = state.copy(holding = false, amplitude = 0f)
     }
 
     /** 松开：停止采集并让服务端立刻判停。 */
@@ -438,7 +475,7 @@ class VoiceChatViewModel @Inject constructor(
     fun sendText(text: String): Boolean {
         val content = text.trim()
         if (content.isEmpty()) return false
-        if (!state.connected) {
+        if (!state.connected || sessionGateway != settingsRepository.observeGateway().value) {
             state = state.copy(error = context.getString(R.string.voice_need_start))
             return false
         }
@@ -456,7 +493,7 @@ class VoiceChatViewModel @Inject constructor(
             return true
         }
         val current = session
-        if (current == null) {
+        if (current == null || !current.active()) {
             state = state.copy(error = context.getString(R.string.voice_need_start))
             return false
         }
@@ -476,10 +513,14 @@ class VoiceChatViewModel @Inject constructor(
     fun dismissError() { state = state.copy(error = null) }
 
     /** 兜底链路：豆包识别（返回 WAV 文本）；免费档走免费识别。 */
+    fun speechRouteRevision(): Long = settingsRepository.observeGateway().value.revision
+
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {
+        val openingGateway = settingsRepository.observeGateway().value
+        val generation = sessionGeneration
         viewModelScope.launch {
             try {
-                if (settingsRepository.observeGateway().value.enabled) {
+                if (!speechGateway.isCurrent(openingGateway) || openingGateway.enabled && !openingGateway.speechReady) {
                     onFailure(context.getString(R.string.gateway_speech_unavailable))
                     return@launch
                 }
@@ -488,10 +529,11 @@ class VoiceChatViewModel @Inject constructor(
                     state = state.copy(partialUserText = context.getString(R.string.free_asr_checking))
                     val text = freeRecognizer.transcribe(wav, "zh")
                     state = state.copy(partialUserText = "")
-                    onSuccess(text)
+                    if (generation == sessionGeneration && speechGateway.isCurrent(openingGateway)) onSuccess(text)
                     return@launch
                 }
                 val config = settingsRepository.get(ProviderId.DOUBAO)
+                if (!speechGateway.isCurrent(openingGateway)) return@launch
                 val apiKey = config.speechApiKey.trim()
                 val appId = config.speechAppId.trim()
                 val accessToken = config.speechAccessToken.trim()
@@ -506,13 +548,17 @@ class VoiceChatViewModel @Inject constructor(
                     appId = appId,
                     accessToken = accessToken,
                 )
-                state = state.copy(partialUserText = "")
-                onSuccess(text)
+                if (generation == sessionGeneration && speechGateway.isCurrent(openingGateway)) {
+                    state = state.copy(partialUserText = "")
+                    onSuccess(text)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                state = state.copy(partialUserText = "")
-                onFailure(error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.asr_failed))
+                if (generation == sessionGeneration && speechGateway.isCurrent(openingGateway)) {
+                    state = state.copy(partialUserText = "")
+                    onFailure(error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.asr_failed))
+                }
             }
         }
     }
@@ -662,14 +708,14 @@ class VoiceChatViewModel @Inject constructor(
 
     private fun dispatchVoiceEvent(generation: Int, event: VoiceChatEvent) {
         viewModelScope.launch(Dispatchers.Main.immediate) {
-            if (generation != sessionGeneration) return@launch
+            if (generation != sessionGeneration || sessionGateway != settingsRepository.observeGateway().value) return@launch
             handleOnMain(event)
         }
     }
 
     private fun handleOnMain(event: VoiceChatEvent) {
         when (event) {
-            VoiceChatEvent.SessionStarted -> state = state.copy(connected = true, connecting = false)
+            VoiceChatEvent.SessionStarted -> Unit // connect() publishes the owned session after its terminal gate
             is VoiceChatEvent.UserText -> {
                 if (event.final) {
                     turnBase = state.assistantText
@@ -703,19 +749,16 @@ class VoiceChatViewModel @Inject constructor(
                 }
                 state = state.copy(speaking = false, amplitude = 0f)
             }
-            VoiceChatEvent.Ended -> {
-                val shouldPersist = transcript.isNotEmpty() && !transcriptSaved
-                val current = session
-                session = null
-                current?.close()
-                stopTicker()
-                state = state.copy(connected = false, holding = false, speaking = false)
-                if (shouldPersist) {
-                    viewModelScope.launch { persistTranscriptLocked() }
-                }
-            }
+            VoiceChatEvent.Ended -> stopSession()
             is VoiceChatEvent.Recoverable -> state = state.copy(error = event.message)
             is VoiceChatEvent.Failed -> {
+                if (sessionGateway?.enabled == true) {
+                    stopSession()
+                    state = state.copy(error = event.message)
+                    return
+                }
+                stopCapture()
+                player.release()
                 val current = session
                 session = null
                 current?.close()
@@ -763,7 +806,7 @@ class VoiceChatViewModel @Inject constructor(
                 record.startRecording()
                 val buffer = ByteArray(FRAME_BYTES)
                 var lastLevelAt = 0L
-                while (currentCoroutineContext().isActive) {
+                while (currentCoroutineContext().isActive && current.active()) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0) {
                         current.appendAudio(buffer.copyOf(read))

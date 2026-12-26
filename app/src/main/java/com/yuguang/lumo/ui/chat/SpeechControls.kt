@@ -9,6 +9,7 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
 
 /** 麦克风采集 16 kHz 单声道 PCM，停止后封装成 WAV 交给豆包识别。 */
 class SpeechInput(
@@ -17,34 +18,47 @@ class SpeechInput(
     private val onPhase: (VoicePhase) -> Unit,
     private val onError: (String) -> Unit,
     private val recognize: (ByteArray, (String) -> Unit, (String) -> Unit) -> Unit,
+    private val routeVersion: () -> Long = { 0L },
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var recorder: AudioRecord? = null
     private var capture: Thread? = null
     private var pcm = ByteArrayOutputStream()
     private var prefix = ""
+    private val generation = AtomicLong()
+    @Volatile private var captureRoute = 0L
 
     @Volatile
     private var capturing = false
 
     fun start(currentText: String) {
         if (capturing) return
+        val owner = generation.incrementAndGet()
+        val route = routeVersion()
+        captureRoute = route
         prefix = currentText
         val audio = openMic()
         if (audio == null) {
             onError(context.getString(R.string.mic_open_failed))
             return
         }
-        pcm = ByteArrayOutputStream()
+        val buffer = ByteArrayOutputStream()
+        pcm = buffer
         capturing = true
         recorder = audio
-        audio.startRecording()
+        try { audio.startRecording() } catch (_: Exception) {
+            capturing = false
+            recorder = null
+            audio.release()
+            onError(context.getString(R.string.mic_open_failed))
+            return
+        }
         onPhase(VoicePhase.Listening)
         capture = Thread {
             val chunk = ByteArray(audio.bufferSizeInFrames.coerceAtLeast(320))
-            while (capturing) {
+            while (capturing && generation.get() == owner && routeVersion() == route) {
                 val count = audio.read(chunk, 0, chunk.size)
-                if (count > 0) pcm.write(chunk, 0, count)
+                if (count > 0 && generation.get() == owner && routeVersion() == route) buffer.write(chunk, 0, count)
             }
         }.also { it.start() }
     }
@@ -52,54 +66,55 @@ class SpeechInput(
     fun stop() {
         if (!capturing) return
         capturing = false
-        // 松手后立刻进入识别态，避免等采集线程结束才有反馈。
-        main.post { onPhase(VoicePhase.Recognizing) }
+        val owner = generation.get()
+        val route = captureRoute
+        val capturedPrefix = prefix
+        main.post { if (generation.get() == owner && routeVersion() == route) onPhase(VoicePhase.Recognizing) }
         val thread = capture
         val audio = recorder
         val buffer = pcm
         capture = null
         recorder = null
-        // join 采集线程、封装 WAV 都在工作线程完成，松手时不再卡住 UI。
         Thread {
+            runCatching { audio?.stop() }
             thread?.join(1_000)
-            audio?.runCatching {
-                stop()
-                release()
-            }
+            runCatching { audio?.release() }
+            if (generation.get() != owner || routeVersion() != route) return@Thread
             val wav = pcmToWav(buffer.toByteArray())
-            if (wav.size <= WAV_HEADER + MIN_PCM) {
-                main.post {
+            main.post {
+                if (generation.get() != owner || routeVersion() != route) return@post
+                if (wav.size <= WAV_HEADER + MIN_PCM) {
                     onPhase(VoicePhase.Idle)
                     onError(context.getString(R.string.asr_empty))
-                }
-            } else {
-                recognize(
+                } else recognize(
                     wav,
-                    { spoken ->
-                        main.post {
-                            onText(if (prefix.isBlank()) spoken else prefix + spoken)
+                    { spoken -> main.post {
+                        if (generation.get() == owner && routeVersion() == route) {
+                            onText(if (capturedPrefix.isBlank()) spoken else capturedPrefix + spoken)
                             onPhase(VoicePhase.Idle)
                         }
-                    },
-                    { message ->
-                        main.post {
+                    } },
+                    { message -> main.post {
+                        if (generation.get() == owner && routeVersion() == route) {
                             onPhase(VoicePhase.Idle)
                             onError(message)
                         }
-                    },
+                    } },
                 )
             }
         }.start()
     }
 
     fun destroy() {
+        generation.incrementAndGet()
         capturing = false
-        capture?.join(500)
-        recorder?.runCatching {
-            stop()
-            release()
-        }
+        val audio = recorder
         recorder = null
+        val thread = capture
+        capture = null
+        runCatching { audio?.stop() }
+        thread?.join(500)
+        runCatching { audio?.release() }
     }
 
     @SuppressLint("MissingPermission")

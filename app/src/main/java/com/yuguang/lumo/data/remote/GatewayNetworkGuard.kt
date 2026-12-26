@@ -16,7 +16,7 @@ object GatewayRequestPolicy {
             GatewayConfig.validToken(it.removePrefix("Bearer "))
         } || request.headers.values("x-goog-api-key").any { GatewayConfig.validToken(it) }
         // Old in-flight work must not use/redirect a gateway token after mode is disabled.
-        if (!config.enabled) return !gatewayCredential
+        if (!config.enabled) return !gatewayCredential && request.tag(GatewaySpeechRoute::class.java) == null
         val external = request.tag(GatewayExternalRequest::class.java)
         val token = config.token
         if (external != null) {
@@ -47,6 +47,8 @@ object GatewayRequestPolicy {
         val provider = segments[1]
         val endpoint = segments.drop(3).joinToString("/")
         if (provider == "speech") {
+            val route = request.tag(GatewaySpeechRoute::class.java)
+            if (route == null || route.gateway != config || route.capability != endpoint) return false
             if (url.query != null || request.headers.values("Authorization") != listOf("Bearer $token") ||
                 request.headers.values("x-goog-api-key").isNotEmpty() ||
                 request.headers.any { (name, _) -> name.startsWith("X-Api-", ignoreCase = true) }
@@ -54,7 +56,7 @@ object GatewayRequestPolicy {
             return when (endpoint) {
                 "status" -> request.method == "GET"
                 "tts" -> config.speechReady && request.method == "POST"
-                "asr" -> config.speechReady && request.method == "GET"
+                "asr", "ast", "realtime" -> config.speechReady && request.method == "GET"
                 else -> false
             }
         }

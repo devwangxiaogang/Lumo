@@ -35,6 +35,9 @@ import com.yuguang.lumo.data.remote.free.FreeInterpreterClient
 import com.yuguang.lumo.data.remote.free.FreeTranslateClient
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.DEFAULT_TRANSLATION_MODEL
+import com.yuguang.lumo.domain.model.GatewayConfig
+import com.yuguang.lumo.data.remote.GatewaySpeechClient
+import com.yuguang.lumo.data.remote.ManagedSpeechFeature
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.SpeechPreferences
 import com.yuguang.lumo.domain.model.VoiceChoice
@@ -117,6 +120,7 @@ class TranslateViewModel @Inject constructor(
     private val translations: TranslationDao,
     private val translator: DoubaoTranslateClient,
     private val interpreter: DoubaoAstClient,
+    private val speechGateway: GatewaySpeechClient,
     private val speechRecognizer: DoubaoAsrClient,
     private val freeRecognizer: FreeAsrClient,
     private val freeTranslator: FreeTranslateClient,
@@ -129,7 +133,8 @@ class TranslateViewModel @Inject constructor(
         private set
 
     private var liveJob: Job? = null
-    private var liveAudio: Channel<ByteArray>? = null
+    @Volatile private var liveAudio: Channel<ByteArray>? = null
+    private var liveGateway: GatewayConfig? = null
     private var autoTranslateJob: Job? = null
     /** 在飞的文字翻译；换输入/清空时取消，结果回写前还要比一次代次。 */
     private var textJob: Job? = null
@@ -141,7 +146,8 @@ class TranslateViewModel @Inject constructor(
     private var photoSelection = 0L
     private var preparedPhoto: File? = null
     private var faceJob: Job? = null
-    private var faceAudio: Channel<ByteArray>? = null
+    @Volatile private var faceAudio: Channel<ByteArray>? = null
+    private var faceGateway: GatewayConfig? = null
     private val player = LivePlayer()
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private var previousAudioMode = AudioManager.MODE_NORMAL
@@ -151,9 +157,13 @@ class TranslateViewModel @Inject constructor(
         viewModelScope.launch { photoFiles.sweepExpired() }
         viewModelScope.launch {
             settingsRepository.observeGateway().collect { gateway ->
-                if (gateway.enabled) {
-                    if (state.livePhase.active) stopLive()
-                    if (state.facePhase.active) stopFace()
+                if (liveGateway?.let { it != gateway } == true) {
+                    stopLive()
+                    state = state.copy(message = context.getString(R.string.gateway_speech_changed))
+                }
+                if (faceGateway?.let { it != gateway } == true) {
+                    stopFace()
+                    state = state.copy(message = context.getString(R.string.gateway_speech_changed))
                 }
             }
         }
@@ -321,6 +331,7 @@ class TranslateViewModel @Inject constructor(
 
     fun leaveLive() {
         stopLive()
+        if (state.facePhase.active) stopFace()
         // 对话页的朗读（手动与流式）不属于翻译页，离开时不要顺手掐掉。
         val speaking = speechReader.speaking.value
         val ownedByChat = speaking?.startsWith("chat:") == true || speaking?.startsWith("stream:") == true
@@ -384,21 +395,27 @@ class TranslateViewModel @Inject constructor(
         updateSpeech { it.copy(textSource = detected, textTarget = target) }
     }
 
+    fun speechRouteRevision(): Long = settingsRepository.observeGateway().value.revision
+
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {
+        val gateway = settingsRepository.observeGateway().value
         viewModelScope.launch {
             try {
-                val gateway = settingsRepository.observeGateway().value
+                if (!speechGateway.isCurrent(gateway)) return@launch
                 if (gateway.enabled && !gateway.speechReady) {
                     onFailure(context.getString(R.string.gateway_speech_unavailable))
                     return@launch
                 }
                 val preferences = settingsRepository.speech()
+                if (!speechGateway.isCurrent(gateway)) return@launch
                 if (SpeechRouter.asr(preferences) == SpeechRouter.AsrRoute.FREE) {
                     val lang = if (state.textSource.isBlank()) "zh" else state.textSource
-                    onSuccess(freeRecognizer.transcribe(wav, lang))
+                    val result = freeRecognizer.transcribe(wav, lang)
+                    if (speechGateway.isCurrent(gateway)) onSuccess(result)
                     return@launch
                 }
                 val config = settingsRepository.get(ProviderId.DOUBAO)
+                if (!speechGateway.isCurrent(gateway)) return@launch
                 val apiKey = config.speechApiKey.trim()
                 val appId = config.speechAppId.trim()
                 val accessToken = config.speechAccessToken.trim()
@@ -425,7 +442,7 @@ class TranslateViewModel @Inject constructor(
                             accessToken = accessToken,
                         )
                     }
-                    onSuccess(spoken)
+                    if (speechGateway.isCurrent(gateway)) onSuccess(spoken)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -590,14 +607,35 @@ class TranslateViewModel @Inject constructor(
         )
     }
 
+    private suspend fun authorizeAst(config: GatewayConfig): String? {
+        try {
+            if (!speechGateway.isCurrent(config)) return context.getString(R.string.gateway_speech_changed)
+            if (config.enabled) speechGateway.verify(config, ManagedSpeechFeature.AST)
+            if (!speechGateway.isCurrent(config)) return context.getString(R.string.gateway_speech_changed)
+            return null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return context.getString(R.string.gateway_speech_not_available)
+        }
+    }
+
     fun toggleLive() {
-        if (state.livePhase.active) {
+        if (state.livePhase.active || liveJob?.isActive == true) {
             stopLive()
             return
         }
+        val opening = settingsRepository.observeGateway().value
+        liveGateway = opening
+        state = state.copy(livePhase = LivePhase.Connecting, hearing = true, liveSaved = false,
+            message = null, sourceCaption = "", targetCaption = "", sourcePartial = "", targetPartial = "")
         liveJob = viewModelScope.launch {
-            if (settingsRepository.observeGateway().value.enabled) {
-                state = state.copy(message = context.getString(R.string.gateway_speech_unavailable))
+            authorizeAst(opening)?.let { problem ->
+                if (liveGateway == opening) {
+                    liveGateway = null
+                    liveJob = null
+                    state = state.copy(livePhase = LivePhase.Idle, message = problem)
+                }
                 return@launch
             }
             val preferences = settingsRepository.speech()
@@ -609,16 +647,26 @@ class TranslateViewModel @Inject constructor(
                 livePairError(state.liveSourceLang, state.liveTargetLang, state.liveVoice)
             }
             if (blocked != null) {
-                state = state.copy(message = context.getString(blocked))
+                liveGateway = null
+                liveJob = null
+                state = state.copy(livePhase = LivePhase.Idle, message = context.getString(blocked))
                 return@launch
             }
             val config = settingsRepository.get(ProviderId.DOUBAO)
+            if (!speechGateway.isCurrent(opening)) {
+                liveGateway = null
+                liveJob = null
+                state = state.copy(livePhase = LivePhase.Idle, message = context.getString(R.string.gateway_speech_changed))
+                return@launch
+            }
             val key = config.speechApiKey.trim()
             val appId = config.speechAppId.trim()
             val accessToken = config.speechAccessToken.trim()
             // 免费档不需要任何语音密钥；收费档仍然要。
             if (!freeLane && key.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
-                state = state.copy(message = context.getString(R.string.need_speech_key))
+                liveGateway = null
+                liveJob = null
+                state = state.copy(livePhase = LivePhase.Idle, message = context.getString(R.string.need_speech_key))
                 return@launch
             }
             val audio = Channel<ByteArray>(capacity = 32)
@@ -646,7 +694,7 @@ class TranslateViewModel @Inject constructor(
                             voice = state.liveVoice,
                             audio = audio,
                             isAudible = { player.isAudible() },
-                        ) { event -> applyLive(event) }
+                        ) { event -> if (liveAudio === audio && speechGateway.isCurrent(opening)) applyLive(event) }
                     } else {
                         interpreter.interpret(
                             apiKey = key,
@@ -656,7 +704,7 @@ class TranslateViewModel @Inject constructor(
                             audio = audio,
                             appId = appId,
                             accessToken = accessToken,
-                        ) { event -> applyLive(event) }
+                        ) { event -> if (liveAudio === audio && speechGateway.isCurrent(opening)) applyLive(event) }
                     }
                 } finally {
                     audio.close()
@@ -674,6 +722,7 @@ class TranslateViewModel @Inject constructor(
                 if (liveAudio === audio) {
                     liveAudio = null
                     liveJob = null
+                    liveGateway = null
                     finishLiveSession()
                 }
             }
@@ -687,6 +736,7 @@ class TranslateViewModel @Inject constructor(
         }
         val audio = liveAudio
         liveAudio = null
+        liveGateway = null
         audio?.close()
         val job = liveJob
         liveJob = null
@@ -737,11 +787,18 @@ class TranslateViewModel @Inject constructor(
 
     /** 停止面对面：保存记录，清掉未定稿的一句。 */
     fun stopFace() {
+        if (!state.facePhase.active && faceJob == null && faceAudio == null) return
         val audio = faceAudio
         faceAudio = null
+        faceGateway = null
         audio?.close()
         val job = faceJob
         faceJob = null
+        job?.cancel()
+        finishFaceSession()
+    }
+
+    private fun finishFaceSession() {
         val pending = state.facePending
         val turns = if (pending != null && (pending.sourceText.isNotBlank() || pending.targetText.isNotBlank())) {
             state.faceTurns + pending.copy(pending = false)
@@ -749,7 +806,6 @@ class TranslateViewModel @Inject constructor(
             state.faceTurns
         }
         state = state.copy(facePhase = if (turns.isEmpty()) LivePhase.Idle else LivePhase.Ended, facePending = null, faceTurns = turns)
-        job?.cancel()
         player.stop()
         restoreAudioRoute()
         if (turns.isNotEmpty()) saveFaceRecord(turns)
@@ -796,9 +852,17 @@ class TranslateViewModel @Inject constructor(
     }
 
     private fun launchFace(from: String, to: String) {
+        val opening = settingsRepository.observeGateway().value
+        faceGateway = opening
+        state = state.copy(facePhase = LivePhase.Connecting, message = null)
         faceJob = viewModelScope.launch {
-            if (settingsRepository.observeGateway().value.enabled) {
-                state = state.copy(message = context.getString(R.string.gateway_speech_unavailable))
+            authorizeAst(opening)?.let { problem ->
+                if (faceGateway == opening) {
+                    faceGateway = null
+                    faceJob = null
+                    finishFaceSession()
+                    state = state.copy(message = problem)
+                }
                 return@launch
             }
             val preferences = settingsRepository.speech()
@@ -809,14 +873,27 @@ class TranslateViewModel @Inject constructor(
                 livePairError(from, to, state.liveVoice)
             }
             if (blocked != null) {
+                faceGateway = null
+                faceJob = null
+                finishFaceSession()
                 state = state.copy(message = context.getString(blocked))
                 return@launch
             }
             val config = settingsRepository.get(ProviderId.DOUBAO)
+            if (!speechGateway.isCurrent(opening)) {
+                faceGateway = null
+                faceJob = null
+                finishFaceSession()
+                state = state.copy(message = context.getString(R.string.gateway_speech_changed))
+                return@launch
+            }
             val key = config.speechApiKey.trim()
             val appId = config.speechAppId.trim()
             val accessToken = config.speechAccessToken.trim()
             if (!freeLane && key.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
+                faceGateway = null
+                faceJob = null
+                finishFaceSession()
                 state = state.copy(message = context.getString(R.string.need_speech_key))
                 return@launch
             }
@@ -836,7 +913,7 @@ class TranslateViewModel @Inject constructor(
                             voice = state.liveVoice,
                             audio = audio,
                             isAudible = { player.isAudible() },
-                        ) { event -> applyFace(event, from, to) }
+                        ) { event -> if (faceAudio === audio && speechGateway.isCurrent(opening)) applyFace(event, from, to) }
                     } else {
                         interpreter.interpret(
                             apiKey = key,
@@ -846,7 +923,7 @@ class TranslateViewModel @Inject constructor(
                             audio = audio,
                             appId = appId,
                             accessToken = accessToken,
-                        ) { event -> applyFace(event, from, to) }
+                        ) { event -> if (faceAudio === audio && speechGateway.isCurrent(opening)) applyFace(event, from, to) }
                     }
                 } finally {
                     audio.close()
@@ -864,6 +941,8 @@ class TranslateViewModel @Inject constructor(
                 if (faceAudio === audio) {
                     faceAudio = null
                     faceJob = null
+                    faceGateway = null
+                    finishFaceSession()
                 }
             }
         }

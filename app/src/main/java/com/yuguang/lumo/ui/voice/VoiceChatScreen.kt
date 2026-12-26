@@ -207,6 +207,10 @@ fun VoiceChatScreen(
     // 组合期取一次：回调里读 resources 不会随系统语言切换刷新。
     val needMicText = stringResource(R.string.need_mic_live)
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
+    val gatewayRevision = com.yuguang.lumo.ui.model.LocalGatewayRevision.current
+    val managedAsr = com.yuguang.lumo.ui.model.LocalManagedSpeech.current
+    val managedRealtime = com.yuguang.lumo.ui.model.LocalManagedRealtime.current
+    val gatewayMicBlocked = gatewayMode && !(if (state.fallback || state.visionEyeEnabled) managedAsr else managedRealtime)
     val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
     val needCameraText = stringResource(R.string.vision_need_camera)
     val noFrameText = stringResource(R.string.vision_frame_failed)
@@ -216,7 +220,8 @@ fun VoiceChatScreen(
     var localError by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showTextInput by remember { mutableStateOf(false) }
-    LaunchedEffect(gatewayMode) { if (gatewayMode) showTextInput = true }
+    var heldStaged by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(gatewayMode, gatewayMicBlocked) { if (gatewayMode && gatewayMicBlocked) showTextInput = true }
     val listState = rememberLazyListState()
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -252,6 +257,7 @@ fun VoiceChatScreen(
             onPhase = { phase -> voicePhase = phase },
             onError = { message -> localError = message },
             recognize = viewModel::recognize,
+            routeVersion = viewModel::speechRouteRevision,
         )
     }
     DisposableEffect(cameraController) {
@@ -260,6 +266,14 @@ fun VoiceChatScreen(
     }
     DisposableEffect(speech) {
         onDispose { speech.destroy() }
+    }
+    LaunchedEffect(gatewayRevision, gatewayMicBlocked, state.connected) {
+        if (gatewayMicBlocked || !state.connected || heldStaged != null) {
+            speech.destroy()
+            if (heldStaged == false) viewModel.cancelHold()
+            voicePhase = VoicePhase.Idle
+            heldStaged = null
+        }
     }
     val speakingNow = state.holding || state.speaking || voicePhase == VoicePhase.Listening
     val level by animateFloatAsState(
@@ -712,7 +726,7 @@ fun VoiceChatScreen(
                     recognizing = voicePhase == VoicePhase.Recognizing,
                     palette = palette,
                     onPress = {
-                        if (gatewayMode) {
+                        if (gatewayMicBlocked || !state.connected || voicePhase == VoicePhase.Recognizing) {
                             localError = gatewaySpeechMessage
                             showTextInput = true
                             false
@@ -726,17 +740,24 @@ fun VoiceChatScreen(
                             false
                         } else {
                             localError = null
-                            if (state.fallback || state.visionEyeEnabled) speech.start("") else viewModel.pressStart()
-                            true
+                            val staged = state.fallback || state.visionEyeEnabled
+                            val started = if (staged) { speech.start(""); true } else viewModel.pressStart()
+                            if (started) heldStaged = staged
+                            started
                         }
                         }
                     },
                     onRelease = {
-                        if (gatewayMode) Unit else if (state.fallback || state.visionEyeEnabled) speech.stop() else viewModel.pressEnd()
+                        when (heldStaged) {
+                            true -> speech.stop()
+                            false -> viewModel.pressEnd()
+                            null -> Unit
+                        }
+                        heldStaged = null
                     },
                 )
                 Text(
-                    if (gatewayMode) gatewaySpeechMessage else stringResource(
+                    if (gatewayMicBlocked) gatewaySpeechMessage else stringResource(
                         if (state.holding || voicePhase == VoicePhase.Listening) R.string.voice_hold_hint
                         else R.string.voice_interrupt_hint,
                     ),

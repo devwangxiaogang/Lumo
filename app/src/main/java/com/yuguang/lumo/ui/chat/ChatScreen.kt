@@ -183,6 +183,7 @@ fun ChatScreen(
     val micForChatText = stringResource(R.string.mic_for_chat)
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
     val gatewaySpeechBlocked = gatewayMode && !com.yuguang.lumo.ui.model.LocalManagedSpeech.current
+    val gatewayRevision = com.yuguang.lumo.ui.model.LocalGatewayRevision.current
     val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
     val useLocalOnceText = stringResource(R.string.use_local_once)
     val scope = rememberCoroutineScope()
@@ -223,6 +224,7 @@ fun ChatScreen(
                 scope.launch { snackbar.showSnackbar(message) }
             },
             recognize = viewModel::recognize,
+            routeVersion = viewModel::speechRouteRevision,
         )
     }
     val recordPermission = rememberLauncherForActivityResult(
@@ -251,12 +253,11 @@ fun ChatScreen(
     DisposableEffect(speech) {
         onDispose { speech.destroy() }
     }
-    LaunchedEffect(gatewaySpeechBlocked) {
-        if (gatewaySpeechBlocked && voiceMode) {
-            speech.destroy()
-            voicePhase = VoicePhase.Idle
-            voiceMode = false
-        }
+    LaunchedEffect(gatewayRevision, gatewaySpeechBlocked) {
+        // Changing credentials invalidates both a local recording and its pending ASR callback.
+        speech.destroy()
+        voicePhase = VoicePhase.Idle
+        if (gatewaySpeechBlocked) voiceMode = false
     }
     LaunchedEffect(Unit) {
         viewModel.errors.collect { snackbar.showSnackbar(it) }

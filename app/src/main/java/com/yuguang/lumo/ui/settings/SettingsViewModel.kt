@@ -93,34 +93,41 @@ class SettingsViewModel @Inject constructor(
     private var gatewayCheckJob: Job? = null
     private var gatewayCheckGeneration = 0L
 
-    var speechGatewayStatus by mutableStateOf<com.yuguang.lumo.data.remote.ManagedSpeechStatus?>(null)
-        private set
+    val speechGatewayStatus = speechGatewayClient.capabilities
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    fun currentSpeechStatus(config: GatewayConfig) = speechGatewayClient.currentStatus(config)
+    private var speechCheckJob: Job? = null
+    private var speechCheckConfig: GatewayConfig? = null
+    private var speechCheckGeneration = 0L
     var speechGatewayChecking by mutableStateOf(false)
         private set
     var speechGatewayError by mutableStateOf<String?>(null)
         private set
     fun checkManagedSpeech() {
         val config = gateway.value
-        if (!config.enabled || !config.ready || speechGatewayChecking) return
+        if (!config.enabled || !config.ready || speechGatewayChecking && speechCheckConfig == config) return
+        speechCheckJob?.cancel()
+        val generation = ++speechCheckGeneration
+        speechCheckConfig = config
         speechGatewayChecking = true
         speechGatewayError = null
-        speechGatewayStatus = null
-        viewModelScope.launch {
+        speechCheckJob = viewModelScope.launch {
             try {
-                val status = speechGatewayClient.status(config)
-                if (gateway.value.origin == config.origin && gateway.value.token == config.token &&
-                    gateway.value.enabled) speechGatewayStatus = status
+                speechGatewayClient.status(config)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                speechGatewayError = context.getString(R.string.gateway_speech_check_failed)
-            } finally { speechGatewayChecking = false }
+                if (gateway.value == config && speechCheckGeneration == generation)
+                    speechGatewayError = context.getString(R.string.gateway_speech_check_failed)
+            } finally {
+                if (speechCheckGeneration == generation) speechGatewayChecking = false
+            }
         }
     }
     fun setManagedSpeech(enabled: Boolean) {
         val config = gateway.value
         if (!config.enabled || !config.ready || gatewaySaving) return
-        if (enabled && speechGatewayStatus?.let { it.tts || it.asr } != true) return
+        if (enabled && speechGatewayClient.currentStatus(config)?.any != true) return
         saveGateway(config.copy(speechEnabled = enabled))
     }
 
@@ -130,6 +137,10 @@ class SettingsViewModel @Inject constructor(
         gatewayCheckJob?.cancel()
         gatewayChecking = false
         gatewayCheckMessage = null
+        speechCheckGeneration++
+        speechCheckJob?.cancel()
+        speechGatewayChecking = false
+        speechGatewayError = null
         gatewaySaving = true
         gatewayError = null
         viewModelScope.launch {
@@ -212,6 +223,9 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setEngine(engine: TtsEngine) {
+        val config = gateway.value
+        if (config.enabled && engine == TtsEngine.DOUBAO &&
+            (!config.speechReady || speechGatewayClient.currentStatus(config)?.tts != true)) return
         viewModelScope.launch {
             settingsRepository.editSpeech { it.copy(engine = engine) }
         }

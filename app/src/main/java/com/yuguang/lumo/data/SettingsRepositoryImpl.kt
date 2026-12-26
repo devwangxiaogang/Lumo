@@ -45,11 +45,12 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun saveGateway(config: GatewayConfig) = providerEdit.withLock {
         val normalized = GatewayConfig.normalizedOrigin(config.origin)
         require(!config.enabled || (normalized != null && GatewayConfig.validToken(config.token)))
-        val safe = config.copy(origin = normalized.orEmpty(), token = config.token.takeIf { GatewayConfig.validToken(it) }.orEmpty())
+        val safe = config.copy(origin = normalized.orEmpty(), token = config.token.takeIf { GatewayConfig.validToken(it) }.orEmpty(),
+            revision = gatewayState.value.revision + 1)
         if (safe.enabled) {
             // Marker first: even a crash/failed encrypted write leaves gateway-only mode blocked.
             check(modeMarker.edit().putBoolean(GATEWAY_ENABLED, true).commit())
-            gatewayState.value = GatewayConfig(enabled = true)
+            gatewayState.value = GatewayConfig(enabled = true, revision = safe.revision)
         }
         check(prefs.edit()
             .putString(GATEWAY_ORIGIN, safe.origin)

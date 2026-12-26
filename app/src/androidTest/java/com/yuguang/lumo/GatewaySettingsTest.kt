@@ -154,6 +154,19 @@ class GatewaySettingsTest {
         assertEquals(SpeechTier.FREE, repo.speech().tier)
     }
 
+    @Test fun gatewayRevisionInvalidatesOldSpeechEvenWhenCredentialsReappear() = runBlocking {
+        val config = GatewayConfig(true, "https://vps.example", token, speechEnabled = true)
+        repo.saveGateway(config)
+        val first = repo.observeGateway().value
+        repo.saveGateway(GatewayConfig())
+        repo.saveGateway(config)
+        val next = repo.observeGateway().value
+        assertNotEquals(first, next)
+        assertTrue(next.revision > first.revision)
+        assertEquals(first.token, next.token)
+        assertTrue(next.speechReady)
+    }
+
     @Test fun gatewayOverridesFreeSpeechForTextTranslationAndDeviceReadingOnly() = runBlocking {
         repo.saveSpeech(SpeechPreferences(tier = SpeechTier.FREE, engine = TtsEngine.DOUBAO))
         repo.rememberRecent(ProviderId.FREE, ProviderId.FREE.defaultModel)
