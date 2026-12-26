@@ -82,6 +82,7 @@ class DoubaoAstClient @Inject constructor(
         val request = requestBuilder.build()
         val client = if (gateway.enabled) http.newBuilder().followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).build() else http
+        val trace = if (gateway.enabled) speechGateway.astTrace.begin(gateway.revision) else null
         val socket = client.newWebSocket(
             request,
             object : SpeechWebSocketListener() {
@@ -89,7 +90,10 @@ class DoubaoAstClient @Inject constructor(
                     if (!speechGateway.isCurrent(gateway)) {
                         opened.completeExceptionally(staleError)
                         webSocket.cancel()
-                    } else opened.complete(Unit)
+                    } else {
+                        trace?.mark(SpeechStage.OPEN)
+                        opened.complete(Unit)
+                    }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
@@ -103,6 +107,7 @@ class DoubaoAstClient @Inject constructor(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    trace?.mark(SpeechStage.NETWORK, response?.code)
                     val logId = if (gateway.enabled) "" else response?.header("X-Tt-Logid").orEmpty()
                     val detail = if (gateway.enabled) {
                         response?.code?.let { "HTTP $it" } ?: context.getString(R.string.live_connect_failed)
@@ -114,6 +119,7 @@ class DoubaoAstClient @Inject constructor(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    trace?.mark(SpeechStage.CLOSED, code)
                     messages.close(IllegalStateException(context.getString(R.string.response_incomplete)))
                 }
             },
@@ -124,6 +130,11 @@ class DoubaoAstClient @Inject constructor(
             messages.close(staleError)
             socket.cancel()
         }
+        fun parse(bytes: ByteArray): AstServer {
+            val event = decode(bytes)
+            if (event is AstServer.Failed) trace?.mark(SpeechStage.UPSTREAM, event.code)
+            return event
+        }
         try {
             withTimeout(OPEN_TIMEOUT_MS) { opened.await() }
             check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
@@ -131,10 +142,11 @@ class DoubaoAstClient @Inject constructor(
                 error(context.getString(R.string.live_connect_failed))
             }
             while (true) {
-                val event = withTimeout(OPEN_TIMEOUT_MS) { decode(messages.receive()) }
+                val event = withTimeout(OPEN_TIMEOUT_MS) { parse(messages.receive()) }
                 check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
                 if (event is AstServer.Failed) error(context.getString(R.string.live_failed_detail, event.message))
                 if (event is AstServer.Started) {
+                    trace?.mark(SpeechStage.READY)
                     onEvent(AstEvent.Started)
                     break
                 }
@@ -148,7 +160,7 @@ class DoubaoAstClient @Inject constructor(
                     if (speechGateway.isCurrent(gateway)) socket.send(finishSession().toByteString())
                 }
                 while (true) {
-                    val event = withTimeout(RESULT_TIMEOUT_MS) { decode(messages.receive()) }
+                    val event = withTimeout(RESULT_TIMEOUT_MS) { parse(messages.receive()) }
                     check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
                     when (event) {
                         is AstServer.Failed -> error(context.getString(R.string.live_failed_detail, event.message))
@@ -164,7 +176,11 @@ class DoubaoAstClient @Inject constructor(
                     }
                 }
             }
+        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+            trace?.mark(SpeechStage.TIMEOUT)
+            throw timeout
         } finally {
+            trace?.mark(SpeechStage.STOPPED)
             watch.cancel()
             if (gateway.enabled || !speechGateway.isCurrent(gateway)) socket.cancel() else socket.close(1000, "done")
             messages.close()
@@ -228,7 +244,10 @@ class DoubaoAstClient @Inject constructor(
         return when (event) {
             EVENT_STARTED -> AstServer.Started
             EVENT_FINISHED -> AstServer.Finished
-            EVENT_FAILED -> AstServer.Failed(failure.ifBlank { context.getString(R.string.session_failed) })
+            EVENT_FAILED -> AstServer.Failed(
+                failure.ifBlank { context.getString(R.string.session_failed) },
+                meta?.let { ProtoReader(it).fields().firstOrNull { field -> field.number == 1 }?.varint?.toInt() },
+            )
             EVENT_SOURCE -> AstServer.Text(source = true, final = false, text = text)
             EVENT_SOURCE_END -> AstServer.Text(source = true, final = true, text = text)
             EVENT_TARGET -> AstServer.Text(source = false, final = false, text = text)
@@ -251,7 +270,7 @@ class DoubaoAstClient @Inject constructor(
         data object Ignore : AstServer
         data object Started : AstServer
         data object Finished : AstServer
-        data class Failed(val message: String) : AstServer
+        data class Failed(val message: String, val code: Int? = null) : AstServer
         data class Text(val source: Boolean, val final: Boolean, val text: String) : AstServer
         data class Audio(val pcm: ByteArray) : AstServer
         data object Quiet : AstServer

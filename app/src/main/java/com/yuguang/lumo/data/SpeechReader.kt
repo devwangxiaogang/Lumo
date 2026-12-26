@@ -315,6 +315,8 @@ class SpeechReader @Inject constructor(
                 for (chunk in speechChunks(text, DOUBAO_CHUNK)) {
                     currentCoroutineContext().ensureActive()
                     check(settingsRepository.observeGateway().value == expectedGateway) { context.getString(R.string.gateway_request_blocked) }
+                    val short = if (expectedGateway.enabled) ShortSpeechBuffer(chunk, playback::write) else null
+                    var lastChunk = System.nanoTime()
                     ttsClient.synthesize(
                         apiKey = apiKey,
                         speaker = voice,
@@ -322,7 +324,19 @@ class SpeechReader @Inject constructor(
                         appId = appId,
                         accessToken = accessToken,
                         expectedGateway = expectedGateway,
-                    ) { pcm -> playback.write(pcm) }
+                    ) { pcm ->
+                        if (com.yuguang.lumo.BuildConfig.DEBUG) {
+                            val now = System.nanoTime()
+                            android.util.Log.d("LumoPcm", "bytes=${pcm.size} gapMs=${(now - lastChunk) / 1_000_000}")
+                            lastChunk = now
+                        }
+                        if (short != null) short.write(pcm) else playback.write(pcm)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (settingsRepository.observeGateway().value != expectedGateway) {
+                        throw CancellationException("Speech gateway changed")
+                    }
+                    short?.flush()
                     playback.endSegment()
                 }
                 if (owner == null) playback.finish()

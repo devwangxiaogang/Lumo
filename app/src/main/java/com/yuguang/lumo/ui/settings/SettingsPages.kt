@@ -483,6 +483,18 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
                             SettingsRow(title = stringResource(R.string.gateway_speech_realtime),
                                 value = stringResource(if (status.realtime) R.string.gateway_speech_authorized else R.string.gateway_speech_not_authorized))
                         }
+                        val astStep by viewModel.lastAst.collectAsStateWithLifecycle()
+                        val realtimeStep by viewModel.lastRealtime.collectAsStateWithLifecycle()
+                        for ((label, step) in listOf(R.string.gateway_speech_ast to astStep, R.string.gateway_speech_realtime to realtimeStep)) {
+                            if (step != null && step.revision == gateway.revision) {
+                                Text(
+                                    stringResource(R.string.speech_last_connection, stringResource(label), stringResource(step.reached.label)) +
+                                        (if (step.reached != step.stage) " → " + stringResource(step.stage.label) else "") +
+                                        (step.code?.let { " ($it)" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
                         viewModel.speechGatewayError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         viewModel.gatewayError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         Button(onClick = viewModel::checkManagedSpeech,

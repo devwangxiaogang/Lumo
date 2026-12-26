@@ -689,7 +689,9 @@ class TranslateViewModel @Inject constructor(
                 targetPartial = "",
             )
             val opened = kotlinx.coroutines.CompletableDeferred<AudioRecord>()
-            val capture = launch(Dispatchers.IO) { capture(audio, opened) }
+            val startMic = kotlinx.coroutines.CompletableDeferred<Unit>()
+            if (!opening.enabled) startMic.complete(Unit)
+            val capture = launch(Dispatchers.IO) { capture(audio, opened, startMic) }
             try {
                 val record = opened.await()
                 try {
@@ -711,7 +713,12 @@ class TranslateViewModel @Inject constructor(
                             appId = appId,
                             accessToken = accessToken,
                             expectedGateway = opening,
-                        ) { event -> if (liveAudio === audio && speechGateway.isCurrent(opening)) applyLive(event) }
+                        ) { event ->
+                            if (liveAudio === audio && speechGateway.isCurrent(opening)) {
+                                if (event == AstEvent.Started) startMic.complete(Unit)
+                                applyLive(event)
+                            }
+                        }
                     }
                 } finally {
                     audio.close()
@@ -725,6 +732,7 @@ class TranslateViewModel @Inject constructor(
                 state = state.copy(message = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.live_failed))
             } finally {
                 audio.close()
+                startMic.cancel()
                 withContext(NonCancellable) { capture.join() }
                 if (liveAudio === audio) {
                     liveAudio = null
@@ -909,7 +917,9 @@ class TranslateViewModel @Inject constructor(
             useSpeakerForTranslation()
             state = state.copy(facePhase = LivePhase.Connecting, facePending = null, message = null)
             val opened = kotlinx.coroutines.CompletableDeferred<AudioRecord>()
-            val capture = launch(Dispatchers.IO) { capture(audio, opened) }
+            val startMic = kotlinx.coroutines.CompletableDeferred<Unit>()
+            if (!opening.enabled) startMic.complete(Unit)
+            val capture = launch(Dispatchers.IO) { capture(audio, opened, startMic) }
             try {
                 val record = opened.await()
                 try {
@@ -931,7 +941,12 @@ class TranslateViewModel @Inject constructor(
                             appId = appId,
                             accessToken = accessToken,
                             expectedGateway = opening,
-                        ) { event -> if (faceAudio === audio && speechGateway.isCurrent(opening)) applyFace(event, from, to) }
+                        ) { event ->
+                            if (faceAudio === audio && speechGateway.isCurrent(opening)) {
+                                if (event == AstEvent.Started) startMic.complete(Unit)
+                                applyFace(event, from, to)
+                            }
+                        }
                     }
                 } finally {
                     audio.close()
@@ -945,6 +960,7 @@ class TranslateViewModel @Inject constructor(
                 state = state.copy(message = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.face_failed))
             } finally {
                 audio.close()
+                startMic.cancel()
                 withContext(NonCancellable) { capture.join() }
                 if (faceAudio === audio) {
                     faceAudio = null
@@ -1141,7 +1157,11 @@ class TranslateViewModel @Inject constructor(
     // 申请并拦截（TranslateScreen 的 permission launcher），未授权时不会走到这里；
     // 因此这里的 AudioRecord 调用点是「已有权限」的受控路径。
     @SuppressLint("MissingPermission")
-    private suspend fun capture(audio: Channel<ByteArray>, opened: kotlinx.coroutines.CompletableDeferred<AudioRecord>) {
+    private suspend fun capture(
+        audio: Channel<ByteArray>,
+        opened: kotlinx.coroutines.CompletableDeferred<AudioRecord>,
+        startMic: kotlinx.coroutines.Deferred<Unit>,
+    ) {
         val min = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -1164,6 +1184,9 @@ class TranslateViewModel @Inject constructor(
         val noise = NoiseSuppressor.create(record.audioSessionId)?.also { it.enabled = true }
         player.useSession(record.audioSessionId)
         try {
+            // Validate the recorder before opening a paid session, but never burst
+            // handshake audio into the gateway's two-second input allowance.
+            startMic.await()
             record.startRecording()
             val buffer = ByteArray(CHUNK_BYTES)
             while (currentCoroutineContext().isActive && !audio.isClosedForSend) {
