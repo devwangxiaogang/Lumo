@@ -168,6 +168,8 @@ class ToolRegistry @Inject constructor(
             return@withContext "Refused: private or loopback address"
         }
         val request = Request.Builder()
+            .tag(com.yuguang.lumo.data.remote.GatewayExternalRequest::class.java,
+                com.yuguang.lumo.data.remote.GatewayExternalRequest.TOOL_FETCH)
             .url(raw)
             .header("User-Agent", USER_AGENT)
             .get()

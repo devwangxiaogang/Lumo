@@ -20,6 +20,7 @@ import com.yuguang.lumo.data.prefs.RecoveryNotice
 import com.yuguang.lumo.data.prefs.SecretStorageState
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
+import com.yuguang.lumo.domain.model.GatewayConfig
 import com.yuguang.lumo.domain.model.FreeTtsBackend
 import com.yuguang.lumo.domain.model.ModelChoice
 import com.yuguang.lumo.domain.model.ProviderConfig
@@ -63,6 +64,53 @@ class SettingsViewModel @Inject constructor(
     var speech by mutableStateOf(SpeechPreferences())
         private set
 
+    val gateway = settingsRepository.observeGateway()
+
+    var gatewaySaving by mutableStateOf(false)
+        private set
+    var gatewayError by mutableStateOf<String?>(null)
+        private set
+
+    fun saveGateway(config: GatewayConfig, onSaved: () -> Unit) {
+        if (gatewaySaving) return
+        gatewaySaving = true
+        gatewayError = null
+        viewModelScope.launch {
+            try {
+                settingsRepository.saveGateway(config)
+                configs = ProviderId.entries.associateWith { settingsRepository.getDirect(it) }
+                speech = settingsRepository.speech()
+                onSaved()
+                if (config.enabled) viewModelScope.launch { modelCatalog.refreshAll() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                gatewayError = context.getString(R.string.gateway_save_failed)
+            } finally {
+                gatewaySaving = false
+            }
+        }
+    }
+
+    fun clearDirectCredentials() {
+        if (gatewaySaving) return
+        gatewaySaving = true
+        gatewayError = null
+        viewModelScope.launch {
+            try {
+                settingsRepository.clearDirectCredentials()
+                configs = ProviderId.entries.associateWith { settingsRepository.getDirect(it) }
+                gatewayError = context.getString(R.string.gateway_clear_done)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                gatewayError = context.getString(R.string.gateway_save_failed)
+            } finally {
+                gatewaySaving = false
+            }
+        }
+    }
+
     var refreshing by mutableStateOf(false)
         private set
 
@@ -74,18 +122,20 @@ class SettingsViewModel @Inject constructor(
         modelCatalog.observe(ProviderId.DOUBAO),
         modelCatalog.observe(ProviderId.GEMINI),
         modelCatalog.observe(ProviderId.FREE),
-    ) { deepseek, doubao, gemini, free ->
+        modelCatalog.observe(ProviderId.CUSTOM),
+    ) { deepseek, doubao, gemini, free, custom ->
         mapOf(
             ProviderId.DEEPSEEK to deepseek,
             ProviderId.DOUBAO to doubao,
             ProviderId.GEMINI to gemini,
             ProviderId.FREE to free,
+            ProviderId.CUSTOM to custom,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     init {
         viewModelScope.launch {
-            configs = ProviderId.entries.associateWith { settingsRepository.get(it) }
+            configs = ProviderId.entries.associateWith { settingsRepository.getDirect(it) }
             speech = settingsRepository.speech()
         }
     }
@@ -247,6 +297,10 @@ class SettingsViewModel @Inject constructor(
 
     fun runSelfTest() {
         if (selfTesting) return
+        if (gateway.value.enabled) {
+            messagesFlow.tryEmit(context.getString(R.string.gateway_request_blocked))
+            return
+        }
         viewModelScope.launch {
             selfTesting = true
             selfTestResults = emptyList()
@@ -263,16 +317,21 @@ class SettingsViewModel @Inject constructor(
 
     /** 自定义端点：用一次模型列表探测验证 Base URL 是否可达。 */
     fun testConnection(provider: ProviderId) {
-        val config = configs?.get(provider) ?: return
+        if (refreshing || configs?.get(provider) == null) return
+        refreshing = true
         viewModelScope.launch {
-            messagesFlow.emit(context.getString(R.string.free_self_test_running))
-            val start = System.currentTimeMillis()
-            val error = modelCatalog.refresh(provider)
-            val elapsed = System.currentTimeMillis() - start
-            messagesFlow.emit(
-                if (error == null) context.getString(R.string.connection_ok, elapsed)
-                else context.getString(R.string.connection_failed, error),
-            )
+            try {
+                messagesFlow.emit(context.getString(R.string.free_self_test_running))
+                val start = System.currentTimeMillis()
+                val inGateway = gateway.value.enabled
+                val error = modelCatalog.refresh(provider)
+                val elapsed = System.currentTimeMillis() - start
+                messagesFlow.emit(
+                    if (error == null) context.getString(
+                        if (inGateway) R.string.gateway_connection_ok else R.string.connection_ok, elapsed,
+                    ) else context.getString(R.string.connection_failed, error),
+                )
+            } finally { refreshing = false }
         }
     }
 

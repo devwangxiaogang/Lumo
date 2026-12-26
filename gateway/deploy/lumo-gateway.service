@@ -1,0 +1,44 @@
+[Unit]
+Description=Lumo private AI API gateway (loopback only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lumo-gateway
+Group=lumo-gateway
+Environment=LUMO_GATEWAY_DATA_DIR=/var/lib/lumo-gateway
+Environment=GOMEMLIMIT=100MiB
+Environment=GOMAXPROCS=1
+ExecStart=/usr/local/bin/lumo-gateway serve --listen 127.0.0.1:8787 --parallel 2
+StateDirectory=lumo-gateway
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+LimitNOFILE=1024
+TasksMax=64
+CPUWeight=25
+MemoryHigh=120M
+MemoryMax=150M
+OOMScoreAdjust=500
+
+[Install]
+WantedBy=multi-user.target

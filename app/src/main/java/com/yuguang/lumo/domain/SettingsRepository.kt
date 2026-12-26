@@ -1,15 +1,25 @@
 package com.yuguang.lumo.domain
 
+import com.yuguang.lumo.domain.model.GatewayConfig
 import com.yuguang.lumo.domain.model.ProviderConfig
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.SelectedModel
 import com.yuguang.lumo.domain.model.SpeechPreferences
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
 interface SettingsRepository {
     fun observe(provider: ProviderId): Flow<ProviderConfig>
 
     suspend fun get(provider: ProviderId): ProviderConfig
+
+    /** Raw direct settings are only for the settings editor; never use them for an AI request. */
+    suspend fun getDirect(provider: ProviderId): ProviderConfig
+
+    fun observeGateway(): StateFlow<GatewayConfig>
+    suspend fun saveGateway(config: GatewayConfig)
+    /** Explicit migration step, only after the user has verified server-side credentials. */
+    suspend fun clearDirectCredentials()
 
     suspend fun save(config: ProviderConfig)
 

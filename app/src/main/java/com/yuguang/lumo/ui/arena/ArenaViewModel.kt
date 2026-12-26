@@ -110,12 +110,14 @@ class ArenaViewModel @Inject constructor(
         modelCatalog.observe(ProviderId.DOUBAO),
         modelCatalog.observe(ProviderId.GEMINI),
         modelCatalog.observe(ProviderId.FREE),
-    ) { deepseek, doubao, gemini, free ->
+        modelCatalog.observe(ProviderId.CUSTOM),
+    ) { deepseek, doubao, gemini, free, custom ->
         mapOf(
             ProviderId.DEEPSEEK to deepseek,
             ProviderId.DOUBAO to doubao,
             ProviderId.GEMINI to gemini,
             ProviderId.FREE to free,
+            ProviderId.CUSTOM to custom,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 

@@ -1,0 +1,330 @@
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,179}$`)
+var providerIDs = map[string]bool{"deepseek": true, "gemini": true, "doubao": true, "custom": true}
+var errQuota = errors.New("request allowance exceeded")
+var errMissing = errors.New("not configured or revoked")
+
+type store struct {
+	db   *sql.DB
+	aead cipher.AEAD
+}
+
+type provider struct {
+	id, base, key string
+	models        []string
+}
+type device struct {
+	id                     string
+	providers, modelScopes []string
+	rpm, daily, parallel   int
+}
+
+func createMaster(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if err := ensurePrivate(dir, true); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "master.key")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	key := make([]byte, 32)
+	if _, err = io.ReadFull(rand.Reader, key); err == nil {
+		_, err = f.Write(key)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
+}
+func ensurePrivate(path string, dir bool) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if (dir && !info.IsDir()) || (!dir && !info.Mode().IsRegular()) || info.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("insecure filesystem path: %s", path)
+	}
+	return nil
+}
+func openStore(dir string) (*store, error) {
+	if err := ensurePrivate(dir, true); err != nil {
+		return nil, err
+	}
+	master := filepath.Join(dir, "master.key")
+	if err := ensurePrivate(master, false); err != nil {
+		return nil, err
+	}
+	key, err := os.ReadFile(master)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	if len(key) != 32 {
+		return nil, errors.New("invalid master key")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "gateway.db")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		_ = f.Close()
+	} else if !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	if err := ensurePrivate(path, false); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	_, err = db.Exec(`PRAGMA busy_timeout=5000;
+ PRAGMA journal_mode=WAL;
+ PRAGMA foreign_keys=ON;
+ CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, base TEXT NOT NULL, nonce BLOB NOT NULL, secret BLOB NOT NULL, models TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, providers TEXT NOT NULL, model_scopes TEXT NOT NULL DEFAULT '', rpm INT NOT NULL, daily INT NOT NULL, parallel INT NOT NULL, revoked INT NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS quota (device TEXT PRIMARY KEY REFERENCES devices(id), minute INT NOT NULL, minute_calls INT NOT NULL);
+ CREATE TABLE IF NOT EXISTS usage_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));`)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &store{db: db, aead: aead}, nil
+}
+func parseCSV(raw string, valid func(string) bool) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		s := strings.TrimSpace(part)
+		if !valid(s) || seen[s] {
+			return nil, errors.New("invalid or repeated allowlist item")
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	if len(out) > 100 {
+		return nil, errors.New("allowlist too large")
+	}
+	return out, nil
+}
+func contains(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+func normalizeBase(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || (u.Port() != "" && u.Port() != "443") {
+		return "", errors.New("HTTPS provider root with no credentials, query or fragment required")
+	}
+	if !strings.Contains(u.Hostname(), ".") || strings.HasSuffix(strings.ToLower(u.Hostname()), ".local") || net.ParseIP(u.Hostname()) != nil {
+		return "", errors.New("public DNS provider hostname required")
+	}
+	if strings.Contains(u.Path, "//") || strings.Contains(u.Path, "..") || strings.Contains(u.Path, "\\") {
+		return "", errors.New("invalid provider root")
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String(), nil
+}
+func (s *store) setProvider(ctx context.Context, id, base, key string, models []string) error {
+	if !providerIDs[id] || len(key) < 1 || len(key) > 4096 || strings.ContainsAny(key, "\r\n\t ") || len(models) == 0 {
+		return errors.New("invalid provider, key or model allowlist")
+	}
+	var err error
+	base, err = normalizeBase(base)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, s.aead.NonceSize())
+	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
+		return err
+	}
+	ciphertext := s.aead.Seal(nil, nonce, []byte(key), []byte(id+"\x00"+base))
+	_, err = s.db.ExecContext(ctx, `INSERT INTO providers(id,base,nonce,secret,models) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET base=excluded.base,nonce=excluded.nonce,secret=excluded.secret,models=excluded.models`, id, base, nonce, ciphertext, strings.Join(models, ","))
+	return err
+}
+func (s *store) provider(ctx context.Context, id string) (provider, error) {
+	p := provider{id: id}
+	var nonce, ct []byte
+	var models string
+	err := s.db.QueryRowContext(ctx, `SELECT base,nonce,secret,models FROM providers WHERE id=?`, id).Scan(&p.base, &nonce, &ct, &models)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, errMissing
+	}
+	if err != nil {
+		return p, err
+	}
+	if len(nonce) != s.aead.NonceSize() {
+		return p, errors.New("invalid encrypted key")
+	}
+	plain, err := s.aead.Open(nil, nonce, ct, []byte(id+"\x00"+p.base))
+	if err != nil {
+		return p, errors.New("cannot decrypt provider key")
+	}
+	defer clear(plain)
+	p.key = string(plain)
+	p.models = strings.Split(models, ",")
+	return p, nil
+}
+func (d device) allowsModel(p, m string) bool {
+	return len(d.modelScopes) == 0 || contains(d.modelScopes, p+":"+m)
+}
+func validateScope(raw string) bool {
+	p, m, ok := strings.Cut(raw, ":")
+	return ok && providerIDs[p] && modelID.MatchString(m)
+}
+func (s *store) newDevice(ctx context.Context, d device) (string, error) {
+	if !identifier.MatchString(d.id) || len(d.providers) == 0 || d.rpm < 1 || d.rpm > 120 || d.daily < 1 || d.daily > 10000 || d.parallel < 1 || d.parallel > 4 {
+		return "", errors.New("invalid device quota or name")
+	}
+	for _, scope := range d.modelScopes {
+		p, _, _ := strings.Cut(scope, ":")
+		if !validateScope(scope) || !contains(d.providers, p) {
+			return "", errors.New("model scope must match allowed provider")
+		}
+	}
+	secret := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, secret); err != nil {
+		return "", err
+	}
+	token := "lumo_" + base64.RawURLEncoding.EncodeToString(secret)
+	clear(secret)
+	digest := sha256.Sum256([]byte(token))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,token_hash,providers,model_scopes,rpm,daily,parallel) VALUES(?,?,?,?,?,?,?)`, d.id, digest[:], strings.Join(d.providers, ","), strings.Join(d.modelScopes, ","), d.rpm, d.daily, d.parallel)
+	if err != nil {
+		return "", err
+	}
+	return token, nil
+}
+func validToken(t string) bool {
+	if !strings.HasPrefix(t, "lumo_") || len(t) != 48 {
+		return false
+	}
+	b, e := base64.RawURLEncoding.DecodeString(t[5:])
+	return e == nil && len(b) == 32
+}
+func (s *store) device(ctx context.Context, token string) (device, error) {
+	if !validToken(token) {
+		return device{}, errMissing
+	}
+	digest := sha256.Sum256([]byte(token))
+	var d device
+	var providers, scopes string
+	err := s.db.QueryRowContext(ctx, `SELECT id,providers,model_scopes,rpm,daily,parallel FROM devices WHERE token_hash=? AND revoked=0`, digest[:]).Scan(&d.id, &providers, &scopes, &d.rpm, &d.daily, &d.parallel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, errMissing
+	}
+	if err != nil {
+		return d, err
+	}
+	d.providers = strings.Split(providers, ",")
+	if scopes != "" {
+		d.modelScopes = strings.Split(scopes, ",")
+	}
+	return d, nil
+}
+func (s *store) revoke(ctx context.Context, id string) error {
+	r, err := s.db.ExecContext(ctx, `UPDATE devices SET revoked=1 WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err == nil && n == 0 {
+		return errMissing
+	}
+	return err
+}
+func (s *store) reserve(ctx context.Context, d device, now time.Time) error {
+	minute, day := now.Unix()/60, now.Unix()/86400
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var active int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE id=? AND revoked=0`, d.id).Scan(&active); err != nil {
+		return err
+	}
+	if active != 1 {
+		return errMissing
+	}
+	var oldMin int64
+	var minCalls, dayCalls int
+	err = tx.QueryRowContext(ctx, `SELECT minute,minute_calls FROM quota WHERE device=?`, d.id).Scan(&oldMin, &minCalls)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if oldMin != minute {
+		minCalls = 0
+	}
+	err = tx.QueryRowContext(ctx, `SELECT requests FROM usage_day WHERE device=? AND day=?`, d.id, day).Scan(&dayCalls)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if minCalls >= d.rpm || dayCalls >= d.daily {
+		return errQuota
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO quota(device,minute,minute_calls) VALUES(?,?,?) ON CONFLICT(device) DO UPDATE SET minute=excluded.minute,minute_calls=excluded.minute_calls`, d.id, minute, minCalls+1)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO usage_day(device,day,requests) VALUES(?,?,1) ON CONFLICT(device,day) DO UPDATE SET requests=requests+1`, d.id, day)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM usage_day WHERE day<?`, day-31)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *store) record(ctx context.Context, d device, now time.Time, n int64, success bool) {
+	ok := 0
+	if success {
+		ok = 1
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE usage_day SET bytes=bytes+?,successes=successes+? WHERE device=? AND day=?`, n, ok, d.id, now.Unix()/86400)
+}

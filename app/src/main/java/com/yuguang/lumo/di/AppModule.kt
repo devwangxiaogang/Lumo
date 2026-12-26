@@ -27,6 +27,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -50,11 +51,21 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideOkHttp(@ApplicationContext context: Context): OkHttpClient {
+    fun provideOkHttp(
+        @ApplicationContext context: Context,
+        settings: com.yuguang.lumo.domain.SettingsRepository,
+        @AppScope scope: CoroutineScope,
+    ): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+        val guard = com.yuguang.lumo.data.remote.GatewayNetworkGuard(
+            currentConfig = { settings.observeGateway().value },
+            blockedMessage = context.getString(com.yuguang.lumo.R.string.gateway_request_blocked),
+            redirectedMessage = context.getString(com.yuguang.lumo.R.string.gateway_redirect_blocked),
+        )
+        builder.addInterceptor(guard).addNetworkInterceptor(guard)
         // 只在调试包记录请求行，并丢掉含密钥的日志。
         val debuggable = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (debuggable) {
@@ -69,7 +80,16 @@ object AppModule {
             }.apply { level = HttpLoggingInterceptor.Level.BASIC }
             builder.addInterceptor(logging)
         }
-        return builder.build()
+        val client = builder.build()
+        // Do not leave previously authorized inference calls running after a route/token change.
+        scope.launch {
+            settings.observeGateway().collect { config ->
+                (client.dispatcher.runningCalls() + client.dispatcher.queuedCalls()).forEach { call ->
+                    if (!com.yuguang.lumo.data.remote.GatewayRequestPolicy.allows(config, call.request())) call.cancel()
+                }
+            }
+        }
+        return client
     }
 
     @Provides
@@ -114,6 +134,12 @@ object AppModule {
 
     @Provides
     fun provideKnowledgeDao(database: AppDatabase): com.yuguang.lumo.data.local.KnowledgeDao = database.knowledgeDao()
+
+    @Provides
+    @Singleton
+    @GatewayModeMarker
+    fun provideGatewayMarker(@ApplicationContext context: Context): SharedPreferences =
+        context.getSharedPreferences("gateway_mode", Context.MODE_PRIVATE)
 
     @Provides
     @Singleton

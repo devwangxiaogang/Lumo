@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -112,9 +113,11 @@ object Routes {
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     prefs: UiPreferences,
+    settings: com.yuguang.lumo.domain.SettingsRepository,
 ) : ViewModel() {
     val scene: StateFlow<String?> = prefs.scene
     val dailyScene: StateFlow<Boolean> = prefs.dailyScene
+    val gateway = settings.observeGateway()
 }
 
 @Composable
@@ -158,6 +161,8 @@ fun AiApp(
             SceneryCatalog.forRoute(route, skin)
         }
 
+    val gateway by shellViewModel.gateway.collectAsStateWithLifecycle()
+    CompositionLocalProvider(com.yuguang.lumo.ui.model.LocalGatewayMode provides gateway.enabled) {
     BackdropHost(scene = scene) {
         // 换皮肤时盖一层星尘（600ms）：让色板与文字颜色的瞬间跳变看起来像一次施法。
         Box(modifier = Modifier.fillMaxSize()) {
@@ -341,6 +346,7 @@ fun AiApp(
         }
             SkinSwitchVeil()
         }
+    }
     }
 }
 

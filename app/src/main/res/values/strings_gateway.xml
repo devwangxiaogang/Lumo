@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gateway_title">私有 API 网关</string>
+    <string name="gateway_mode_enabled">网关模式</string>
+    <string name="gateway_mode_direct">直连模式</string>
+    <string name="gateway_enable">启用私有网关</string>
+    <string name="gateway_origin">网关 HTTPS 地址</string>
+    <string name="gateway_token">设备访问令牌</string>
+    <string name="gateway_save">保存模式</string>
+    <string name="gateway_save_failed">网关配置保存失败，当前模式未确认，请重试。</string>
+    <string name="gateway_explainer">启用后，模型请求通过你的 VPS 转发，由服务器注入真实 API 密钥。聊天文本、图片和发送给模型的记忆等内容会经过 VPS；失败时不会自动直连供应商或免费池。独立授权的 MCP、网页工具和生成图片的 HTTPS 下载不受此模式限制。</string>
+    <string name="gateway_setup_note">输入仅含主机和可选端口的 HTTPS 地址与服务器签发的 lumo_ 设备令牌。保存后打开对应服务商，测试实际模型目录并选择服务端授权的模型。原直连密钥保持加密保存，除非你明确删除。</string>
+    <string name="gateway_clear_keys">清除直连密钥</string>
+    <string name="gateway_clear_confirm">仅在 VPS 已配置并验证真实密钥后执行。此操作删除本机旧的供应商 API 与语音密钥，不删除聊天记录、模型配置或网关令牌；恢复直连需重新填写密钥。</string>
+    <string name="gateway_clear_done">已清除本机直连密钥。</string>
+    <string name="gateway_managed">由网关管理</string>
+    <string name="gateway_unavailable">网关模式不可用</string>
+    <string name="gateway_free_disabled">网关模式已停用公共免费池。请选择服务端授权的模型；仅在明确切回直连模式后才能使用免费池。</string>
+    <string name="gateway_provider_note">真实密钥和供应商地址由 VPS 管理。连接测试实际验证设备令牌及模型目录；仅显示服务器返回的目录，具体模型仍受服务端权限限制。</string>
+    <string name="gateway_connection_ok">网关鉴权及模型目录请求成功（%1$d ms）；不代表已验证每个模型。</string>
+    <string name="gateway_local_reading">设备朗读</string>
+    <string name="gateway_speech_note">第一阶段仅支持文本、识图、生图和文字翻译。朗读使用设备 TTS（由系统语音引擎处理）；云语音识别、实时语音和同传暂不可用，不会转为直连。</string>
+    <string name="gateway_speech_unavailable">私有网关第一阶段暂不支持云语音。可使用文字或相机输入；朗读使用设备引擎。</string>
+    <string name="gateway_request_blocked">私有网关已阻止非授权请求，请检查网关配置或选择已授权模型。</string>
+    <string name="gateway_redirect_blocked">私有网关拒绝重定向，请检查 HTTPS 地址。</string>
+    <string name="gateway_catalog_empty">暂未获取服务端授权模型。请在设置中测试对应服务商的网关连接。</string>
+</resources>

@@ -23,15 +23,18 @@ class ModelCatalogClient @Inject constructor(
     private val http: OkHttpClient,
     private val json: Json,
 ) {
-    suspend fun fetch(provider: ProviderId, apiKey: String, baseUrl: String): List<ModelChoice> =
+    suspend fun fetch(
+        provider: ProviderId, apiKey: String, baseUrl: String, strict: Boolean = false,
+    ): List<ModelChoice> =
         withContext(Dispatchers.IO) {
             // 免费车道与自定义端点不要求 Key：前者公开免密，后者常指向本地网关。
+            if (strict && apiKey.isBlank()) error("Gateway credential not configured")
             if (apiKey.isBlank() && provider.requiresKey) return@withContext provider.modelChoices()
             if (provider.defaultBaseUrl.isBlank() && baseUrl.isBlank()) {
                 return@withContext provider.modelChoices()
             }
             if (provider == ProviderId.GEMINI) {
-                return@withContext fetchGemini(apiKey, baseUrl)
+                return@withContext fetchGemini(apiKey, baseUrl, strict)
             }
             val request = Request.Builder()
                 .url(EndpointUrls.models(baseUrl, provider))
@@ -39,23 +42,33 @@ class ModelCatalogClient @Inject constructor(
                 .get()
                 .build()
             val raw = http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext provider.modelChoices()
+                if (!response.isSuccessful) {
+                    if (strict) error("Gateway model catalog HTTP ${response.code}")
+                    return@withContext provider.modelChoices()
+                }
                 response.body?.string().orEmpty()
             }
             val parsed = runCatching {
                 json.decodeFromString<ModelsListResponse>(raw)
-            }.getOrNull() ?: return@withContext provider.modelChoices()
-            when (provider) {
+            }.getOrNull() ?: if (strict) error("Invalid gateway model catalog") else return@withContext provider.modelChoices()
+            if (strict && !hasModelArray(raw, "data")) error("Missing gateway model catalog")
+            val mapped = when (provider) {
                 ProviderId.DEEPSEEK -> mapDeepSeek(parsed.data)
                 ProviderId.DOUBAO -> mapArk(parsed.data)
                 ProviderId.GEMINI -> provider.modelChoices()
                 ProviderId.FREE -> mapKilo(parsed.data)
                 ProviderId.CUSTOM -> mapCustom(parsed.data)
-            }.ifEmpty { provider.modelChoices() }
+            }
+            if (strict) mapped else mapped.ifEmpty { provider.modelChoices() }
         }
 
+    private fun hasModelArray(raw: String, field: String): Boolean = runCatching {
+        val obj = json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+        obj[field] is kotlinx.serialization.json.JsonArray
+    }.getOrDefault(false)
+
     /** 拉取 Google Gemini 原生模型列表并与内置推荐项融合（剔除已废弃的 1.5/2.0/2.5 与非对话模型）。 */
-    private fun fetchGemini(apiKey: String, baseUrl: String): List<ModelChoice> {
+    private fun fetchGemini(apiKey: String, baseUrl: String, strict: Boolean): List<ModelChoice> {
         val request = Request.Builder()
             .url(EndpointUrls.models(baseUrl, ProviderId.GEMINI))
             .header("x-goog-api-key", apiKey.trim())
@@ -63,20 +76,30 @@ class ModelCatalogClient @Inject constructor(
             .build()
         val raw = runCatching {
             http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use ""
+                if (!response.isSuccessful) {
+                    if (strict) error("Gateway model catalog HTTP ${response.code}")
+                    return@use ""
+                }
                 response.body?.string().orEmpty()
             }
-        }.getOrDefault("")
-        if (raw.isBlank()) return ProviderId.GEMINI.modelChoices()
+        }.getOrElse { if (strict) throw it else "" }
+        if (raw.isBlank()) {
+            if (strict) error("Empty gateway model catalog")
+            return ProviderId.GEMINI.modelChoices()
+        }
         val parsed = runCatching {
             json.decodeFromString<GeminiModelsResponse>(raw)
-        }.getOrNull() ?: return ProviderId.GEMINI.modelChoices()
+        }.getOrNull() ?: if (strict) error("Invalid gateway model catalog") else return ProviderId.GEMINI.modelChoices()
+        if (strict && !hasModelArray(raw, "models")) error("Missing gateway model catalog")
         val excluded = listOf(
             "gemini-1.5", "gemini-2.0", "gemini-2.5", "embedding", "aqa",
             "imagen", "veo", "lyria", "transcribe", "tts", "live", "decision", "genie",
             "robotics", "bisect", "learnlm",
         )
-        val curated = ProviderId.GEMINI.modelChoices()
+        val remoteIds = parsed.models.map { it.name.removePrefix("models/").trim() }.toSet()
+        val curated = ProviderId.GEMINI.modelChoices().let { models ->
+            if (strict) models.filter { it.id in remoteIds } else models
+        }
         val curatedIds = curated.map { it.id }.toSet()
         val remoteExtras = parsed.models.mapNotNull { item ->
             val id = item.name.removePrefix("models/").trim()

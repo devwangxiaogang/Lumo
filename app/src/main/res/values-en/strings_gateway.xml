@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gateway_title">Private API gateway</string>
+    <string name="gateway_mode_enabled">Gateway mode</string>
+    <string name="gateway_mode_direct">Direct mode</string>
+    <string name="gateway_enable">Use private gateway</string>
+    <string name="gateway_origin">Gateway HTTPS origin</string>
+    <string name="gateway_token">Device access token</string>
+    <string name="gateway_save">Save mode</string>
+    <string name="gateway_save_failed">Could not save gateway settings; current mode is unconfirmed. Try again.</string>
+    <string name="gateway_explainer">When enabled, model requests go through your VPS, which injects provider API keys. Chat text, images and memory included in model requests pass through the VPS. Failure will not silently switch to a direct provider or public free pool. Independently authorized MCP, web tools and HTTPS generated-image downloads remain separate.</string>
+    <string name="gateway_setup_note">Enter an HTTPS origin (host and optional port only) and a server-issued lumo_ device token. After saving, open a provider to test its actual model catalog and select a server-authorized model. Old direct credentials stay encrypted unless explicitly removed.</string>
+    <string name="gateway_clear_keys">Clear direct credentials</string>
+    <string name="gateway_clear_confirm">Do this only after verifying real keys on the VPS. It removes local provider and speech credentials, not chats, model settings or the gateway token. Returning to direct mode will require entering keys again.</string>
+    <string name="gateway_clear_done">Local direct credentials removed.</string>
+    <string name="gateway_managed">Gateway-managed</string>
+    <string name="gateway_unavailable">Unavailable in gateway mode</string>
+    <string name="gateway_free_disabled">Gateway mode disables the public free pool. Choose server-authorized models, or explicitly switch back to direct mode to use the free pool.</string>
+    <string name="gateway_provider_note">The VPS manages provider addresses and real keys. Connection testing verifies the device token and actual model catalog. Only returned catalog entries are shown; server permissions remain authoritative.</string>
+    <string name="gateway_connection_ok">Gateway authentication and catalog request succeeded (%1$d ms); individual models were not tested.</string>
+    <string name="gateway_local_reading">Device read-aloud</string>
+    <string name="gateway_speech_note">Phase one supports text, vision, image generation and text translation. Read-aloud uses device TTS (provided by your system voice engine). Cloud speech recognition, realtime voice and live interpretation are temporarily unavailable; they will not switch to direct mode.</string>
+    <string name="gateway_speech_unavailable">Cloud speech is not supported in gateway phase one. Use text or camera input; read-aloud uses the device engine.</string>
+    <string name="gateway_request_blocked">Private gateway blocked an unauthorized route. Check its configuration or select an authorized model.</string>
+    <string name="gateway_redirect_blocked">Private gateway refused a redirect. Check the HTTPS origin.</string>
+    <string name="gateway_catalog_empty">No server-authorized models loaded yet. Test the provider gateway connection in Settings.</string>
+</resources>

@@ -23,6 +23,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -74,6 +77,12 @@ fun SettingsHomeScreen(
     appearance: AppearanceViewModel = hiltViewModel(),
 ) {
     val configs = viewModel.configs
+    val gateway by viewModel.gateway.collectAsStateWithLifecycle()
+    val catalogs by viewModel.catalogs.collectAsStateWithLifecycle()
+    var gatewayDialog by remember { mutableStateOf(false) }
+    if (gatewayDialog) {
+        GatewaySettingsDialog(viewModel = viewModel, onDismiss = { gatewayDialog = false })
+    }
     val speech = viewModel.speech
     val themeMode by appearance.mode.collectAsStateWithLifecycle()
     val sceneId by appearance.scene.collectAsStateWithLifecycle()
@@ -81,9 +90,10 @@ fun SettingsHomeScreen(
     val sceneName = SceneryCatalog.byId(sceneId, LocalSkin.current)
         ?.let { stringResource(it.titleRes) }
         ?: stringResource(R.string.scene_follow_page)
-    val freeCount = viewModel.catalogs.value[ProviderId.FREE]?.size ?: 0
+    val freeCount = catalogs[ProviderId.FREE]?.size ?: 0
     // 引擎 · 音色：免费链路没有音色可选，只报链路名，不露出一项不生效的设置。
     val voiceValue = when {
+        gateway.enabled -> stringResource(R.string.gateway_local_reading)
         speech.tier == SpeechTier.FREE -> stringResource(R.string.tier_free)
         speech.engine == TtsEngine.DOUBAO ->
             "${stringResource(speech.engine.labelRes)} · ${stringResource(speech.speaker.labelRes)}"
@@ -129,14 +139,22 @@ fun SettingsHomeScreen(
                     // 三行共用一个说明，替掉原来每行重复的「默认模型与 API Key」。
                     note = stringResource(R.string.settings_account_note),
                 ) {
+                    SettingsRow(
+                        title = stringResource(R.string.gateway_title),
+                        value = stringResource(if (gateway.enabled) R.string.gateway_mode_enabled else R.string.gateway_mode_direct),
+                        valueColor = statusColor(gateway.enabled),
+                        onClick = { gatewayDialog = true },
+                    )
+                    InkDivider(alpha = 0.45f)
                     configs?.get(ProviderId.DEEPSEEK)?.let { config ->
                         SettingsRow(
                             title = stringResource(ProviderId.DEEPSEEK.nameRes),
                             value = stringResource(
-                                if (config.apiKey.isNotBlank()) R.string.settings_status_configured
+                                if (gateway.enabled) R.string.gateway_managed
+                                else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
                                 else R.string.settings_status_missing,
                             ),
-                            valueColor = statusColor(config.apiKey.isNotBlank()),
+                            valueColor = if (gateway.enabled) MaterialTheme.colorScheme.onSurfaceVariant else statusColor(config.apiKey.isNotBlank()),
                             onClick = { onOpenProvider(ProviderId.DEEPSEEK) },
                         )
                         InkDivider(alpha = 0.45f)
@@ -145,10 +163,11 @@ fun SettingsHomeScreen(
                         SettingsRow(
                             title = stringResource(ProviderId.DOUBAO.nameRes),
                             value = stringResource(
-                                if (config.apiKey.isNotBlank()) R.string.settings_status_configured
+                                if (gateway.enabled) R.string.gateway_managed
+                                else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
                                 else R.string.settings_status_missing,
                             ),
-                            valueColor = statusColor(config.apiKey.isNotBlank()),
+                            valueColor = if (gateway.enabled) MaterialTheme.colorScheme.onSurfaceVariant else statusColor(config.apiKey.isNotBlank()),
                             onClick = { onOpenProvider(ProviderId.DOUBAO) },
                         )
                         InkDivider(alpha = 0.45f)
@@ -157,11 +176,20 @@ fun SettingsHomeScreen(
                         SettingsRow(
                             title = stringResource(ProviderId.GEMINI.nameRes),
                             value = stringResource(
-                                if (config.apiKey.isNotBlank()) R.string.settings_status_configured
+                                if (gateway.enabled) R.string.gateway_managed
+                                else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
                                 else R.string.settings_status_missing,
                             ),
-                            valueColor = statusColor(config.apiKey.isNotBlank()),
+                            valueColor = if (gateway.enabled) MaterialTheme.colorScheme.onSurfaceVariant else statusColor(config.apiKey.isNotBlank()),
                             onClick = { onOpenProvider(ProviderId.GEMINI) },
+                        )
+                        InkDivider(alpha = 0.45f)
+                    }
+                    if (gateway.enabled) {
+                        SettingsRow(
+                            title = stringResource(ProviderId.CUSTOM.nameRes),
+                            value = stringResource(R.string.gateway_managed),
+                            onClick = { onOpenProvider(ProviderId.CUSTOM) },
                         )
                         InkDivider(alpha = 0.45f)
                     }
@@ -169,13 +197,15 @@ fun SettingsHomeScreen(
                     configs?.get(ProviderId.FREE)?.let { _ ->
                         SettingsRow(
                             title = stringResource(ProviderId.FREE.nameRes),
-                            value = if (freeCount > 0) {
+                            value = if (gateway.enabled) {
+                                stringResource(R.string.gateway_unavailable)
+                            } else if (freeCount > 0) {
                                 stringResource(R.string.free_models_available, freeCount)
                             } else {
                                 // 目录还没拉回来时不谎报状态，留一个占位符。
                                 "—"
                             },
-                            valueColor = statusColor(true),
+                            valueColor = statusColor(!gateway.enabled),
                             onClick = { onOpenProvider(ProviderId.FREE) },
                         )
                     }

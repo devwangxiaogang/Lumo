@@ -129,6 +129,14 @@ class VoiceChatViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            settingsRepository.observeGateway().collect { gateway ->
+                if (gateway.enabled && (session != null || state.connecting)) {
+                    stopSession()
+                    state = state.copy(error = context.getString(R.string.gateway_speech_unavailable))
+                }
+            }
+        }
+        viewModelScope.launch {
             val speech = settingsRepository.speech()
             val saved = speech.liveVoice
             // 进页先把「这台机器会走哪条链路」算出来：免费档没有端到端实时语音，
@@ -257,6 +265,15 @@ class VoiceChatViewModel @Inject constructor(
         lastRealtimeReplyLogged = ""
         connectJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                if (settingsRepository.observeGateway().value.enabled) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (generation != sessionGeneration) return@withContext
+                        state = state.copy(connecting = false, connected = true, fallback = true,
+                            freeTier = false, error = context.getString(R.string.gateway_speech_unavailable))
+                        startTicker()
+                    }
+                    return@launch
+                }
                 val preferences = settingsRepository.speech()
                 // 免费档没有端到端实时语音：直接进入逐轮对话，不去尝试 Seeduplex。
                 if (!SpeechRouter.realtimeVoice(preferences)) {
@@ -462,6 +479,10 @@ class VoiceChatViewModel @Inject constructor(
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {
         viewModelScope.launch {
             try {
+                if (settingsRepository.observeGateway().value.enabled) {
+                    onFailure(context.getString(R.string.gateway_speech_unavailable))
+                    return@launch
+                }
                 val preferences = settingsRepository.speech()
                 if (SpeechRouter.asr(preferences) == SpeechRouter.AsrRoute.FREE) {
                     state = state.copy(partialUserText = context.getString(R.string.free_asr_checking))

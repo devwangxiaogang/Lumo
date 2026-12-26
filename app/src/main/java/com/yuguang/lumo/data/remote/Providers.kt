@@ -53,10 +53,15 @@ class FreeProvider @Inject constructor(
     @ApplicationContext private val context: Context,
     private val client: OpenAiCompatibleClient,
     private val health: FreeModelHealth,
+    private val settings: com.yuguang.lumo.domain.SettingsRepository,
 ) : LlmProvider {
     override val id: ProviderId = ProviderId.FREE
 
     override fun stream(apiKey: String, baseUrl: String, request: ChatRequest): Flow<StreamEvent> = flow {
+        if (settings.observeGateway().value.enabled) {
+            emit(StreamEvent.Failed(context.getString(R.string.gateway_free_disabled)))
+            return@flow
+        }
         // 调用方显式给了降级候选（例如图片翻译传视觉链）时，就不要再混入文本链：
         // 纯文本模型收到图片只会 400/404，白跑几轮还会把失败拖长。
         val chain = buildList {

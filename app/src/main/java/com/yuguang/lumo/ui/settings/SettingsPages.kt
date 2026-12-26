@@ -110,6 +110,7 @@ fun ProviderSettingsScreen(
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     val provider = ProviderId.entries.firstOrNull { it.name == providerId } ?: ProviderId.DEEPSEEK
     val catalogs by viewModel.catalogs.collectAsStateWithLifecycle()
+    val gateway by viewModel.gateway.collectAsStateWithLifecycle()
     val config = viewModel.configs?.get(provider)
     var pickingModel by remember { mutableStateOf(false) }
     var showUrl by remember { mutableStateOf(false) }
@@ -138,6 +139,32 @@ fun ProviderSettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (gateway.enabled) {
+                SettingsGroup(stringResource(R.string.gateway_title), mark = "设") {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(stringResource(if (provider == ProviderId.FREE) R.string.gateway_free_disabled else R.string.gateway_provider_note))
+                        if (provider != ProviderId.FREE) {
+                            Text(gateway.origin, style = MaterialTheme.typography.bodySmall)
+                            Button(
+                                onClick = { viewModel.testConnection(provider) },
+                                enabled = gateway.ready && !viewModel.refreshing,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(if (viewModel.refreshing) R.string.free_self_test_running else R.string.test_connection))
+                            }
+                            SettingsRow(
+                                title = stringResource(R.string.default_model_label),
+                                subtitle = config.model,
+                                onClick = { pickingModel = true },
+                            )
+                            Button(onClick = { viewModel.save(provider) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.save_provider, stringResource(provider.nameRes)))
+                            }
+                        }
+                    }
+                }
+                return@Column
+            }
             if (!provider.requiresKey) {
                 // 免密钥车道：说明来源与限制，并把「刷新目录」放最前。
                 SettingsGroup(stringResource(R.string.free_section_title), mark = "设") {
@@ -401,6 +428,7 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     val speech = viewModel.speech
+    val gateway by viewModel.gateway.collectAsStateWithLifecycle()
     val config = viewModel.configs?.get(ProviderId.DOUBAO)
 
     SettingPageScaffold(
@@ -416,6 +444,12 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (gateway.enabled) {
+                SettingsGroup(stringResource(R.string.gateway_title), note = stringResource(R.string.gateway_speech_note)) {
+                    SettingsRow(title = stringResource(R.string.gateway_local_reading))
+                }
+                return@Column
+            }
             // 档位卡放在最前：这是「收费 / 免费」两套链路的唯一开关。
             SettingsGroup(stringResource(R.string.free_section_title), mark = "设") {
                 Column(

@@ -206,6 +206,8 @@ fun VoiceChatScreen(
     val context = LocalContext.current
     // 组合期取一次：回调里读 resources 不会随系统语言切换刷新。
     val needMicText = stringResource(R.string.need_mic_live)
+    val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
+    val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
     val needCameraText = stringResource(R.string.vision_need_camera)
     val noFrameText = stringResource(R.string.vision_frame_failed)
     val cameraController = rememberCameraEyeController()
@@ -214,6 +216,7 @@ fun VoiceChatScreen(
     var localError by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showTextInput by remember { mutableStateOf(false) }
+    LaunchedEffect(gatewayMode) { if (gatewayMode) showTextInput = true }
     val listState = rememberLazyListState()
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -709,6 +712,11 @@ fun VoiceChatScreen(
                     recognizing = voicePhase == VoicePhase.Recognizing,
                     palette = palette,
                     onPress = {
+                        if (gatewayMode) {
+                            localError = gatewaySpeechMessage
+                            showTextInput = true
+                            false
+                        } else {
                         val granted = ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.RECORD_AUDIO,
@@ -721,13 +729,14 @@ fun VoiceChatScreen(
                             if (state.fallback || state.visionEyeEnabled) speech.start("") else viewModel.pressStart()
                             true
                         }
+                        }
                     },
                     onRelease = {
-                        if (state.fallback || state.visionEyeEnabled) speech.stop() else viewModel.pressEnd()
+                        if (gatewayMode) Unit else if (state.fallback || state.visionEyeEnabled) speech.stop() else viewModel.pressEnd()
                     },
                 )
                 Text(
-                    stringResource(
+                    if (gatewayMode) gatewaySpeechMessage else stringResource(
                         if (state.holding || voicePhase == VoicePhase.Listening) R.string.voice_hold_hint
                         else R.string.voice_interrupt_hint,
                     ),
