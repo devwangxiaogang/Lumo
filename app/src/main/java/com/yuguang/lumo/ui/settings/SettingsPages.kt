@@ -1444,7 +1444,7 @@ fun MemoryScreen(
     }
 }
 
-/** 关于：版本 / 隐私与安全 / 素材出处 / 开源许可，一屏四行，不再重复。 */
+/** 关于：版本 / 隐私与安全 / 素材出处 / 项目许可，一屏四行，不再重复。 */
 @Composable
 fun AboutScreen(
     onBack: () -> Unit,

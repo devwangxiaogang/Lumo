@@ -4,7 +4,7 @@
 
 Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做文字翻译与同声传译，还能直接和豆包**实时语音聊天**。三条主线共用一套本地加密的密钥即可开始。
 
-`Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MIT`
+`Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MITNC-1.0`
 
 - 包名：`com.yuguang.lumo`
 - 版本：`1.3 (versionCode 4)`
@@ -403,7 +403,9 @@ app/src/main/java/com/yuguang/lumo/
 
 ## 许可
 
-[MIT License](LICENSE)
+[MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) · [许可证迁移及第三方说明](docs/LICENSING.md)
+
+Lumo 自有源码及文档改用 MITNC-1.0（源码可见许可，并非 OSI 认可的开源许可证），保留对 Anthropic 及其相关系统的授权排除。此前已按 MIT 发布的版本继续适用原许可；第三方依赖、素材、嵌入组件和各自许可声明保持不变。此许可是权利保留，不保证技术上阻止公开 GitHub 仓库被抓取。
 
 ---
 
@@ -411,7 +413,7 @@ app/src/main/java/com/yuguang/lumo/
 
 An Android AI assistant: chat with DeepSeek and Doubao (Volcengine Ark), translate typed text and live speech, and talk to Doubao over **end-to-end realtime voice**. Everything runs from one set of locally encrypted API keys.
 
-`Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MIT`
+`Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MITNC-1.0`
 
 - Package: `com.yuguang.lumo`
 - Version: `1.2 (versionCode 3)`
@@ -618,4 +620,6 @@ Earlier builds used `com.example.myapplication`; the app is now `com.yuguang.lum
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) · [Licensing transition and third-party notices](docs/LICENSING.md)
+
+Lumo-owned source and documentation are now distributed under MITNC-1.0, a source-available license rather than an OSI-approved open-source license. Previously distributed MIT versions retain their original terms; dependencies, third-party artwork and embedded components retain their own licenses. The exclusion of Anthropic and its covered systems is a reservation of rights, not a technical guarantee against crawling a public GitHub repository.

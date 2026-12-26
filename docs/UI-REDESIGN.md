@@ -285,7 +285,7 @@ ui/prefs/UiPreferences.kt  + scene / dailyScene / motion 三个偏好
   `用量统计` 从列表行提升为标题栏图标（一条入口换 48dp 高度）。
 - 二级页：数据页分「备份 → 模型维护 → 危险操作」，危险操作朱砂描边 + 二次确认，三段各自 40ms 错峰浮现；
   语音页音色改玻璃 chip 组、引擎改自绘 `SegmentPicker`（避开 experimental API）；
-  关于页四项（版本 / 隐私 / 素材出处 / 开源许可）合并成一屏。
+  关于页四项（版本 / 隐私 / 素材出处 / 项目许可）合并成一屏。
 - 细节：每行 `heightIn(min = 48.dp)`；右侧 value 单行 + 省略号 + `widthIn(max = 140.dp)`；
   分组 `AnimatedEntrance(index)` 40ms 递进；「清空全部长期记忆」走新增的
   `SettingsViewModel.clearAllMemories()` → `MemoryStore.clearAll()` → `DELETE FROM memories`，

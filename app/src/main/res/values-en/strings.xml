@@ -528,8 +528,8 @@
     <string name="settings_memory_count">%1$d entries</string>
     <string name="settings_about_privacy">Privacy &amp; security</string>
     <string name="settings_about_credits">Image credits</string>
-    <string name="settings_about_license">Open source licenses</string>
-    <string name="settings_about_license_value">MIT License</string>
+    <string name="settings_about_license">Project license</string>
+    <string name="settings_about_license_value">MITNC-1.0</string>
     <string name="translate_sample_sentence">Nice weather today — fancy a walk?</string>
     <string name="paste_input">Paste</string>
     <string name="live_status_idle">Not started</string>
