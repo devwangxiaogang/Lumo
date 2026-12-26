@@ -106,8 +106,11 @@ class GatewaySpeechClient @Inject constructor(
     /** A recent positive check can be reused for short-stage TTS chunks; server authorizes every call. */
     suspend fun verify(config: GatewayConfig, feature: ManagedSpeechFeature): ManagedSpeechStatus = lock.withLock {
         check(config.speechReady && isCurrent(config)) { context.getString(R.string.gateway_speech_unavailable) }
+        // Frequent streaming TTS chunks reuse the authorized snapshot longer; each actual
+        // speech request is still independently authorized by the gateway.
+        val ttl = if (feature == ManagedSpeechFeature.TTS) TTS_CACHE_NANOS else CACHE_NANOS
         val recent = snapshot.value?.takeIf { it.current(config) != null &&
-            System.nanoTime() - it.checkedAtNanos in 0..CACHE_NANOS }?.status
+            System.nanoTime() - it.checkedAtNanos in 0..ttl }?.status
         val status = recent ?: fetchLocked(config)
         check(isCurrent(config) && status.allows(feature)) { context.getString(R.string.gateway_speech_not_available) }
         status
@@ -129,7 +132,9 @@ class GatewaySpeechClient @Inject constructor(
             try {
                 val status = call.execute().use { res ->
                     check(res.isSuccessful) { "Speech gateway HTTP ${res.code}" }
-                    ManagedSpeechStatus.parse(res.body?.string().orEmpty(), json)
+                    val source = res.body?.source() ?: error("Missing speech gateway status")
+                    check(!source.request(4097)) { "Speech gateway status too large" }
+                    ManagedSpeechStatus.parse(source.readUtf8(), json)
                 }
                 check(isCurrent(config)) { context.getString(R.string.gateway_request_blocked) }
                 snapshot.value = ManagedSpeechSnapshot(config, status, System.nanoTime())
@@ -148,5 +153,6 @@ class GatewaySpeechClient @Inject constructor(
 
     private companion object {
         const val CACHE_NANOS = 5_000_000_000L
+        const val TTS_CACHE_NANOS = 30_000_000_000L
     }
 }

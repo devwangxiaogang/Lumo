@@ -9,6 +9,8 @@ import com.yuguang.lumo.domain.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -77,9 +79,11 @@ class DoubaoVoiceChatClient @Inject constructor(
         voice: String,
         instructions: String,
         speed: Int = 0,
+        expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
         onEvent: (VoiceChatEvent) -> Unit,
     ): VoiceSession = withContext(Dispatchers.IO) {
-        val gateway = settings.observeGateway().value
+        val gateway = expectedGateway
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         val current = { speechGateway.isCurrent(gateway) }
         val ready = CompletableDeferred<Unit>()
         val terminal = CompletableDeferred<Unit>()
@@ -194,7 +198,7 @@ class DoubaoVoiceChatClient @Inject constructor(
                 val logId = if (gateway.enabled) "" else response?.header("X-Tt-Logid").orEmpty()
                 Log.w(TAG, "voice socket failed http=$code")
                 val detail = if (gateway.enabled) {
-                    if (code != 0) context.getString(R.string.live_connect_detail, "HTTP $code")
+                    if (code != 0) context.getString(R.string.request_failed_code, code)
                     else context.getString(R.string.voice_connect_failed)
                 } else describeFailure(code, t.message.orEmpty(), logId)
                 val openingFailed = ready.completeExceptionally(IllegalStateException(detail, t))
@@ -224,6 +228,7 @@ class DoubaoVoiceChatClient @Inject constructor(
         }
         try {
             withTimeout(SESSION_TIMEOUT_MS) { ready.await() }
+            currentCoroutineContext().ensureActive()
             check(current() && !terminal.isCompleted) { context.getString(R.string.gateway_request_blocked) }
         } catch (timeout: TimeoutCancellationException) {
             terminal.complete(Unit)

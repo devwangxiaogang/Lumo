@@ -47,9 +47,11 @@ class DoubaoTtsClient @Inject constructor(
         text: String,
         appId: String = "",
         accessToken: String = "",
+        expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
         onPcm: (ByteArray) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val gateway = settings.observeGateway().value
+        val gateway = expectedGateway
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         if (gateway.enabled) {
             check(gateway.speechReady && apiKey == gateway.token) { context.getString(R.string.gateway_speech_unavailable) }
             speechGateway.verify(gateway, ManagedSpeechFeature.TTS)

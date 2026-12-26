@@ -52,6 +52,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -425,6 +427,7 @@ class TranslateViewModel @Inject constructor(
                     // 优先自动语种；服务端若要求明确语种，再回退中文识别。
                     val spoken = if (gateway.enabled) speechRecognizer.transcribe(
                         apiKey = apiKey, wav = wav, language = "", appId = appId, accessToken = accessToken,
+                        expectedGateway = gateway,
                     ) else runCatching {
                         speechRecognizer.transcribe(
                             apiKey = apiKey,
@@ -432,14 +435,17 @@ class TranslateViewModel @Inject constructor(
                             language = "",
                             appId = appId,
                             accessToken = accessToken,
+                            expectedGateway = gateway,
                         )
                     }.getOrElse {
+                        if (it is CancellationException || !speechGateway.isCurrent(gateway)) throw it
                         speechRecognizer.transcribe(
                             apiKey = apiKey,
                             wav = wav,
                             language = "zh-CN",
                             appId = appId,
                             accessToken = accessToken,
+                            expectedGateway = gateway,
                         )
                     }
                     if (speechGateway.isCurrent(gateway)) onSuccess(spoken)
@@ -704,6 +710,7 @@ class TranslateViewModel @Inject constructor(
                             audio = audio,
                             appId = appId,
                             accessToken = accessToken,
+                            expectedGateway = opening,
                         ) { event -> if (liveAudio === audio && speechGateway.isCurrent(opening)) applyLive(event) }
                     }
                 } finally {
@@ -718,7 +725,7 @@ class TranslateViewModel @Inject constructor(
                 state = state.copy(message = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.live_failed))
             } finally {
                 audio.close()
-                capture.join()
+                withContext(NonCancellable) { capture.join() }
                 if (liveAudio === audio) {
                     liveAudio = null
                     liveJob = null
@@ -923,6 +930,7 @@ class TranslateViewModel @Inject constructor(
                             audio = audio,
                             appId = appId,
                             accessToken = accessToken,
+                            expectedGateway = opening,
                         ) { event -> if (faceAudio === audio && speechGateway.isCurrent(opening)) applyFace(event, from, to) }
                     }
                 } finally {
@@ -937,7 +945,7 @@ class TranslateViewModel @Inject constructor(
                 state = state.copy(message = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.face_failed))
             } finally {
                 audio.close()
-                capture.join()
+                withContext(NonCancellable) { capture.join() }
                 if (faceAudio === audio) {
                     faceAudio = null
                     faceJob = null

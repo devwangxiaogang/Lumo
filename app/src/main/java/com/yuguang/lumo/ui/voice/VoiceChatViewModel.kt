@@ -271,6 +271,7 @@ class VoiceChatViewModel @Inject constructor(
         lastRealtimeUserLogged = ""
         lastRealtimeReplyLogged = ""
         connectJob = viewModelScope.launch(Dispatchers.IO) {
+            var pendingSession: VoiceSession? = null
             try {
                 if (openingGateway.enabled) {
                     // Staged text/camera mode remains usable if realtime isn't explicitly authorized.
@@ -318,10 +319,13 @@ class VoiceChatViewModel @Inject constructor(
                     voice = speaker,
                     instructions = currentPersonaPrompt(),
                     speed = state.speed,
+                    expectedGateway = openingGateway,
                 ) { event -> dispatchVoiceEvent(generation, event) }
+                pendingSession = created
                 withContext(Dispatchers.Main.immediate) {
                     if (generation != sessionGeneration || !speechGateway.isCurrent(openingGateway) || !created.active()) {
                         created.close()
+                        pendingSession = null
                         if (generation == sessionGeneration) {
                             sessionGateway = null
                             state = state.copy(connecting = false, connected = false,
@@ -330,6 +334,7 @@ class VoiceChatViewModel @Inject constructor(
                         return@withContext
                     }
                     session = created
+                    pendingSession = null
                     // 文档要求：麦克风关闭期间不发静音事件，服务端会因收不到音频超时。
                     created.mute()
                     state = state.copy(connecting = false, connected = true, fallback = false, freeTier = false)
@@ -371,6 +376,8 @@ class VoiceChatViewModel @Inject constructor(
                     )
                     if (openingGateway.enabled) sessionGateway = null else startTicker()
                 }
+            } finally {
+                pendingSession?.close()
             }
         }
     }
@@ -547,6 +554,7 @@ class VoiceChatViewModel @Inject constructor(
                     wav = wav,
                     appId = appId,
                     accessToken = accessToken,
+                    expectedGateway = openingGateway,
                 )
                 if (generation == sessionGeneration && speechGateway.isCurrent(openingGateway)) {
                     state = state.copy(partialUserText = "")

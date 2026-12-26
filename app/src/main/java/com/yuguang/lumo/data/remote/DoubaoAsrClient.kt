@@ -64,11 +64,13 @@ class DoubaoAsrClient @Inject constructor(
         language: String = "zh-CN",
         appId: String = "",
         accessToken: String = "",
+        expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
     ): String = withContext(Dispatchers.IO) {
         val asrLanguage = language.trim()
         val legacyAppId = appId.trim()
         val legacyToken = accessToken.trim()
-        val gateway = settings.observeGateway().value
+        val gateway = expectedGateway
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         if (gateway.enabled) {
             check(gateway.speechReady && apiKey.trim() == gateway.token) { context.getString(R.string.gateway_speech_unavailable) }
             require(wav.size in 1..1_920_044) { context.getString(R.string.gateway_asr_limit) }

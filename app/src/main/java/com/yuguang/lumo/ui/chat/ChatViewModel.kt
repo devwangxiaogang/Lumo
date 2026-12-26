@@ -744,6 +744,7 @@ class ChatViewModel @Inject constructor(
                 } else {
                     val spoken = speechRecognizer.transcribe(
                         apiKey = apiKey, wav = wav, appId = appId, accessToken = accessToken,
+                        expectedGateway = gateway,
                     )
                     if (settingsRepository.observeGateway().value == gateway) onSuccess(spoken)
                 }
