@@ -96,6 +96,7 @@ fun SettingsHomeScreen(
     val freeCount = catalogs[ProviderId.FREE]?.size ?: 0
     // 引擎 · 音色：免费链路没有音色可选，只报链路名，不露出一项不生效的设置。
     val voiceValue = when {
+        gateway.speechReady -> stringResource(R.string.gateway_speech_enable)
         gateway.enabled -> stringResource(R.string.gateway_local_reading)
         speech.tier == SpeechTier.FREE -> stringResource(R.string.tier_free)
         speech.engine == TtsEngine.DOUBAO ->

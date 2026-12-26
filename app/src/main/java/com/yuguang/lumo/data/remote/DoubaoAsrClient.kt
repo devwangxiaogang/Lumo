@@ -41,6 +41,7 @@ class DoubaoAsrClient @Inject constructor(
     @ApplicationContext private val context: Context,
     private val http: OkHttpClient,
     private val json: Json,
+    private val settings: com.yuguang.lumo.domain.SettingsRepository,
 ) {
     /** 上次握手成功的资源 ID，优先复用。 */
     @Volatile
@@ -62,6 +63,16 @@ class DoubaoAsrClient @Inject constructor(
         val asrLanguage = language.trim()
         val legacyAppId = appId.trim()
         val legacyToken = accessToken.trim()
+        val gateway = settings.observeGateway().value
+        if (gateway.enabled) {
+            check(gateway.speechReady && apiKey.trim() == gateway.token) { context.getString(R.string.gateway_speech_unavailable) }
+            require(wav.size in 1..1_920_044) { context.getString(R.string.gateway_asr_limit) }
+            // Managed resources are explicitly selected by the VPS. No resource retries.
+            return@withContext transcribeOnce(apiKey.trim(), "", "", wav, asrLanguage, "managed", gateway)
+        }
+        check(!com.yuguang.lumo.domain.model.GatewayConfig.validToken(apiKey.trim())) {
+            context.getString(R.string.gateway_request_blocked)
+        }
         var lastFailure: SpeechHttpException? = null
         for (resourceId in candidateResources()) {
             try {
@@ -109,21 +120,30 @@ class DoubaoAsrClient @Inject constructor(
         wav: ByteArray,
         language: String,
         resourceId: String,
+        gateway: com.yuguang.lumo.domain.model.GatewayConfig? = null,
     ): String {
-        val messages = Channel<ByteArray>(Channel.UNLIMITED)
+        val messages = Channel<ByteArray>(32)
         val failure = CompletableDeferred<Throwable>()
-        val requestBuilder = Request.Builder()
-            .url(ENDPOINT)
-            .header("X-Api-Resource-Id", resourceId)
-            .header("X-Api-Request-Id", UUID.randomUUID().toString())
-            .header("X-Api-Sequence", "-1")
-        DoubaoSpeechHeaders.applyAuth(requestBuilder, apiKey, appId, accessToken)
+        val requestBuilder = if (gateway != null) GatewaySpeechRequest.builder(gateway, "asr")
+            else Request.Builder().url(ENDPOINT)
+                .header("X-Api-Resource-Id", resourceId)
+                .header("X-Api-Request-Id", UUID.randomUUID().toString())
+                .header("X-Api-Sequence", "-1")
+                .also { check(DoubaoSpeechHeaders.applyAuth(it, apiKey, appId, accessToken)) {
+                    context.getString(R.string.asr_key_missing)
+                } }
+        if (gateway != null) check(settings.observeGateway().value == gateway) { context.getString(R.string.gateway_request_blocked) }
+        else check(!settings.observeGateway().value.enabled) { context.getString(R.string.gateway_request_blocked) }
         val request = requestBuilder.build()
-        val socket = http.newWebSocket(
+        val client = if (gateway != null) http.newBuilder().followRedirects(false).followSslRedirects(false).build() else http
+        val socket = client.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                    messages.trySend(bytes.toByteArray())
+                    if (messages.trySend(bytes.toByteArray()).isFailure) {
+                        messages.close(IllegalStateException(context.getString(R.string.response_incomplete)))
+                        webSocket.cancel()
+                    }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -174,7 +194,7 @@ class DoubaoAsrClient @Inject constructor(
             }
             return spoken.trim().ifEmpty { error(context.getString(R.string.asr_empty)) }
         } finally {
-            socket.close(1000, "done")
+            if (gateway != null) socket.cancel() else socket.close(1000, "done")
             messages.close()
             if (!failure.isCompleted) failure.cancel()
         }
@@ -286,7 +306,17 @@ class DoubaoAsrClient @Inject constructor(
     }
 
     private fun gunzip(bytes: ByteArray): ByteArray =
-        GZIPInputStream(bytes.inputStream()).use { it.readBytes() }
+        GZIPInputStream(bytes.inputStream()).use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (true) {
+                val count = input.read(buf)
+                if (count < 0) break
+                check(out.size() + count <= 1024 * 1024) { context.getString(R.string.response_incomplete) }
+                out.write(buf, 0, count)
+            }
+            out.toByteArray()
+        }
 
     private data class ServerMessage(
         val text: String = "",

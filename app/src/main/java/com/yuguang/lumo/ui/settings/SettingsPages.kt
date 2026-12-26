@@ -461,8 +461,48 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (gateway.enabled) {
-                SettingsGroup(stringResource(R.string.gateway_title), note = stringResource(R.string.gateway_speech_note)) {
-                    SettingsRow(title = stringResource(R.string.gateway_local_reading))
+                LaunchedEffect(gateway.origin, gateway.token, gateway.enabled) { viewModel.checkManagedSpeech() }
+                SettingsGroup(stringResource(R.string.gateway_title), note = stringResource(R.string.gateway_speech_stage2_note)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.gateway_speech_enable), modifier = Modifier.weight(1f))
+                            Switch(checked = gateway.speechEnabled,
+                                onCheckedChange = viewModel::setManagedSpeech,
+                                enabled = gateway.ready && !viewModel.gatewaySaving &&
+                                    (gateway.speechEnabled || viewModel.speechGatewayStatus?.let { it.tts || it.asr } == true))
+                        }
+                        viewModel.speechGatewayStatus?.let { status ->
+                            SettingsRow(title = stringResource(R.string.gateway_speech_tts),
+                                value = stringResource(if (status.tts) R.string.gateway_speech_authorized else R.string.gateway_speech_not_authorized))
+                            SettingsRow(title = stringResource(R.string.gateway_speech_asr),
+                                value = stringResource(if (status.asr) R.string.gateway_speech_authorized else R.string.gateway_speech_not_authorized))
+                        }
+                        viewModel.speechGatewayError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        viewModel.gatewayError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Button(onClick = viewModel::checkManagedSpeech,
+                            enabled = gateway.ready && !viewModel.speechGatewayChecking,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(if (viewModel.speechGatewayChecking) R.string.gateway_check_running else R.string.gateway_speech_check))
+                        }
+                        if (gateway.speechReady) {
+                            Text(stringResource(R.string.settings_voice_engine), style = MaterialTheme.typography.labelLarge)
+                            SegmentPicker(options = TtsEngine.entries.map { stringResource(it.labelRes) },
+                                selectedIndex = TtsEngine.entries.indexOf(speech.engine),
+                                onSelect = { viewModel.setEngine(TtsEngine.entries[it]) })
+                            if (speech.engine == TtsEngine.DOUBAO) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(VoiceChoice.FEMALE, VoiceChoice.MALE).forEach { voice ->
+                                        GlassChip(text = stringResource(voice.labelRes), selected = speech.speaker == voice,
+                                            onClick = { viewModel.setSpeaker(voice) })
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.auto_read_title), modifier = Modifier.weight(1f))
+                                    Switch(checked = speech.autoRead, onCheckedChange = viewModel::setAutoRead)
+                                }
+                            }
+                        } else SettingsRow(title = stringResource(R.string.gateway_local_reading))
+                    }
                 }
                 return@Column
             }

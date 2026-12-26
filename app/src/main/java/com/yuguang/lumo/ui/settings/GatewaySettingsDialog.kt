@@ -151,7 +151,10 @@ internal fun GatewaySettingsForm(
             TextButton(
                 enabled = valid && !saving,
                 onClick = {
-                    val value = GatewayConfig(enabled, normalized.orEmpty(), token.trim().takeIf { tokenValid }.orEmpty())
+                    val nextOrigin = normalized.orEmpty()
+                    val nextToken = token.trim().takeIf { tokenValid }.orEmpty()
+                    val value = saved.copy(enabled = enabled, origin = nextOrigin, token = nextToken,
+                        speechEnabled = saved.speechEnabled && enabled && nextOrigin == saved.origin && nextToken == saved.token)
                     origin = value.origin
                     token = value.token
                     onSave(value)

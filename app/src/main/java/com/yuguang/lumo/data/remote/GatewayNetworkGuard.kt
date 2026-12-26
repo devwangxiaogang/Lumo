@@ -46,6 +46,18 @@ object GatewayRequestPolicy {
         if (segments.size < 4 || segments[0] != "providers" || segments[2] != "v1") return false
         val provider = segments[1]
         val endpoint = segments.drop(3).joinToString("/")
+        if (provider == "speech") {
+            if (url.query != null || request.headers.values("Authorization") != listOf("Bearer $token") ||
+                request.headers.values("x-goog-api-key").isNotEmpty() ||
+                request.headers.any { (name, _) -> name.startsWith("X-Api-", ignoreCase = true) }
+            ) return false
+            return when (endpoint) {
+                "status" -> request.method == "GET"
+                "tts" -> config.speechReady && request.method == "POST"
+                "asr" -> config.speechReady && request.method == "GET"
+                else -> false
+            }
+        }
         val methods = when (provider) {
             "gemini" -> setOf("interactions")
             "deepseek", "custom", "free" -> setOf("chat/completions")

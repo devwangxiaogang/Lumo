@@ -55,6 +55,31 @@ class GatewayRoutingTest {
         }
     }
 
+    @Test fun managedSpeechOptInUsesOnlyDeviceTokenAndFixedRoutes() {
+        val cfg = active.copy(speechEnabled = true)
+        val directVoice = ProviderConfig(ProviderId.DOUBAO, "paid-key", "https://ark.example", "model",
+            "old-speech-key", "old-app", "old-access")
+        assertEquals("", active.effective(directVoice).speechApiKey)
+        assertEquals(token, cfg.effective(directVoice).speechApiKey)
+        assertEquals("", cfg.effective(directVoice).speechAppId)
+        assertEquals("", cfg.effective(directVoice).speechAccessToken)
+        for (cap in listOf("tts","asr","status")) {
+            val builder = com.yuguang.lumo.data.remote.GatewaySpeechRequest.builder(cfg, cap)
+            if (cap == "tts") builder.post(body)
+            val request = builder.build()
+            assertTrue(GatewayRequestPolicy.allows(cfg, request))
+            assertFalse(GatewayRequestPolicy.allows(cfg, request.newBuilder()
+                .header("X-Api-Key", "not-a-gateway-credential").build()))
+            assertFalse(GatewayRequestPolicy.allows(direct, request))
+            if (cap != "status") assertFalse(GatewayRequestPolicy.allows(active, request))
+        }
+        val asr = com.yuguang.lumo.data.remote.GatewaySpeechRequest.builder(cfg,"asr").build()
+        assertFalse(GatewayRequestPolicy.allows(cfg, asr.newBuilder()
+            .url("https://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream").build()))
+        assertFalse(GatewayRequestPolicy.allows(cfg, asr.newBuilder()
+            .url("https://vps.example:8443/providers/speech/v1/ast").build()))
+    }
+
     @Test fun invalidGatewayDoesNotReturnDirectBaseUrl() {
         val stored = ProviderConfig(ProviderId.GEMINI, "real", "https://google.example", "")
         val routed = active.copy(origin = "http://unsafe.example").effective(stored)

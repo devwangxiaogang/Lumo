@@ -57,6 +57,7 @@ class SettingsViewModel @Inject constructor(
     private val secretStorage: SecretStorageState,
     private val recoveryNotice: RecoveryNotice,
     mcpRepository: McpRepository,
+    private val speechGatewayClient: com.yuguang.lumo.data.remote.GatewaySpeechClient,
 ) : ViewModel() {
     var configs by mutableStateOf<Map<ProviderId, ProviderConfig>?>(null)
         private set
@@ -91,6 +92,37 @@ class SettingsViewModel @Inject constructor(
         private set
     private var gatewayCheckJob: Job? = null
     private var gatewayCheckGeneration = 0L
+
+    var speechGatewayStatus by mutableStateOf<com.yuguang.lumo.data.remote.ManagedSpeechStatus?>(null)
+        private set
+    var speechGatewayChecking by mutableStateOf(false)
+        private set
+    var speechGatewayError by mutableStateOf<String?>(null)
+        private set
+    fun checkManagedSpeech() {
+        val config = gateway.value
+        if (!config.enabled || !config.ready || speechGatewayChecking) return
+        speechGatewayChecking = true
+        speechGatewayError = null
+        speechGatewayStatus = null
+        viewModelScope.launch {
+            try {
+                val status = speechGatewayClient.status(config)
+                if (gateway.value.origin == config.origin && gateway.value.token == config.token &&
+                    gateway.value.enabled) speechGatewayStatus = status
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                speechGatewayError = context.getString(R.string.gateway_speech_check_failed)
+            } finally { speechGatewayChecking = false }
+        }
+    }
+    fun setManagedSpeech(enabled: Boolean) {
+        val config = gateway.value
+        if (!config.enabled || !config.ready || gatewaySaving) return
+        if (enabled && speechGatewayStatus?.let { it.tts || it.asr } != true) return
+        saveGateway(config.copy(speechEnabled = enabled))
+    }
 
     fun saveGateway(config: GatewayConfig) {
         if (gatewaySaving) return

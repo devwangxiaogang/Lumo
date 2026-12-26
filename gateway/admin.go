@@ -33,6 +33,16 @@ const adminPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 <small>新供应商默认全部模型；已配置项留空保留原限制，明确填写 * 才改为全部。设备自己的模型限制仍有效。</small>
 {{if eq .ID "free"}}<small>匿名免费线路不接受任何 API 密钥或付费回退；* 只包含目录中明确免费且全部价格为零的模型。免费配额由 VPS IP 共享，部分试用模型可能记录内容。</small><button>保存免费模型策略</button>{{else}}<label>新 API 密钥（不回显）<input name="key" type="password" autocomplete="new-password" required></label><button>保存或轮换密钥</button>{{end}}</form></details>
 {{end}}</section>
+<section><h2>豆包语音（独立凭证）</h2><p>{{if .SpeechConfigured}}已配置，密钥不回显。{{else}}未配置。{{end}} 当前开放 TTS 和 ASR，固定火山引擎官方语音端点，不使用方舟文字密钥。先在语音控制台开通对应能力。</p>
+<form method="post" action="/speech"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>新版语音 API Key<input name="api_key" type="password" autocomplete="new-password"></label>
+<small>或者填写旧版 App ID 与 Access Token；二选一，不同时提供。保存时重新填写凭证。</small>
+<label>旧版 App ID<input name="app_id"></label><label>旧版 Access Token<input name="access_token" type="password" autocomplete="new-password"></label>
+<label>ASR 资源 ID<select name="asr_resource"><option value="volc.seedasr.sauc.duration" {{if eq .SpeechResource "volc.seedasr.sauc.duration"}}selected{{end}}>2.0 按时长</option><option value="volc.seedasr.sauc.concurrent" {{if eq .SpeechResource "volc.seedasr.sauc.concurrent"}}selected{{end}}>2.0 并发版</option><option value="volc.bigasr.sauc.duration" {{if eq .SpeechResource "volc.bigasr.sauc.duration"}}selected{{end}}>1.0 按时长</option><option value="volc.bigasr.sauc.concurrent" {{if eq .SpeechResource "volc.bigasr.sauc.concurrent"}}selected{{end}}>1.0 并发版</option></select></label>
+<label><input type="checkbox" name="capability" value="tts" {{if .SpeechTTS}}checked{{end}}>TTS 朗读</label><label><input type="checkbox" name="capability" value="asr" {{if .SpeechASR}}checked{{end}}>ASR 语音输入</label><button>保存语音凭证</button></form>
+<small>每设备每天最多 5000 朗读字符、600 秒 ASR、120 次语音请求；全局 1 路语音会话，与文字并发分开。实际费用遵循豆包计费。</small>
+<form method="post" action="/grant-speech"><input type="hidden" name="csrf" value="{{.CSRF}}"><label>给无模型细分限制的已有设备授权语音（令牌不变）<input name="id" required></label><button>授权语音</button></form>
+{{template "table" .SpeechUsage}}</section>
 <section><h2>设备与令牌</h2>{{template "table" .Devices}}
 <form method="post" action="/device"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <label>唯一设备名称<input name="id" required></label>
@@ -50,6 +60,10 @@ var adminTemplate = template.Must(template.New("admin").Parse(adminPage))
 type adminData struct {
 	CSRF, Message, Token      string
 	Providers, Devices, Usage, ProviderUsage [][]string
+	SpeechUsage [][]string
+	SpeechConfigured bool
+	SpeechResource string
+	SpeechTTS, SpeechASR bool
 	ProviderForms             []providerForm
 }
 type providerForm struct {
@@ -152,7 +166,7 @@ func (a *adminHandler) takeFlash(w http.ResponseWriter, r *http.Request) adminFl
 	return value
 }
 func adminMutationPath(path string) bool {
-	return path == "/provider" || path == "/device" || path == "/revoke" || path == "/grant-free"
+	return path == "/provider" || path == "/device" || path == "/revoke" || path == "/grant-free" || path=="/speech" || path=="/grant-speech"
 }
 
 func randomString(n int) (string, error) {
@@ -211,6 +225,11 @@ func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				err = a.s.setProvider(ctx, r.PostForm.Get("id"), r.PostForm.Get("base"), r.PostForm.Get("key"), models)
 			}
+		case "/speech":
+			cfg:=speechCredentials{APIKey:r.PostForm.Get("api_key"),AppID:r.PostForm.Get("app_id"),AccessToken:r.PostForm.Get("access_token"),ASRResource:r.PostForm.Get("asr_resource")}
+			err=a.s.setSpeech(ctx,cfg,r.PostForm["capability"])
+		case "/grant-speech":
+			err=a.s.grantSpeech(ctx,r.PostForm.Get("id"))
 		case "/device":
 			rpm, e1 := strconv.Atoi(r.PostForm.Get("rpm"))
 			daily, e2 := strconv.Atoi(r.PostForm.Get("daily"))
@@ -256,6 +275,14 @@ func (a *adminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.ProviderForms = providerForms(data.Providers)
+	data.SpeechResource=asrDefaultResource
+	data.SpeechTTS=true
+	data.SpeechASR=true
+	if p,e:=a.s.provider(ctx,"speech");e==nil{
+		if cfg,e:=decodeSpeech(p.key);e==nil{data.SpeechConfigured=true;data.SpeechResource=cfg.ASRResource;data.SpeechTTS=p.allowsModel("tts");data.SpeechASR=p.allowsModel("asr")}
+	}
+	data.SpeechUsage,err=a.s.listSpeechUsage(ctx)
+	if err!=nil{http.Error(w,"Store unavailable",http.StatusServiceUnavailable);return}
 	data.Devices, err = a.s.listDevices(ctx)
 	if err != nil {
 		http.Error(w, "Store unavailable", http.StatusServiceUnavailable)

@@ -7,8 +7,10 @@ data class GatewayConfig(
     val enabled: Boolean = false,
     val origin: String = "",
     val token: String = "",
+    val speechEnabled: Boolean = false,
 ) {
     val ready: Boolean get() = normalizedOrigin(origin) != null && validToken(token)
+    val speechReady: Boolean get() = enabled && ready && speechEnabled
 
     fun effective(direct: ProviderConfig): ProviderConfig {
         if (!enabled) return direct
@@ -19,7 +21,7 @@ data class GatewayConfig(
         return direct.copy(
             apiKey = if (allowed) token else "",
             baseUrl = "$root/providers/${provider.name.lowercase(java.util.Locale.ROOT)}/v1",
-            speechApiKey = "",
+            speechApiKey = if (speechReady && provider == ProviderId.DOUBAO) token else "",
             speechAppId = "",
             speechAccessToken = "",
         )

@@ -16,6 +16,7 @@ internal object DoubaoSpeechHeaders {
         val app = appId.trim()
         val token = accessToken.trim()
         val key = apiKey.trim()
+        if (com.yuguang.lumo.domain.model.GatewayConfig.validToken(key)) return false
         return when {
             app.isNotEmpty() && token.isNotEmpty() -> {
                 builder.header("X-Api-App-Key", app)
@@ -42,6 +43,7 @@ internal object DoubaoSpeechHeaders {
         accessToken: String,
     ): Boolean {
         val key = apiKey.trim()
+        if (com.yuguang.lumo.domain.model.GatewayConfig.validToken(key)) return false
         val app = appId.trim()
         val token = accessToken.trim()
         return when {

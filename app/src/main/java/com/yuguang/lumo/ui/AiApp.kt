@@ -162,7 +162,10 @@ fun AiApp(
         }
 
     val gateway by shellViewModel.gateway.collectAsStateWithLifecycle()
-    CompositionLocalProvider(com.yuguang.lumo.ui.model.LocalGatewayMode provides gateway.enabled) {
+    CompositionLocalProvider(
+        com.yuguang.lumo.ui.model.LocalGatewayMode provides gateway.enabled,
+        com.yuguang.lumo.ui.model.LocalManagedSpeech provides gateway.speechReady,
+    ) {
     BackdropHost(scene = scene) {
         // 换皮肤时盖一层星尘（600ms）：让色板与文字颜色的瞬间跳变看起来像一次施法。
         Box(modifier = Modifier.fillMaxSize()) {

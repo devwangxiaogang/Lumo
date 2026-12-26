@@ -135,6 +135,25 @@ class GatewaySettingsTest {
         assertEquals(listOf(ProviderId.FREE), refreshed)
     }
 
+    @Test fun managedSpeechIsExplicitAndRestoresOnlyConfiguredReading() = runBlocking {
+        repo.saveSpeech(SpeechPreferences(tier = SpeechTier.FREE, engine = TtsEngine.DOUBAO))
+        val active = GatewayConfig(true, "https://vps.example", token)
+        repo.saveGateway(active)
+        assertEquals(TtsEngine.LOCAL, repo.speech().engine)
+        repo.saveGateway(active.copy(speechEnabled = true))
+        assertEquals(TtsEngine.DOUBAO, repo.speech().engine)
+        assertEquals(SpeechTier.PAID, repo.speech().tier)
+        assertEquals(token, repo.get(ProviderId.DOUBAO).speechApiKey)
+        assertEquals("",repo.get(ProviderId.GEMINI).speechApiKey)
+        assertTrue(SettingsRepositoryImpl(prefs).observeGateway().value.speechEnabled)
+        repo.editSpeech { it.copy(engine = TtsEngine.LOCAL) }
+        assertEquals(TtsEngine.LOCAL, repo.speech().engine)
+        repo.saveGateway(active)
+        assertEquals("",repo.get(ProviderId.DOUBAO).speechApiKey)
+        repo.saveGateway(GatewayConfig())
+        assertEquals(SpeechTier.FREE, repo.speech().tier)
+    }
+
     @Test fun gatewayOverridesFreeSpeechForTextTranslationAndDeviceReadingOnly() = runBlocking {
         repo.saveSpeech(SpeechPreferences(tier = SpeechTier.FREE, engine = TtsEngine.DOUBAO))
         repo.rememberRecent(ProviderId.FREE, ProviderId.FREE.defaultModel)
