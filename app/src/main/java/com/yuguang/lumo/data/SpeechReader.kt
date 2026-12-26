@@ -1,9 +1,6 @@
 package com.yuguang.lumo.data
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -19,6 +16,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,9 +50,9 @@ class SpeechReader @Inject constructor(
     private val speakingState = MutableStateFlow<String?>(null)
     val speaking: StateFlow<String?> = speakingState.asStateFlow()
     private var job: Job? = null
-    private var player: PcmPlayer? = null
+    private var player: BufferedPcmPlayer? = null
     private var streamSpeaker: StreamingSpeaker? = null
-    private var streamPlayer: PcmPlayer? = null
+    private var streamPlayer: BufferedPcmPlayer? = null
     private var streamRate = 0
 
     fun toggle(
@@ -184,11 +185,6 @@ class SpeechReader @Inject constructor(
             // 播客模式遇到云端波动时静默降级至本机不同音调声线，不打断整场播报。
             runCatching { local.speak(content, pitch = pitch, rate = rate) }
         } finally {
-            synchronized(this) {
-                val current = player
-                player = null
-                current?.release()
-            }
             if (speakingState.value == key) speakingState.value = null
         }
     }
@@ -214,15 +210,24 @@ class SpeechReader @Inject constructor(
             scope = scope,
             onFailure = onFailure,
             minChunk = minChunk,
-            speak = { text, language -> speakStreamSentence(text, language) },
+            speak = { text, language -> speakStreamSentence(text, language, created) },
+            onDrain = {
+                val current = synchronized(this) { if (streamSpeaker === created) streamPlayer else null }
+                withContext(Dispatchers.IO) { current?.finish() }
+            },
             onIdle = {
-                synchronized(this) {
+                val current = synchronized(this) {
                     if (streamSpeaker === created) {
                         streamSpeaker = null
                         if (speakingState.value == key) speakingState.value = null
-                    }
+                        val existing = streamPlayer
+                        streamPlayer = null
+                        streamRate = 0
+                        if (player === existing) player = null
+                        existing
+                    } else null
                 }
-                releaseStreamPlayer()
+                current?.release()
             },
         )
         streamSpeaker = created
@@ -231,11 +236,11 @@ class SpeechReader @Inject constructor(
     }
 
     /** 流式模式下的单句合成：三条链路共用，播放器跨句复用避免反复建 AudioTrack。 */
-    private suspend fun speakStreamSentence(text: String, lang: String) {
+    private suspend fun speakStreamSentence(text: String, lang: String, owner: StreamingSpeaker) {
         val preferences = settingsRepository.speech()
         when (SpeechRouter.tts(preferences)) {
             SpeechRouter.TtsRoute.LOCAL -> local.speak(text)
-            SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, text, lang, reusePlayer = true)
+            SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, text, lang, owner = owner)
             SpeechRouter.TtsRoute.DOUBAO -> {
                 val config = settingsRepository.get(ProviderId.DOUBAO)
                 val apiKey = config.speechApiKey.trim()
@@ -244,23 +249,38 @@ class SpeechReader @Inject constructor(
                 if (apiKey.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
                     error(context.getString(R.string.need_speech_key_or_local))
                 }
-                playDoubao(apiKey, appId, accessToken, preferences.speaker, text, reusePlayer = true)
+                playDoubao(apiKey, appId, accessToken, preferences.speaker, text, owner = owner)
             }
         }
     }
 
-    private fun streamPlayerFor(rate: Int): PcmPlayer {
-        val existing = synchronized(this) { streamPlayer }
-        if (existing != null && streamRate == rate) return existing
-        existing?.release()
-        val created = PcmPlayer(rate)
-        created.start()
-        synchronized(this) {
-            streamPlayer = created
-            streamRate = rate
-            player = created
+    private suspend fun streamPlayerFor(rate: Int, owner: StreamingSpeaker): BufferedPcmPlayer {
+        val previous = synchronized(this) {
+            if (streamSpeaker !== owner) throw CancellationException("Speech stream replaced")
+            val current = streamPlayer
+            if (current != null && streamRate == rate) return current
+            current
         }
-        return created
+        // Different free providers may return different sample rates. Drain old PCM first.
+        previous?.finish()
+        return synchronized(this) {
+            if (streamSpeaker !== owner) throw CancellationException("Speech stream replaced")
+            previous?.release()
+            BufferedPcmPlayer(rate).also {
+                streamPlayer = it
+                streamRate = rate
+                player = it
+            }
+        }
+    }
+
+    private fun createPlayer(rate: Int): BufferedPcmPlayer = synchronized(this) {
+        BufferedPcmPlayer(rate).also { player = it }
+    }
+
+    private fun disposePlayer(playback: BufferedPcmPlayer) {
+        synchronized(this) { if (player === playback) player = null }
+        playback.release()
     }
 
     private fun releaseStreamPlayer() {
@@ -280,25 +300,27 @@ class SpeechReader @Inject constructor(
         accessToken: String,
         speaker: VoiceChoice,
         text: String,
-        reusePlayer: Boolean = false,
+        owner: StreamingSpeaker? = null,
     ) {
         val voice = (if (speaker == VoiceChoice.CLONE) VoiceChoice.FEMALE else speaker).ttsSpeakerId
-        val playback = if (reusePlayer) {
-            streamPlayerFor(SAMPLE_RATE)
-        } else {
-            PcmPlayer(SAMPLE_RATE).also { created ->
-                synchronized(this) { player = created }
-                created.start()
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            val playback = if (owner != null) streamPlayerFor(SAMPLE_RATE, owner) else createPlayer(SAMPLE_RATE)
+            try {
+                for (chunk in speechChunks(text, DOUBAO_CHUNK)) {
+                    ttsClient.synthesize(
+                        apiKey = apiKey,
+                        speaker = voice,
+                        text = chunk,
+                        appId = appId,
+                        accessToken = accessToken,
+                    ) { pcm -> playback.write(pcm) }
+                    playback.endSegment()
+                }
+                if (owner == null) playback.finish()
+            } finally {
+                if (owner == null) disposePlayer(playback)
             }
-        }
-        for (chunk in speechChunks(text, DOUBAO_CHUNK)) {
-            ttsClient.synthesize(
-                apiKey = apiKey,
-                speaker = voice,
-                text = chunk,
-                appId = appId,
-                accessToken = accessToken,
-            ) { pcm -> playback.write(pcm) }
         }
     }
 
@@ -312,7 +334,7 @@ class SpeechReader @Inject constructor(
         preferences: SpeechPreferences,
         text: String,
         lang: String,
-        reusePlayer: Boolean = false,
+        owner: StreamingSpeaker? = null,
         fallbackPitch: Float = 1.0f,
         fallbackRate: Float = 1.0f,
     ) {
@@ -327,15 +349,17 @@ class SpeechReader @Inject constructor(
             local.speak(text, pitch = fallbackPitch, rate = fallbackRate)
             return
         }
-        val playback = if (reusePlayer) {
-            streamPlayerFor(speech.sampleRate)
-        } else {
-            PcmPlayer(speech.sampleRate).also { created ->
-                synchronized(this) { player = created }
-                created.start()
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            val playback = if (owner != null) streamPlayerFor(speech.sampleRate, owner) else createPlayer(speech.sampleRate)
+            try {
+                playback.write(speech.pcm)
+                playback.endSegment()
+                if (owner == null) playback.finish()
+            } finally {
+                if (owner == null) disposePlayer(playback)
             }
         }
-        playback.write(speech.pcm)
     }
 
     private fun speechChunks(text: String, limit: Int): List<String> {
@@ -349,67 +373,12 @@ class SpeechReader @Inject constructor(
             }
             val window = rest.substring(0, limit)
             val cut = listOf('。', '！', '？', '\n', '.', '!', '?').maxOf { window.lastIndexOf(it) }
-            val end = if (cut >= 20) cut + 1 else limit
+            var end = if (cut >= 20) cut + 1 else limit
+            if (end < rest.length && Character.isHighSurrogate(rest[end - 1])) end--
             parts += rest.substring(0, end).trim()
             rest = rest.substring(end).trimStart()
         }
         return parts.filter { it.isNotBlank() }
-    }
-
-    private class PcmPlayer(sampleRate: Int) {        private val lock = Any()
-        private var closed = false
-        private val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setBufferSizeInBytes(
-                AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(sampleRate),
-            )
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        fun start() {
-            track.play()
-        }
-
-        fun write(pcm: ByteArray) {
-            synchronized(lock) {
-                if (closed) return
-                var offset = 0
-                while (offset < pcm.size) {
-                    val written = track.write(pcm, offset, pcm.size - offset)
-                    if (written <= 0) break
-                    offset += written
-                }
-            }
-        }
-
-        fun release() {
-            synchronized(lock) {
-                if (closed) return
-                closed = true
-                runCatching {
-                    track.pause()
-                    track.flush()
-                    track.stop()
-                }
-                track.release()
-            }
-        }
     }
 
     private class LocalSpeaker(context: Context) {
@@ -530,6 +499,6 @@ class SpeechReader @Inject constructor(
 
     private companion object {
         const val SAMPLE_RATE = 24_000
-        const val DOUBAO_CHUNK = 300
+        const val DOUBAO_CHUNK = 800
     }
 }
