@@ -128,6 +128,19 @@ type liveInput struct {
 func newLiveInput(cap string, ready *atomic.Bool, now time.Time) *liveInput {
 	return &liveInput{cap: cap, ready: ready, audioRate: newLiveBucket(now, asrPCMBytesPerSecond, 2*asrPCMBytesPerSecond), frameRate: newLiveBucket(now, 120, 240)}
 }
+
+func (v *liveInput) start(raw []byte, sessionID string) ([]byte, error) {
+	if v.cap == "ast" {
+		return prepareASTStart(raw, sessionID)
+	}
+	out, _, text, _, err := prepareRealtimeEvent(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	v.textRunes = text
+	return out, nil
+}
+
 func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 	if v.finished || !v.ready.Load() || len(raw) == 0 || len(raw) > liveMaxRequestFrame || v.frames >= liveMaxFrames || !v.frameRate.take(now, 1) {
 		return nil, errors.New("speech frame rejected")
@@ -166,9 +179,9 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 }
 
 type liveOutput struct {
-	cap                  string
-	ready                *atomic.Bool
-	frames, total, audio int
+	cap           string
+	ready         *atomic.Bool
+	frames, audio int
 }
 
 func (v *liveOutput) next(typ int, raw []byte) ([]byte, bool, bool, int, error) {
@@ -210,10 +223,9 @@ func (v *liveOutput) next(typ int, raw []byte) ([]byte, bool, bool, int, error) 
 	if v.cap == "ast" {
 		maxAudio = liveMaxSeconds * asrPCMBytesPerSecond
 	}
-	if v.total+len(out) > liveMaxOutputBytes || v.audio+audio > maxAudio {
+	if v.audio+audio > maxAudio {
 		return nil, false, false, 0, errors.New("speech response allowance exceeded")
 	}
-	v.total += len(out)
 	v.audio += audio
 	return out, terminal, failed, code, nil
 }
@@ -255,12 +267,10 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		expectedType = websocket.TextMessage
 		target = speechRealtimeUpstream
 	}
+	var ready, terminal atomic.Bool
+	input := newLiveInput(cap, &ready, time.Now())
 	if e == nil && typ == expectedType && len(first) <= liveMaxRequestFrame {
-		if cap == "ast" {
-			first, e = prepareASTStart(first, sessionID)
-		} else {
-			first, _, _, _, e = prepareRealtimeEvent(first, true)
-		}
+		first, e = input.start(first, sessionID)
 	} else if e == nil {
 		e = errors.New("speech start frame rejected")
 	}
@@ -290,8 +300,6 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 	if up.WriteMessage(expectedType, first) != nil {
 		return
 	}
-	var ready, terminal atomic.Bool
-	input := newLiveInput(cap, &ready, time.Now())
 	output := liveOutput{cap: cap, ready: &ready}
 	done := make(chan struct{}, 2)
 	var workers sync.WaitGroup
@@ -322,6 +330,7 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		// pending failure at session shutdown.
 		var lastSaved time.Time
 		var pending *speechDiagnostic
+		var sentBytes int
 		defer func() {
 			if pending != nil {
 				g.recordSpeechDiagnostic(*pending)
@@ -345,9 +354,18 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 				} else {
 					pending = &diag
 				}
-				normalized = liveFailurePayload(cap, diag)
+				// Preserve a sanitized per-turn error only after session creation.
+				// Opening failures and session errors use the fatal protocol event.
+				if finished || len(normalized) == 0 {
+					normalized = liveFailurePayload(cap, diag)
+				}
 			}
 			if len(normalized) > 0 {
+				// Count the actual payload, including any rebuilt error details.
+				sentBytes += len(normalized)
+				if sentBytes > liveMaxOutputBytes {
+					return
+				}
 				_ = down.SetWriteDeadline(time.Now().Add(15 * time.Second))
 				if down.WriteMessage(expectedType, normalized) != nil {
 					return

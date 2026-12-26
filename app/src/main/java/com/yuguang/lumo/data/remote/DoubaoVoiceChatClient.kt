@@ -31,7 +31,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -107,7 +106,7 @@ class DoubaoVoiceChatClient @Inject constructor(
         }
         check(current()) { context.getString(R.string.gateway_request_blocked) }
 
-        val session = object : WebSocketListener() {
+        val session = object : SpeechWebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (!current()) {
                     ready.completeExceptionally(staleError)
@@ -207,7 +206,11 @@ class DoubaoVoiceChatClient @Inject constructor(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 val openingFailed = ready.completeExceptionally(IllegalStateException(context.getString(R.string.voice_failed)))
-                if (terminal.complete(Unit) && current() && !openingFailed) onEvent(VoiceChatEvent.Ended)
+                if (terminal.complete(Unit) && current() && !openingFailed) {
+                    if (gateway.enabled && code != 1000) {
+                        onEvent(VoiceChatEvent.Failed(context.getString(R.string.voice_failed)))
+                    } else onEvent(VoiceChatEvent.Ended)
+                }
             }
         }
 

@@ -1,10 +1,15 @@
 package com.yuguang.lumo
 
+import com.yuguang.lumo.data.SpeechRouter
 import com.yuguang.lumo.data.remote.ManagedSpeechFeature
 import com.yuguang.lumo.data.remote.ManagedSpeechSnapshot
 import com.yuguang.lumo.data.remote.ManagedSpeechStatus
+import com.yuguang.lumo.data.remote.SpeechWebSocketListener
 import com.yuguang.lumo.data.remote.VoiceSession
 import com.yuguang.lumo.domain.model.GatewayConfig
+import com.yuguang.lumo.domain.model.SpeechPreferences
+import com.yuguang.lumo.domain.model.SpeechTier
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -41,6 +46,17 @@ class GatewayManagedSpeechTest {
         assertNull(snapshot.current(config.copy(enabled = false)))
     }
 
+    @Test fun staleReadAloudCannotSwitchToRestoredFreeCloudPreferences() {
+        val free = SpeechPreferences(tier = SpeechTier.FREE)
+        val direct = GatewayConfig(revision = 18)
+        assertEquals(SpeechRouter.TtsRoute.FREE_CLOUD, SpeechRouter.playbackRoute(free, direct, direct))
+        for (current in listOf(direct, config.copy(revision = 19))) {
+            assertThrows(CancellationException::class.java) {
+                SpeechRouter.playbackRoute(free, config, current)
+            }
+        }
+    }
+
     @Test fun managedSessionCancelsInsteadOfSendingBufferedAudioAfterChangeOrClose() {
         val fake = FakeSocket()
         var current = true
@@ -68,15 +84,33 @@ class GatewayManagedSpeechTest {
         assertTrue(direct.text.single().contains("session.close"))
     }
 
+    @Test fun serverCloseIsAcknowledgedWithoutEchoingItsReasonOrReservedCode() {
+        val listener = object : SpeechWebSocketListener() {}
+        for (code in listOf(1000, 1005, 1008)) {
+            val socket = FakeSocket()
+            listener.onClosing(socket, code, "private provider detail")
+            assertEquals(1000, socket.closeCode)
+            assertNull(socket.closeReason)
+            assertFalse(socket.cancelled)
+            assertTrue(socket.text.isEmpty())
+        }
+    }
+
     private class FakeSocket : WebSocket {
         val text = mutableListOf<String>()
         var cancelled = false
-        var closed = false
+        var closeCode: Int? = null
+        var closeReason: String? = null
+        val closed get() = closeCode != null
         override fun request(): Request = Request.Builder().url("https://vps.example/").build()
         override fun queueSize(): Long = 0
         override fun send(text: String): Boolean { this.text.add(text); return true }
         override fun send(bytes: ByteString): Boolean = error("unexpected binary send")
-        override fun close(code: Int, reason: String?): Boolean { closed = true; return true }
+        override fun close(code: Int, reason: String?): Boolean {
+            closeCode = code
+            closeReason = reason
+            return true
+        }
         override fun cancel() { cancelled = true }
     }
 }

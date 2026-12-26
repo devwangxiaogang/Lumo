@@ -1,9 +1,11 @@
 package com.yuguang.lumo.data
 
 import com.yuguang.lumo.domain.model.FreeTtsBackend
+import com.yuguang.lumo.domain.model.GatewayConfig
 import com.yuguang.lumo.domain.model.SpeechPreferences
 import com.yuguang.lumo.domain.model.SpeechTier
 import com.yuguang.lumo.domain.model.TtsEngine
+import kotlinx.coroutines.CancellationException
 
 /**
  * 档位路由：只做「这次该走哪条链路」的判定，不发起任何请求。
@@ -32,6 +34,17 @@ object SpeechRouter {
     enum class LiveRoute {
         DOUBAO_AST,
         FREE_PIPELINE,
+    }
+
+    /** Check before choosing any engine, including a newly restored free cloud preference. */
+    internal fun playbackRoute(
+        preferences: SpeechPreferences,
+        expectedGateway: GatewayConfig,
+        currentGateway: GatewayConfig,
+        forceLocal: Boolean = false,
+    ): TtsRoute {
+        if (currentGateway != expectedGateway) throw CancellationException("Speech gateway changed")
+        return tts(preferences, forceLocal)
     }
 
     fun tts(preferences: SpeechPreferences, forceLocal: Boolean = false): TtsRoute {

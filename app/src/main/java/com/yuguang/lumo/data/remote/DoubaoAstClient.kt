@@ -18,7 +18,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
 import java.util.UUID
 import javax.inject.Inject
@@ -85,7 +84,7 @@ class DoubaoAstClient @Inject constructor(
             .retryOnConnectionFailure(false).build() else http
         val socket = client.newWebSocket(
             request,
-            object : WebSocketListener() {
+            object : SpeechWebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (!speechGateway.isCurrent(gateway)) {
                         opened.completeExceptionally(staleError)
@@ -115,7 +114,7 @@ class DoubaoAstClient @Inject constructor(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    messages.close()
+                    messages.close(IllegalStateException(context.getString(R.string.response_incomplete)))
                 }
             },
         )
