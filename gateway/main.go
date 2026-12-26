@@ -23,9 +23,10 @@ const usage = `lumo-gateway COMMAND [flags]
   device-revoke --id ID           revoke device token for new requests
   device-grant-free --id ID       add free route to an unscoped active device, without token rotation
   provider-usage                  list UTC daily requests by provider
-  speech-set [--capabilities tts,asr]    read speech credentials JSON FROM STDIN (no keys in arguments)
+  speech-set [--capabilities tts,asr,ast,realtime|none]    read speech credentials JSON FROM STDIN (no keys in arguments)
   device-grant-speech --id ID       grant speech to an active unscoped device, token unchanged
-  speech-usage                     report daily TTS characters and ASR reserved seconds
+  speech-usage                     report daily speech and live-session allowances
+  speech-diagnostics               latest safe failure metadata per speech route
   usage                           list UTC daily request counts, successful responses and response bytes
   admin --listen 127.0.0.1:8788   optional temporary SSH-tunneled private management page
 Environment: LUMO_GATEWAY_DATA_DIR defaults to /var/lib/lumo-gateway
@@ -86,16 +87,41 @@ func run(args []string, in io.Reader, out, errOut io.Writer) error {
 		defer s.db.Close()
 		return serve(s, *listen, *parallel)
 	case "speech-set":
-		caps:=fs.String("capabilities","tts,asr","choose tts,asr or one capability")
-		if e:=fs.Parse(args[1:]);e!=nil{return e}
-		if fs.NArg()!=0{return errors.New("unexpected arguments")}
-		models,e:=parseCSV(*caps,func(v string)bool{return v=="tts"||v=="asr"});if e!=nil{return e}
-		raw,e:=io.ReadAll(io.LimitReader(in,4001));if e!=nil||len(raw)>4000{return errors.New("invalid speech credential payload")};defer clear(raw)
+		caps := fs.String("capabilities", "", "choose tts,asr,ast,realtime or none; omission preserves current policy")
+		if e := fs.Parse(args[1:]); e != nil {
+			return e
+		}
+		if fs.NArg() != 0 {
+			return errors.New("unexpected arguments")
+		}
+		var models []string
+		var e error
+		if *caps == "none" {
+			models = []string{"disabled"}
+		} else if *caps != "" {
+			models, e = parseCSV(*caps, speechCapability)
+			if e != nil {
+				return e
+			}
+		}
+		raw, e := io.ReadAll(io.LimitReader(in, 4001))
+		if e != nil || len(raw) > 4000 {
+			return errors.New("invalid speech credential payload")
+		}
+		defer clear(raw)
 		var cfg speechCredentials
-		if !decodeStrict(raw,&cfg){return errors.New("invalid speech credential JSON")}
-		s,e:=openStore(dir);if e!=nil{return e};defer s.db.Close()
-		if e=s.setSpeech(ctx,cfg,models);e!=nil{return e}
-		fmt.Fprintln(out,"speech provider configured")
+		if !decodeStrict(raw, &cfg) {
+			return errors.New("invalid speech credential JSON")
+		}
+		s, e := openStore(dir)
+		if e != nil {
+			return e
+		}
+		defer s.db.Close()
+		if e = s.setSpeech(ctx, cfg, models); e != nil {
+			return e
+		}
+		fmt.Fprintln(out, "speech provider configured")
 		return nil
 	case "provider-set":
 		id := fs.String("id", "", "provider ID")
@@ -172,16 +198,23 @@ func run(args []string, in io.Reader, out, errOut io.Writer) error {
 		}
 		defer s.db.Close()
 		if command == "device-grant-speech" {
-			if err=s.grantSpeech(ctx,*id);err!=nil{return err};fmt.Fprintln(out,"speech route granted; token unchanged")
+			if err = s.grantSpeech(ctx, *id); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "speech route granted; token unchanged")
 		} else if command == "device-grant-free" {
-			if err = s.grantFree(ctx,*id); err != nil {return err}
-			fmt.Fprintln(out,"free route granted; token unchanged")
+			if err = s.grantFree(ctx, *id); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "free route granted; token unchanged")
 		} else {
-			if err = s.revoke(ctx, *id); err != nil { return err }
+			if err = s.revoke(ctx, *id); err != nil {
+				return err
+			}
 			fmt.Fprintln(out, "device revoked for new requests")
 		}
 		return nil
-	case "provider-list", "device-list", "usage", "provider-usage", "speech-usage":
+	case "provider-list", "device-list", "usage", "provider-usage", "speech-usage", "speech-diagnostics":
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -198,10 +231,12 @@ func run(args []string, in io.Reader, out, errOut io.Writer) error {
 			lines, err = s.listProviders(ctx)
 		} else if command == "device-list" {
 			lines, err = s.listDevices(ctx)
-		} else if command=="speech-usage" {
-			lines,err=s.listSpeechUsage(ctx)
-		} else if command=="provider-usage" {
-			lines,err=s.listProviderUsage(ctx)
+		} else if command == "speech-diagnostics" {
+			lines, err = s.listSpeechDiagnostics(ctx)
+		} else if command == "speech-usage" {
+			lines, err = s.listSpeechUsage(ctx)
+		} else if command == "provider-usage" {
+			lines, err = s.listProviderUsage(ctx)
 		} else {
 			lines, err = s.listUsage(ctx)
 		}
@@ -255,8 +290,8 @@ func (s *store) listDevices(ctx context.Context) ([][]string, error) {
 func (s *store) listUsage(ctx context.Context) ([][]string, error) {
 	return s.queryRows(ctx, 5, `SELECT device,date(day*86400,'unixepoch'),requests,successes,bytes FROM usage_day ORDER BY day DESC,device`, []string{"DEVICE", "UTC_DAY", "REQUESTS", "SUCCESSFUL", "RESPONSE_BYTES"})
 }
-func (s *store) listProviderUsage(ctx context.Context) ([][]string,error) {
-	return s.queryRows(ctx,6,"SELECT device,provider,date(day*86400,'unixepoch'),requests,successes,bytes FROM usage_provider_day ORDER BY day DESC,device,provider",[]string{"DEVICE","PROVIDER","UTC_DAY","REQUESTS","SUCCESSFUL","RESPONSE_BYTES"})
+func (s *store) listProviderUsage(ctx context.Context) ([][]string, error) {
+	return s.queryRows(ctx, 6, "SELECT device,provider,date(day*86400,'unixepoch'),requests,successes,bytes FROM usage_provider_day ORDER BY day DESC,device,provider", []string{"DEVICE", "PROVIDER", "UTC_DAY", "REQUESTS", "SUCCESSFUL", "RESPONSE_BYTES"})
 }
 func (s *store) queryRows(ctx context.Context, n int, query string, head []string) ([][]string, error) {
 	rows, e := s.db.QueryContext(ctx, query)

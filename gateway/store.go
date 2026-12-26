@@ -35,8 +35,8 @@ var officialProviderRoots = map[string]string{
 	"gemini":   "https://generativelanguage.googleapis.com/v1",
 	"doubao":   "https://ark.cn-beijing.volces.com/api/v3",
 	"openai":   "https://api.openai.com/v1",
-	"free": freeProviderRoot,
-	"speech": speechRoot,
+	"free":     freeProviderRoot,
+	"speech":   speechRoot,
 }
 var errQuota = errors.New("request allowance exceeded")
 var errMissing = errors.New("not configured or revoked")
@@ -139,7 +139,9 @@ func openStore(dir string) (*store, error) {
  CREATE TABLE IF NOT EXISTS quota (device TEXT PRIMARY KEY REFERENCES devices(id), minute INT NOT NULL, minute_calls INT NOT NULL);
  CREATE TABLE IF NOT EXISTS usage_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));
  CREATE TABLE IF NOT EXISTS usage_provider_day (device TEXT NOT NULL REFERENCES devices(id), provider TEXT NOT NULL, day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,provider,day));
- CREATE TABLE IF NOT EXISTS speech_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, tts_chars INT NOT NULL DEFAULT 0, asr_seconds INT NOT NULL DEFAULT 0, tts_requests INT NOT NULL DEFAULT 0, asr_requests INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));`)
+ CREATE TABLE IF NOT EXISTS speech_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, tts_chars INT NOT NULL DEFAULT 0, asr_seconds INT NOT NULL DEFAULT 0, tts_requests INT NOT NULL DEFAULT 0, asr_requests INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));
+ CREATE TABLE IF NOT EXISTS speech_live_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, reserved_seconds INT NOT NULL DEFAULT 0, ast_requests INT NOT NULL DEFAULT 0, realtime_requests INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));
+ CREATE TABLE IF NOT EXISTS speech_diagnostic (capability TEXT PRIMARY KEY, at INT NOT NULL, resource TEXT NOT NULL, auth_mode TEXT NOT NULL, http_status INT NOT NULL, provider_code INT NOT NULL, log_id TEXT NOT NULL);`)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -258,15 +260,21 @@ func (s *store) setProvider(ctx context.Context, id, base, key string, models []
 	}
 	if id == "free" && !contains(models, allProviderModels) {
 		for _, model := range models {
-			if !explicitFreeID(model) { return errors.New("free allowlist requires explicitly named free models") }
+			if !explicitFreeID(model) {
+				return errors.New("free allowlist requires explicitly named free models")
+			}
 		}
 	}
 	base, err = normalizeBase(base)
 	if err != nil {
 		return err
 	}
-	if id == "speech" && (base != speechRoot || !validSpeechEncoded(key) || !validSpeechModels(models)) { return errors.New("invalid speech credential, root or capabilities") }
-	if id == "free" && base != freeProviderRoot { return errors.New("free provider requires the official anonymous Kilo root") }
+	if id == "speech" && (base != speechRoot || !validSpeechEncoded(key) || !validSpeechModels(models)) {
+		return errors.New("invalid speech credential, root or capabilities")
+	}
+	if id == "free" && base != freeProviderRoot {
+		return errors.New("free provider requires the official anonymous Kilo root")
+	}
 	nonce := make([]byte, s.aead.NonceSize())
 	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
 		return err
@@ -297,8 +305,12 @@ func (s *store) provider(ctx context.Context, id string) (provider, error) {
 	}
 	defer clear(plain)
 	p.key = string(plain)
-	if id == "speech" && (p.base != speechRoot || !validSpeechEncoded(p.key)) { return provider{id: id}, errors.New("invalid speech provider") }
-	if id == "free" && (p.key != "" || p.base != freeProviderRoot) { return provider{id: id}, errors.New("invalid anonymous free provider configuration") }
+	if id == "speech" && (p.base != speechRoot || !validSpeechEncoded(p.key)) {
+		return provider{id: id}, errors.New("invalid speech provider")
+	}
+	if id == "free" && (p.key != "" || p.base != freeProviderRoot) {
+		return provider{id: id}, errors.New("invalid anonymous free provider configuration")
+	}
 	p.models = strings.Split(models, ",")
 	if err = validateProviderModels(p.models); err != nil {
 		return provider{id: id}, err
@@ -373,23 +385,42 @@ func (s *store) revoke(ctx context.Context, id string) error {
 	}
 	return err
 }
+
 // Grant only free access, retaining the device token and all its existing quotas.
 // A scoped device must be recreated explicitly rather than accidentally widened.
-func (s *store) grantFree(ctx context.Context, id string) error { return s.grantUnscoped(ctx,id,"free") }
-func (s *store) grantSpeech(ctx context.Context, id string) error { return s.grantUnscoped(ctx,id,"speech") }
+func (s *store) grantFree(ctx context.Context, id string) error {
+	return s.grantUnscoped(ctx, id, "free")
+}
+func (s *store) grantSpeech(ctx context.Context, id string) error {
+	return s.grantUnscoped(ctx, id, "speech")
+}
 func (s *store) grantUnscoped(ctx context.Context, id, route string) error {
-	if !identifier.MatchString(id) { return errors.New("invalid device name") }
-	tx, err := s.db.BeginTx(ctx,nil)
-	if err != nil { return err }
+	if !identifier.MatchString(id) {
+		return errors.New("invalid device name")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback()
 	var providers, scopes string
-	err = tx.QueryRowContext(ctx, "SELECT providers,model_scopes FROM devices WHERE id=? AND revoked=0",id).Scan(&providers,&scopes)
-	if errors.Is(err,sql.ErrNoRows) { return errMissing }
-	if err != nil { return err }
-	if contains(strings.Split(providers,","),route) { return tx.Commit() }
-	if scopes != "" { return errors.New("explicit model-scoped device requires explicit capability scopes") }
-	_, err=tx.ExecContext(ctx,"UPDATE devices SET providers=? WHERE id=? AND revoked=0",providers+","+route,id)
-	if err != nil { return err }
+	err = tx.QueryRowContext(ctx, "SELECT providers,model_scopes FROM devices WHERE id=? AND revoked=0", id).Scan(&providers, &scopes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errMissing
+	}
+	if err != nil {
+		return err
+	}
+	if contains(strings.Split(providers, ","), route) {
+		return tx.Commit()
+	}
+	if scopes != "" {
+		return errors.New("explicit model-scoped device requires explicit capability scopes")
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE devices SET providers=? WHERE id=? AND revoked=0", providers+","+route, id)
+	if err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 func (s *store) reserve(ctx context.Context, d device, now time.Time, routeProvider ...string) error {
@@ -432,9 +463,13 @@ func (s *store) reserve(ctx context.Context, d device, now time.Time, routeProvi
 	}
 	if len(routeProvider) == 1 && providerIDs[routeProvider[0]] {
 		_, err = tx.ExecContext(ctx, "INSERT INTO usage_provider_day(device,provider,day,requests) VALUES(?,?,?,1) ON CONFLICT(device,provider,day) DO UPDATE SET requests=requests+1", d.id, routeProvider[0], day)
-		if err != nil { return err }
-		_, err = tx.ExecContext(ctx, "DELETE FROM usage_provider_day WHERE day<?",day-31)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM usage_provider_day WHERE day<?", day-31)
+		if err != nil {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM usage_day WHERE day<?`, day-31)
 	if err != nil {
@@ -449,6 +484,6 @@ func (s *store) record(ctx context.Context, d device, now time.Time, n int64, su
 	}
 	_, _ = s.db.ExecContext(ctx, `UPDATE usage_day SET bytes=bytes+?,successes=successes+? WHERE device=? AND day=?`, n, ok, d.id, now.Unix()/86400)
 	if len(routeProvider) == 1 && providerIDs[routeProvider[0]] {
-		_, _ = s.db.ExecContext(ctx,"UPDATE usage_provider_day SET bytes=bytes+?,successes=successes+? WHERE device=? AND provider=? AND day=?",n,ok,d.id,routeProvider[0],now.Unix()/86400)
+		_, _ = s.db.ExecContext(ctx, "UPDATE usage_provider_day SET bytes=bytes+?,successes=successes+? WHERE device=? AND provider=? AND day=?", n, ok, d.id, routeProvider[0], now.Unix()/86400)
 	}
 }
