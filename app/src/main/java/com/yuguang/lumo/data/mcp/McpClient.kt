@@ -5,6 +5,8 @@ import com.yuguang.lumo.domain.mcp.McpTool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,16 +33,11 @@ class McpClient @Inject constructor(
         endpoint: String,
         authHeader: String,
     ): List<McpTool> = withContext(Dispatchers.IO) {
-        val initRes = postJsonRpc(
-            endpoint = endpoint,
-            authHeader = authHeader,
-            sessionId = null,
-            body = McpProtocol.buildInitializeRequest(1).toString(),
-        )
+        val sessionId = initialize(endpoint, authHeader)
         val listRes = postJsonRpc(
             endpoint = endpoint,
             authHeader = authHeader,
-            sessionId = initRes.sessionId,
+            sessionId = sessionId,
             body = McpProtocol.buildToolsListRequest(2).toString(),
         )
         McpProtocol.parseToolsList(listRes.payload, serverId, serverName, json)
@@ -52,21 +49,30 @@ class McpClient @Inject constructor(
         rawToolName: String,
         argumentsJson: String,
     ): String = withContext(Dispatchers.IO) {
-        val initRes = runCatching {
-            postJsonRpc(
-                endpoint = endpoint,
-                authHeader = authHeader,
-                sessionId = null,
-                body = McpProtocol.buildInitializeRequest(1).toString(),
-            )
-        }.getOrNull()
+        val sessionId = initialize(endpoint, authHeader)
         val callRes = postJsonRpc(
             endpoint = endpoint,
             authHeader = authHeader,
-            sessionId = initRes?.sessionId,
+            sessionId = sessionId,
             body = McpProtocol.buildToolCallRequest(3, rawToolName, argumentsJson, json).toString(),
         )
         McpProtocol.parseToolCallResult(callRes.payload, json)
+    }
+
+    /** MCP 2025-03-26 lifecycle: initialize → initialized notification → operation. */
+    private fun initialize(endpoint: String, authHeader: String): String? {
+        val ack = postJsonRpc(endpoint, authHeader, null, McpProtocol.buildInitializeRequest(1).toString())
+        val envelope = json.parseToJsonElement(ack.payload) as? JsonObject
+            ?: error("Invalid MCP initialize response")
+        check(envelope["jsonrpc"] == JsonPrimitive("2.0") && envelope["id"] == JsonPrimitive(1) &&
+            envelope["error"] == null) { "MCP initialization failed" }
+        val result = envelope["result"] as? JsonObject ?: error("Missing MCP initialize result")
+        check(result["protocolVersion"] == JsonPrimitive(McpProtocol.PROTOCOL_VERSION)) {
+            "Unsupported MCP protocol version"
+        }
+        postJsonRpc(endpoint, authHeader, ack.sessionId,
+            """{"jsonrpc":"2.0","method":"notifications/initialized"}""")
+        return ack.sessionId
     }
 
     private fun postJsonRpc(

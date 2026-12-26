@@ -6,7 +6,7 @@ import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
-import androidx.room.Update
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -49,14 +49,21 @@ interface ArtifactDao {
     @Query("SELECT * FROM artifacts ORDER BY pinned DESC, updatedAt DESC, id DESC")
     suspend fun all(): List<ArtifactEntity>
 
-    @Query("SELECT * FROM artifacts WHERE messageId = :messageId AND kind = :kind LIMIT 1")
-    suspend fun findByMessageAndKind(messageId: Long, kind: String): ArtifactEntity?
+    @Query("SELECT id FROM artifacts WHERE messageId = :messageId AND kind = :kind AND code = :code LIMIT 1")
+    suspend fun findSavedCode(messageId: Long, kind: String, code: String): Long?
 
     @Insert
     suspend fun insert(entity: ArtifactEntity): Long
 
-    @Update
-    suspend fun update(entity: ArtifactEntity)
+    @Transaction
+    suspend fun saveOnce(entity: ArtifactEntity): Long {
+        // One answer can contain more than one HTML/SVG block. Re-saving an identical
+        // block should not clobber its custom name or an independent saved block.
+        if (entity.messageId > 0L) {
+            findSavedCode(entity.messageId, entity.kind, entity.code)?.let { return it }
+        }
+        return insert(entity)
+    }
 
     @Query("UPDATE artifacts SET pinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: Long, pinned: Boolean)

@@ -25,9 +25,9 @@
     <string name="mcp_approval_trust">Trust Chat</string>
 
     <string name="rag_title">Knowledge Base</string>
-    <string name="rag_subtitle">Offline BM25 + CJK bigram index · On-device only</string>
+    <string name="rag_subtitle">Local document search · Optional chat citations</string>
     <string name="rag_enable_title">Auto-retrieve in chats</string>
-    <string name="rag_enable_note">When enabled, top matching local snippets are cited in prompts (works on both Free &amp; Paid tiers).</string>
+    <string name="rag_enable_note">Import and test search stay on this device. When enabled, matching filenames and excerpts are sent with your chat to the selected model provider.</string>
     <string name="rag_import">Import Doc</string>
     <string name="rag_import_hint">Supports TXT / MD / CSV / JSON / HTML / DOCX / EPUB / text-layer PDF</string>
     <string name="rag_import_ok">Imported "%1$s" (%2$d chunks)</string>
@@ -52,4 +52,5 @@
     <string name="quick_overlay_continue">Continue in Full Chat</string>
     <string name="quick_overlay_copy">Copy</string>
     <string name="quick_overlay_copied">Copied</string>
+    <string name="gemini_incomplete_stream">Gemini did not finish the response. No tools from this round ran.</string>
 </resources>

@@ -33,15 +33,16 @@ class ToolApprovalBus @Inject constructor() {
         conversationId: Long,
         toolName: String,
         serverName: String,
+        approvalKey: String,
         argumentsJson: String,
     ): ToolApprovalDecision {
         val allowedSet = trusted[conversationId]
-        if (allowedSet != null && allowedSet.contains(toolName)) {
+        if (allowedSet != null && allowedSet.contains(approvalKey)) {
             return ToolApprovalDecision.ALLOW_ONCE
         }
         return mutex.withLock {
             val recheck = trusted[conversationId]
-            if (recheck != null && recheck.contains(toolName)) {
+            if (recheck != null && recheck.contains(approvalKey)) {
                 return@withLock ToolApprovalDecision.ALLOW_ONCE
             }
             val requestId = UUID.randomUUID().toString()
@@ -58,7 +59,7 @@ class ToolApprovalBus @Inject constructor() {
                 val decision = withTimeoutOrNull(TIMEOUT_MS) { deferred.await() }
                     ?: ToolApprovalDecision.DENY
                 if (decision == ToolApprovalDecision.TRUST_CONVERSATION) {
-                    trusted.computeIfAbsent(conversationId) { ConcurrentHashMap.newKeySet() }.add(toolName)
+                    trusted.computeIfAbsent(conversationId) { ConcurrentHashMap.newKeySet() }.add(approvalKey)
                 }
                 decision
             } finally {

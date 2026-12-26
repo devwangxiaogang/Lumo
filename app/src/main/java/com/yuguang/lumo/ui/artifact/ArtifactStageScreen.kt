@@ -144,7 +144,7 @@ fun ArtifactStageScreen(
                                     ),
                                 )
                             }
-                            IconButton(onClick = { viewModel.saveToWorkshop() }) {
+                            IconButton(onClick = { viewModel.saveToWorkshop() }, enabled = state.savedId == null) {
                                 Icon(
                                     imageVector = if (state.savedId != null) LumoIcons.CheckOn else LumoIcons.Craft,
                                     contentDescription = stringResource(
@@ -385,7 +385,7 @@ fun ArtifactStageScreen(
                     ArtifactWebSandbox(
                         kind = state.kind,
                         code = state.code,
-                        originKey = (state.savedId ?: state.messageId).toString(),
+                        originKey = state.sandboxKey,
                         themeTokens = themeTokens,
                         reloadKey = reloadKey,
                         onConsoleMessage = { msg ->

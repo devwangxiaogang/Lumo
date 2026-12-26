@@ -206,11 +206,12 @@ fun TranslateScreen(
     val needCameraText = stringResource(R.string.vision_need_camera)
     val cameraUnavailableText = stringResource(R.string.photo_camera_unavailable)
     val photoCopiedText = stringResource(R.string.photo_copied)
-    var pendingCaptureUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingCaptureUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     val takePhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { success ->
         val uri = pendingCaptureUri
+        pendingCaptureUri = null
         if (success && uri != null) {
             viewModel.selectPhoto(uri)
             viewModel.translatePhoto()

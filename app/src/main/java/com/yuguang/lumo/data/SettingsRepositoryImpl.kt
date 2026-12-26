@@ -93,7 +93,7 @@ class SettingsRepositoryImpl @Inject constructor(
         prefs.edit().putBoolean(AUTO_TITLE, enabled).apply()
     }
 
-    override suspend fun ragEnabled(): Boolean = prefs.getBoolean(RAG_ENABLED, true)
+    override suspend fun ragEnabled(): Boolean = prefs.getBoolean(RAG_ENABLED, false)
 
     override suspend fun setRagEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(RAG_ENABLED, enabled).apply()

@@ -1,0 +1,4 @@
+<resources>
+    <string name="quick_reply_incomplete">The reply is incomplete and cannot be continued in chat.</string>
+    <string name="quick_reply_save_failed">Could not save the reply. Please try again.</string>
+</resources>

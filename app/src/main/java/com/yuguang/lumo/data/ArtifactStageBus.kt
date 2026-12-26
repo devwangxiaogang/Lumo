@@ -4,6 +4,8 @@ import com.yuguang.lumo.domain.artifact.ArtifactKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,6 +17,7 @@ data class LiveArtifactDraft(
     val conversationId: Long = 0L,
     val messageId: Long = 0L,
     val savedId: Long? = null,
+    val sandboxKey: String = "draft-${UUID.randomUUID()}",
 )
 
 /**
@@ -30,8 +33,9 @@ class ArtifactStageBus @Inject constructor() {
         state.value = draft
     }
 
-    fun updateSavedId(id: Long) {
-        val prev = state.value ?: return
-        state.value = prev.copy(savedId = id)
+    fun updateSavedId(sandboxKey: String, id: Long) {
+        state.update { draft ->
+            if (draft?.sandboxKey == sandboxKey) draft.copy(savedId = id) else draft
+        }
     }
 }

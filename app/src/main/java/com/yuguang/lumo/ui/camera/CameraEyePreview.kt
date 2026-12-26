@@ -12,13 +12,14 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.os.Handler
-import android.os.HandlerThread
+import android.os.Looper
 import android.util.Base64
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
@@ -34,10 +35,12 @@ class CameraEyeController {
     private var textureView: TextureView? = null
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
-    private var bgThread: HandlerThread? = null
-    private var bgHandler: Handler? = null
-    private var currentFront: Boolean = false
-    @Volatile
+    // All ownership transitions and state callbacks run on the same looper. Unlike a
+    // per-view handler thread it remains alive to close late callbacks after disposal.
+    private val callbackHandler = Handler(Looper.getMainLooper())
+    private val leases = CameraOpenLeases<SurfaceTexture>()
+    private var resumed = false
+
     var desiredFront: Boolean = false
     private var previewWidth: Int = 0
     private var previewHeight: Int = 0
@@ -45,7 +48,22 @@ class CameraEyeController {
     private var previewSurface: Surface? = null
 
     fun attach(view: TextureView) {
+        if (textureView !== view) closeCamera()
         textureView = view
+    }
+
+    fun resume() {
+        resumed = true
+        textureView?.let { open(it.context, desiredFront) }
+    }
+
+    fun pause() {
+        resumed = false
+        closeCamera()
+    }
+
+    fun surfaceDestroyed(view: TextureView) {
+        if (textureView === view) closeCamera()
     }
 
     /** 按中心裁剪（center-crop）计算预览 Matrix，避免横竖比例拉伸变形。 */
@@ -61,35 +79,24 @@ class CameraEyeController {
             val scaleY = (bufferH * scale) / viewRect.height()
             setScale(scaleX, scaleY, viewRect.centerX(), viewRect.centerY())
         }
-        view.post { view.setTransform(matrix) }
+        view.setTransform(matrix)
     }
 
     fun captureFrameDataUrl(maxDim: Int = 768, quality: Int = 78): String? {
         val view = textureView ?: return null
-        if (!view.isAvailable) return null
-        val bitmap = runCatching { view.bitmap }.getOrNull() ?: return null
-        val scaled = try {
-            val longest = max(bitmap.width, bitmap.height)
-            if (longest > maxDim && longest > 0) {
-                val ratio = maxDim.toFloat() / longest.toFloat()
-                val w = (bitmap.width * ratio).toInt().coerceAtLeast(1)
-                val h = (bitmap.height * ratio).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(bitmap, w, h, true)
-            } else {
-                bitmap
-            }
-        } catch (_: Exception) {
-            bitmap
-        }
+        if (!resumed || captureSession == null || !view.isAvailable || view.width <= 0 || view.height <= 0) return null
+        val ratio = (maxDim.toFloat() / max(view.width, view.height)).coerceAtMost(1f)
+        val w = (view.width * ratio).toInt().coerceAtLeast(1)
+        val h = (view.height * ratio).toInt().coerceAtLeast(1)
+        val bitmap = runCatching { view.getBitmap(w, h) }.getOrNull() ?: return null
         return try {
             val stream = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)) return null
             val b64 = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
             "data:image/jpeg;base64,$b64"
         } catch (_: Exception) {
             null
         } finally {
-            if (scaled !== bitmap) scaled.recycle()
             bitmap.recycle()
         }
     }
@@ -99,10 +106,8 @@ class CameraEyeController {
     fun open(context: Context, front: Boolean) {
         val view = textureView ?: return
         val texture = view.surfaceTexture ?: return
-        if (cameraDevice != null && currentFront == front) return
+        if (!resumed || leases.matches(texture, front)) return
         closeCamera()
-        currentFront = front
-        ensureThread()
 
         val manager = context.getSystemService(CameraManager::class.java) ?: return
         val desiredFacing = if (front) {
@@ -135,32 +140,37 @@ class CameraEyeController {
             configureTransform(view, view.width, view.height)
         }
 
+        val lease = leases.start(texture, front)
         runCatching {
             manager.openCamera(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
+                        if (!leases.owns(lease)) {
+                            camera.close()
+                            return
+                        }
                         cameraDevice = camera
-                        startPreview(camera, texture)
+                        startPreview(camera, texture, lease)
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
                         camera.close()
-                        if (cameraDevice === camera) cameraDevice = null
+                        if (leases.owns(lease)) closeCamera()
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
                         camera.close()
-                        if (cameraDevice === camera) cameraDevice = null
+                        if (leases.owns(lease)) closeCamera()
                     }
                 },
-                bgHandler,
+                callbackHandler,
             )
-        }
+        }.onFailure { if (leases.owns(lease)) closeCamera() }
     }
 
     @Suppress("DEPRECATION")
-    private fun startPreview(camera: CameraDevice, texture: SurfaceTexture) {
+    private fun startPreview(camera: CameraDevice, texture: SurfaceTexture, lease: CameraOpenLeases.Lease<SurfaceTexture>) {
         val surface = Surface(texture)
         previewSurface = surface
         runCatching {
@@ -172,20 +182,27 @@ class CameraEyeController {
                 listOf(surface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        captureSession = session
-                        runCatching {
-                            session.setRepeatingRequest(requestBuilder.build(), null, bgHandler)
+                        if (!leases.owns(lease)) {
+                            session.close()
+                            return
                         }
+                        captureSession = session
+                        runCatching { session.setRepeatingRequest(requestBuilder.build(), null, callbackHandler) }
+                            .onFailure { closeCamera() }
                     }
 
-                    override fun onConfigureFailed(session: CameraCaptureSession) = Unit
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        session.close()
+                        if (leases.owns(lease)) closeCamera()
+                    }
                 },
-                bgHandler,
+                callbackHandler,
             )
-        }
+        }.onFailure { if (leases.owns(lease)) closeCamera() }
     }
 
-    fun closeCamera() {
+    private fun closeCamera() {
+        leases.clear()
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
@@ -195,18 +212,8 @@ class CameraEyeController {
     }
 
     fun release() {
-        closeCamera()
-        bgThread?.quitSafely()
-        bgThread = null
-        bgHandler = null
+        pause()
         textureView = null
-    }
-
-    private fun ensureThread() {
-        if (bgThread != null) return
-        val thread = HandlerThread("lumo-camera-eye").apply { start() }
-        bgThread = thread
-        bgHandler = Handler(thread.looper)
     }
 }
 
@@ -221,6 +228,10 @@ fun CameraEyePreview(
     modifier: Modifier = Modifier,
 ) {
     controller.desiredFront = frontLens
+    LifecycleResumeEffect(controller) {
+        controller.resume()
+        onPauseOrDispose { controller.pause() }
+    }
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }
@@ -240,7 +251,7 @@ fun CameraEyePreview(
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                        controller.closeCamera()
+                        controller.surfaceDestroyed(tv)
                         return true
                     }
 

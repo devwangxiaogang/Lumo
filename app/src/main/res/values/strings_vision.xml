@@ -16,7 +16,7 @@
     <string name="voice_saved_banner">通话已沉淀为对话（%1$d 轮）· 查看</string>
     <string name="voice_saved_title">语音通话 · %1$s</string>
 
-    <string name="photo_camera_shot">拍照直译</string>
+    <string name="photo_camera_shot">拍照并发送翻译</string>
     <string name="photo_album_pick">相册选图</string>
     <string name="photo_mode_overlay">原位叠译</string>
     <string name="photo_mode_list">列表对照</string>

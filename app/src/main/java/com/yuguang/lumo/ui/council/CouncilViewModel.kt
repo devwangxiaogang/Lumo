@@ -236,7 +236,10 @@ class CouncilViewModel @Inject constructor(
         judgeFlow.value = provider to model
     }
 
+    private var startingSession = false
+
     fun startDebate() {
+        if (startingSession || activeIdFlow.value != 0L) return
         val topic = topicFlow.value.trim()
         if (topic.isEmpty()) {
             messagesFlow.tryEmit(context.getString(R.string.council_topic_empty))
@@ -249,13 +252,16 @@ class CouncilViewModel @Inject constructor(
         }
         stopPodcast()
         val (judgeProvider, judgeModel) = judgeFlow.value
+        startingSession = true
         viewModelScope.launch {
-            runCatching {
-                repository.startSession(topic, seats, judgeProvider, judgeModel)
-            }.onSuccess { id ->
-                activeIdFlow.value = id
-            }.onFailure { err ->
-                messagesFlow.tryEmit(err.message ?: context.getString(R.string.request_failed))
+            try {
+                activeIdFlow.value = repository.startSession(topic, seats, judgeProvider, judgeModel)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                messagesFlow.tryEmit(error.message ?: context.getString(R.string.request_failed))
+            } finally {
+                startingSession = false
             }
         }
     }

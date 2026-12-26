@@ -1,0 +1,4 @@
+<resources>
+    <string name="quick_reply_incomplete">回答未完成，无法转入完整对话。</string>
+    <string name="quick_reply_save_failed">未能保存回答，请重试。</string>
+</resources>

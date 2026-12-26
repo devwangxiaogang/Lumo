@@ -26,6 +26,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +54,8 @@ class CouncilRepositoryImpl @Inject constructor(
     @AppScope private val appScope: CoroutineScope,
 ) : CouncilRepository {
 
+    // Serialize short DAO setup only; different sessions still stream concurrently.
+    private val roundSetup = Mutex()
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val revision = MutableStateFlow(0L)
 
@@ -71,7 +76,7 @@ class CouncilRepositoryImpl @Inject constructor(
         seats: List<CouncilSeat>,
         judgeProvider: ProviderId,
         judgeModel: String,
-    ): Long {
+    ): Long = roundSetup.withLock {
         val cleanTopic = topic.trim()
         require(cleanTopic.isNotEmpty()) { context.getString(R.string.council_topic_empty) }
         require(seats.size >= 2) { context.getString(R.string.council_need_two_seats) }
@@ -114,14 +119,14 @@ class CouncilRepositoryImpl @Inject constructor(
                 revision.update { it + 1 }
             }
         }
-        return sessionId
+        sessionId
     }
 
-    override suspend fun nextRebuttalRound(sessionId: Long, interjection: String): String? {
-        if (jobs[sessionId]?.isActive == true) return context.getString(R.string.council_running)
-        val sessionEntity = councilDao.getSession(sessionId) ?: return context.getString(R.string.council_missing)
+    override suspend fun nextRebuttalRound(sessionId: Long, interjection: String): String? = roundSetup.withLock {
+        if (jobs[sessionId]?.isCompleted == false) return@withLock context.getString(R.string.council_running)
+        val sessionEntity = councilDao.getSession(sessionId) ?: return@withLock context.getString(R.string.council_missing)
         val seats = CouncilSeatCodec.decode(sessionEntity.seatsJson)
-        if (seats.size < 2) return context.getString(R.string.council_need_two_seats)
+        if (seats.size < 2) return@withLock context.getString(R.string.council_need_two_seats)
         val nextRound = sessionEntity.currentRound + 1
         val now = System.currentTimeMillis()
         val cleanNote = interjection.trim()
@@ -178,15 +183,16 @@ class CouncilRepositoryImpl @Inject constructor(
                 revision.update { it + 1 }
             }
         }
-        return null
+        null
     }
 
-    override suspend fun runVerdict(sessionId: Long): String? {
-        if (jobs[sessionId]?.isActive == true) return context.getString(R.string.council_running)
-        val sessionEntity = councilDao.getSession(sessionId) ?: return context.getString(R.string.council_missing)
+    override suspend fun runVerdict(sessionId: Long): String? = roundSetup.withLock {
+        if (jobs[sessionId]?.isCompleted == false) return@withLock context.getString(R.string.council_running)
+        val sessionEntity = councilDao.getSession(sessionId) ?: return@withLock context.getString(R.string.council_missing)
         val seats = CouncilSeatCodec.decode(sessionEntity.seatsJson)
         val entries = councilDao.getEntries(sessionId).map { it.toDomain() }
-        val judgeProvider = runCatching { ProviderId.valueOf(sessionEntity.judgeProvider) }.getOrDefault(ProviderId.FREE)
+        val judgeProvider = ProviderId.entries.firstOrNull { it.name == sessionEntity.judgeProvider }
+            ?: return@withLock context.getString(R.string.council_missing)
         val judgeModel = sessionEntity.judgeModel.ifBlank { judgeProvider.defaultModel }
         val isEnglish = isEnglishLocale(context.resources.configuration)
         val messages = CouncilEngine.buildVerdictMessages(sessionEntity.topic, seats, entries, isEnglish)
@@ -207,7 +213,7 @@ class CouncilRepositoryImpl @Inject constructor(
                 revision.update { it + 1 }
             }
         }
-        return null
+        null
     }
 
     override suspend fun generateDecisionArtifact(sessionId: Long): Result<String> = runCatching {
@@ -216,14 +222,12 @@ class CouncilRepositoryImpl @Inject constructor(
         val isEnglish = isEnglishLocale(context.resources.configuration)
         val messages = CouncilEngine.buildDecisionArtifactMessages(sessionEntity.topic, entries, isEnglish)
 
-        var provider = runCatching { ProviderId.valueOf(sessionEntity.judgeProvider) }.getOrDefault(ProviderId.FREE)
-        var model = sessionEntity.judgeModel.ifBlank { provider.defaultModel }
-        var config = settingsRepository.get(provider)
-        if (provider.requiresKey && config.apiKey.isBlank()) {
-            val starting = settingsRepository.startingModel()
-            provider = starting.provider
-            model = starting.model
-            config = settingsRepository.get(provider)
+        // Never forward an entire debate to a different service because a key was removed.
+        val provider = ProviderId.valueOf(sessionEntity.judgeProvider)
+        val model = sessionEntity.judgeModel.ifBlank { provider.defaultModel }
+        val config = settingsRepository.get(provider)
+        check(!provider.requiresKey || config.apiKey.isNotBlank()) {
+            context.getString(R.string.need_provider_key, context.getString(provider.nameRes))
         }
         val llm = providers[provider]
             ?: error(context.getString(R.string.provider_missing, context.getString(provider.nameRes)))
@@ -246,7 +250,8 @@ class CouncilRepositoryImpl @Inject constructor(
             }
         }
         val raw = out.toString().trim()
-        if (raw.isEmpty()) error(failure ?: context.getString(R.string.council_artifact_failed))
+        failure?.let { error(it) }
+        if (raw.isEmpty()) error(context.getString(R.string.council_artifact_failed))
         val extracted = ArtifactExtractor.firstArtifact(raw, sessionEntity.topic.take(24))?.code
         val html = extracted ?: raw.takeIf {
             it.contains("<!doctype", ignoreCase = true) || it.contains("<html", ignoreCase = true)
@@ -259,8 +264,10 @@ class CouncilRepositoryImpl @Inject constructor(
     }
 
     override suspend fun delete(sessionId: Long) {
-        jobs.remove(sessionId)?.cancel()
-        councilDao.deleteSession(sessionId)
+        roundSetup.withLock {
+            jobs[sessionId]?.cancelAndJoin()
+            councilDao.deleteSession(sessionId)
+        }
         revision.update { it + 1 }
     }
 

@@ -44,7 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -68,7 +68,6 @@ import com.yuguang.lumo.ui.theme.AiTheme
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import com.yuguang.lumo.ui.theme.LumoIcons
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -107,7 +106,14 @@ class QuickOverlayActivity : ComponentActivity() {
                 val state = vm.state
                 val palette = LocalLumoPalette.current
                 val context = LocalContext.current
-                val scope = rememberCoroutineScope()
+                LaunchedEffect(state.promotedId) {
+                    val id = state.promotedId ?: return@LaunchedEffect
+                    startActivity(
+                        mainIntent(IncomingShareBus.ACTION_OPEN_CHAT)
+                            .putExtra(IncomingShareBus.EXTRA_CONVERSATION_ID, id),
+                    )
+                    finish()
+                }
                 val copiedLabel = stringResource(R.string.quick_overlay_copied)
 
                 Box(
@@ -197,14 +203,14 @@ class QuickOverlayActivity : ComponentActivity() {
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(
                                     onSend = {
-                                        if (state.query.isNotBlank() && !state.running) vm.send()
+                                        if (state.query.isNotBlank() && !state.running && !state.promoting && state.promotedId == null) vm.send()
                                     },
                                 ),
                                 modifier = Modifier.weight(1f),
                             )
                             Button(
                                 onClick = vm::send,
-                                enabled = state.query.isNotBlank() && !state.running,
+                                enabled = state.query.isNotBlank() && !state.running && !state.promoting && state.promotedId == null,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             ) {
                                 Text(stringResource(R.string.quick_overlay_send), maxLines = 1)
@@ -213,7 +219,7 @@ class QuickOverlayActivity : ComponentActivity() {
                         if (state.running && state.answer.isEmpty()) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         }
-                        state.error?.let { err ->
+                        (state.error?.takeIf { it.isNotBlank() } ?: state.errorRes?.let { stringResource(it) })?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                         if (state.answer.isNotBlank()) {
@@ -249,16 +255,8 @@ class QuickOverlayActivity : ComponentActivity() {
                                     )
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val convId = vm.promoteToFullChat()
-                                            startActivity(
-                                                mainIntent(IncomingShareBus.ACTION_OPEN_CHAT)
-                                                    .putExtra(IncomingShareBus.EXTRA_CONVERSATION_ID, convId),
-                                            )
-                                            finish()
-                                        }
-                                    },
+                                    enabled = state.canPromote,
+                                    onClick = vm::promoteToFullChat,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
                                     Text(

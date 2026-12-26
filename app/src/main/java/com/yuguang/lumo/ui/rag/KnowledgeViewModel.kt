@@ -29,7 +29,7 @@ class KnowledgeViewModel @Inject constructor(
     val docs: StateFlow<List<KnowledgeDoc>> = repository.observeDocs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val ragEnabledFlow = MutableStateFlow(true)
+    private val ragEnabledFlow = MutableStateFlow(false)
     val ragEnabled: StateFlow<Boolean> = ragEnabledFlow
 
     private val importingFlow = MutableStateFlow(false)

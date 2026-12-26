@@ -5,23 +5,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.yuguang.lumo.data.local.ConversationDao
-import com.yuguang.lumo.data.local.ConversationEntity
-import com.yuguang.lumo.data.local.MessageDao
-import com.yuguang.lumo.data.local.MessageEntity
+import com.yuguang.lumo.R
+import com.yuguang.lumo.data.local.AppDatabase
 import com.yuguang.lumo.domain.LlmProvider
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.ChatRequest
-import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.Role
-import com.yuguang.lumo.domain.model.StreamEvent
 import com.yuguang.lumo.domain.model.WireMessage
 import com.yuguang.lumo.domain.model.freeFallbackChain
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -32,24 +26,27 @@ data class QuickOverlayUiState(
     val running: Boolean = false,
     val error: String? = null,
     val modelLabel: String = "",
+    val errorRes: Int? = null,
+    val canPromote: Boolean = false,
+    val promoting: Boolean = false,
+    val promotedId: Long? = null,
 )
 
 @HiltViewModel
 class QuickOverlayViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val providers: Map<ProviderId, @JvmSuppressWildcards LlmProvider>,
-    private val conversationDao: ConversationDao,
-    private val messageDao: MessageDao,
+    private val database: AppDatabase,
 ) : ViewModel() {
     var state by mutableStateOf(QuickOverlayUiState())
         private set
 
-    private var job: Job? = null
+    private val handoff = QuickReplyHandoff()
 
     init {
         viewModelScope.launch {
             val starting = settingsRepository.startingModel()
-            state = state.copy(modelLabel = starting.model)
+            if (state.lastQuestion.isEmpty()) state = state.copy(modelLabel = starting.model)
         }
     }
 
@@ -59,20 +56,23 @@ class QuickOverlayViewModel @Inject constructor(
 
     fun send() {
         val question = state.query.trim()
-        if (question.isEmpty()) return
-        job?.cancel()
-        state = state.copy(query = "", lastQuestion = question, answer = "", running = true, error = null)
-        job = viewModelScope.launch {
+        if (question.isEmpty() || state.running || state.promoting || state.promotedId != null) return
+        handoff.reset()
+        state = state.copy(
+            query = "", lastQuestion = question, answer = "", running = true,
+            canPromote = false, error = null, errorRes = null,
+        )
+        viewModelScope.launch {
             try {
                 val selected = settingsRepository.startingModel()
+                state = state.copy(modelLabel = selected.model)
                 val config = settingsRepository.get(selected.provider)
                 val llm = providers[selected.provider]
                 if (llm == null) {
                     state = state.copy(running = false, error = "Provider unavailable")
                     return@launch
                 }
-                var acc = ""
-                llm.stream(
+                val events = llm.stream(
                     apiKey = config.apiKey,
                     baseUrl = config.baseUrl,
                     request = ChatRequest(
@@ -85,68 +85,36 @@ class QuickOverlayViewModel @Inject constructor(
                         },
                         maxOutputTokens = 1_024,
                     ),
-                ).catch { err ->
-                    state = state.copy(running = false, error = err.message)
-                }.collect { event ->
-                    when (event) {
-                        is StreamEvent.Delta -> {
-                            acc += event.text
-                            state = state.copy(answer = acc)
-                        }
-                        is StreamEvent.Failed -> state = state.copy(running = false, error = event.message)
-                        is StreamEvent.Completed -> state = state.copy(running = false)
-                        else -> Unit
-                    }
+                )
+                val error = handoff.receive(events, question, selected.provider.name, selected.model) {
+                    state = state.copy(answer = it)
                 }
-                state = state.copy(running = false)
-            } catch (_: CancellationException) {
-                state = state.copy(running = false)
-            } catch (t: Throwable) {
-                state = state.copy(running = false, error = t.message)
+                state = state.copy(
+                    running = false, canPromote = handoff.canClaim, error = error,
+                    errorRes = if (!handoff.canClaim) R.string.quick_reply_incomplete else null,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                state = state.copy(running = false, error = e.message, errorRes = R.string.quick_reply_incomplete)
             }
         }
     }
 
-    /** 把当前浮窗问答写入 Room 新会话并返回会话 ID。 */
-    suspend fun promoteToFullChat(): Long {
-        val selected = settingsRepository.startingModel()
-        val now = System.currentTimeMillis()
-        val title = state.lastQuestion.take(24)
-        val convId = conversationDao.insert(
-            ConversationEntity(
-                title = title,
-                provider = selected.provider.name,
-                model = selected.model,
-                systemPrompt = "",
-                updatedAt = now,
-            ),
-        )
-        var lastId = 0L
-        if (state.lastQuestion.isNotBlank()) {
-            lastId = messageDao.insert(
-                MessageEntity(
-                    conversationId = convId,
-                    role = Role.USER.name,
-                    content = state.lastQuestion,
-                    status = MessageStatus.DONE.name,
-                    createdAt = now,
-                    parentId = 0L,
-                ),
-            )
+    /** Reserve the completed turn before launching a save. Rotation does not cancel the write. */
+    fun promoteToFullChat() {
+        val turn = handoff.claim() ?: return
+        state = state.copy(canPromote = false, promoting = true, error = null, errorRes = null)
+        viewModelScope.launch {
+            try {
+                val id = database.persistQuickTurn(turn)
+                state = state.copy(promoting = false, promotedId = id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                handoff.retry(turn)
+                state = state.copy(promoting = false, canPromote = true, errorRes = R.string.quick_reply_save_failed)
+            }
         }
-        if (state.answer.isNotBlank()) {
-            lastId = messageDao.insert(
-                MessageEntity(
-                    conversationId = convId,
-                    role = Role.ASSISTANT.name,
-                    content = state.answer,
-                    status = MessageStatus.DONE.name,
-                    createdAt = now + 1,
-                    parentId = lastId,
-                ),
-            )
-        }
-        if (lastId > 0L) conversationDao.setLeaf(convId, lastId)
-        return convId
     }
 }

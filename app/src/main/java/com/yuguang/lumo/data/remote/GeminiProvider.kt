@@ -75,6 +75,7 @@ class GeminiProvider @Inject constructor(
                 val source = payload.source()
                 var promptTokens: Int? = null
                 var completionTokens: Int? = null
+                var terminalStatus: String? = null
                 var thoughtSignature = ""
                 val toolBuffers = sortedMapOf<Int, ToolBuffer>()
 
@@ -100,6 +101,8 @@ class GeminiProvider @Inject constructor(
                         is GeminiSseEvent.Completed -> {
                             promptTokens = event.promptTokens ?: promptTokens
                             completionTokens = event.completionTokens ?: completionTokens
+                            terminalStatus = event.status
+                            break
                         }
                         is GeminiSseEvent.Failed -> {
                             emit(StreamEvent.Failed(event.message))
@@ -108,6 +111,17 @@ class GeminiProvider @Inject constructor(
                     }
                 }
 
+                // A partial stream is not authority to execute a partially received function call.
+                val complete = terminalStatus == "completed" ||
+                    (terminalStatus == "requires_action" && toolBuffers.isNotEmpty())
+                if (!complete || toolBuffers.values.any { it.id.isBlank() || it.name.isBlank() ||
+                        runCatching { json.parseToJsonElement(it.arguments.ifBlank { "{}" }) }
+                            .getOrNull() !is kotlinx.serialization.json.JsonObject
+                    }
+                ) {
+                    emit(StreamEvent.Failed(context.getString(R.string.gemini_incomplete_stream)))
+                    return@flow
+                }
                 val calls = toolBuffers.values.mapNotNull { buf ->
                     val name = buf.name.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     ToolCallRequest(

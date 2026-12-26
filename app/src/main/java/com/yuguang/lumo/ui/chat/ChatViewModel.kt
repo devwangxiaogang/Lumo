@@ -27,6 +27,7 @@ import com.yuguang.lumo.domain.model.BranchIndex
 import com.yuguang.lumo.domain.model.BranchPath
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.ModelChoice
 import com.yuguang.lumo.domain.model.ProviderId
@@ -137,6 +138,14 @@ class ChatViewModel @Inject constructor(
     val nav = navFlow.asSharedFlow()
 
     private val conversationFlow = repository.observeConversation(conversationId)
+    val drawRoute: StateFlow<ImageGenerationRoute?> = combine(
+        conversationFlow,
+        settingsRepository.observe(ProviderId.GEMINI),
+        settingsRepository.observe(ProviderId.DOUBAO),
+    ) { conversation, gemini, doubao ->
+        conversation?.let { ImageGenerationRoute.select(it.provider, gemini.apiKey.isNotBlank(), doubao.apiKey.isNotBlank()) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val catalogFlow = conversationFlow.flatMapLatest { conversation ->
         if (conversation == null) flowOf(emptyList())
         else modelCatalog.observe(conversation.provider)
@@ -387,8 +396,13 @@ class ChatViewModel @Inject constructor(
                     errorsFlow.emit(context.getString(R.string.cmd_need_argument, "/draw"))
                     return
                 }
+                val route = drawRoute.value
+                if (route == null) {
+                    errorsFlow.emit(context.getString(R.string.need_doubao_for_draw))
+                    return
+                }
                 cancelStreamingRead()
-                val reason = repository.send(conversationId, command.prompt, emptyList(), drawMode = true)
+                val reason = repository.send(conversationId, command.prompt, emptyList(), drawMode = true, expectedImageRoute = route)
                 if (reason == null) {
                     input.value = ""
                     drawMode.value = false
@@ -516,8 +530,13 @@ class ChatViewModel @Inject constructor(
         val text = input.value
         val images = pendingImages.value
         val drawing = drawMode.value
+        val route = drawRoute.value
         viewModelScope.launch {
-            val reason = repository.send(conversationId, text, images, drawing)
+            if (drawing && route == null) {
+                errorsFlow.emit(context.getString(R.string.need_doubao_for_draw))
+                return@launch
+            }
+            val reason = repository.send(conversationId, text, images, drawing, expectedImageRoute = if (drawing) route else null)
             if (reason == null) {
                 input.value = ""
                 pendingImages.value = emptyList()

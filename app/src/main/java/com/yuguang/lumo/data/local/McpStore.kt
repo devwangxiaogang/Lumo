@@ -34,14 +34,21 @@ interface McpDao {
     @Insert
     suspend fun insert(entity: McpServerEntity): Long
 
-    @Query("UPDATE mcp_servers SET name = :name, endpoint = :endpoint, authHeader = :authHeader WHERE id = :id")
+    @Query("""
+        UPDATE mcp_servers SET
+            enabled = CASE WHEN endpoint != :endpoint OR authHeader != :authHeader THEN 0 ELSE enabled END,
+            toolsJson = CASE WHEN endpoint != :endpoint OR authHeader != :authHeader THEN '[]' ELSE toolsJson END,
+            lastError = CASE WHEN endpoint != :endpoint OR authHeader != :authHeader THEN '' ELSE lastError END,
+            lastSyncedAt = CASE WHEN endpoint != :endpoint OR authHeader != :authHeader THEN 0 ELSE lastSyncedAt END,
+            name = :name, endpoint = :endpoint, authHeader = :authHeader WHERE id = :id
+    """)
     suspend fun updateMeta(id: Long, name: String, endpoint: String, authHeader: String)
 
     @Query("UPDATE mcp_servers SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean)
 
-    @Query("UPDATE mcp_servers SET toolsJson = :toolsJson, lastSyncedAt = :syncedAt, lastError = :lastError WHERE id = :id")
-    suspend fun updateSyncResult(id: Long, toolsJson: String, syncedAt: Long, lastError: String)
+    @Query("UPDATE mcp_servers SET toolsJson = :toolsJson, lastSyncedAt = :syncedAt, lastError = :lastError WHERE id = :id AND endpoint = :endpoint AND authHeader = :authHeader")
+    suspend fun updateSyncResult(id: Long, endpoint: String, authHeader: String, toolsJson: String, syncedAt: Long, lastError: String): Int
 
     @Query("DELETE FROM mcp_servers WHERE id = :id")
     suspend fun delete(id: Long)

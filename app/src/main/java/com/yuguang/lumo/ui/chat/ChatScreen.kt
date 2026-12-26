@@ -112,6 +112,7 @@ import com.yuguang.lumo.domain.artifact.ExtractedArtifact
 import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.ui.localizedSummary
@@ -168,6 +169,7 @@ fun ChatScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
+    val drawRoute by viewModel.drawRoute.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -466,6 +468,7 @@ fun ChatScreen(
                     input = state.input,
                     pendingImages = state.pendingImages,
                     drawMode = state.drawMode,
+                    drawRoute = drawRoute,
                     generating = state.generating,
                     voiceMode = voiceMode,
                     voicePhase = voicePhase,
@@ -893,6 +896,7 @@ private fun ChatComposer(
     input: String,
     pendingImages: List<Uri>,
     drawMode: Boolean,
+    drawRoute: ImageGenerationRoute?,
     generating: Boolean,
     voiceMode: Boolean,
     voicePhase: VoicePhase,
@@ -993,9 +997,14 @@ private fun ChatComposer(
                     }
                 }
             }
-            if (drawMode) {
+            if (drawMode || ChatCommand.parse(input) is ChatCommand.Draw) {
+                val destinationRes = when (drawRoute) {
+                    ImageGenerationRoute.GEMINI -> R.string.draw_route_gemini
+                    ImageGenerationRoute.SEEDREAM -> R.string.draw_route_seedream
+                    null -> R.string.need_doubao_for_draw
+                }
                 Text(
-                    stringResource(R.string.draw_hint),
+                    stringResource(destinationRes),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),

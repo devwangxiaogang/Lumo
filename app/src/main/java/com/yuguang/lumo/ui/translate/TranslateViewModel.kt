@@ -131,7 +131,7 @@ class TranslateViewModel @Inject constructor(
     private var textJob: Job? = null
     private val generation = TranslationGeneration()
     private var lastTranslatedInput: String? = null
-    private var photoJob: Job? = null
+    private val photoRequests = LatestPhotoRequest()
     private var faceJob: Job? = null
     private var faceAudio: Channel<ByteArray>? = null
     private val player = LivePlayer()
@@ -142,6 +142,7 @@ class TranslateViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             settingsRepository.observeSpeech().collect { preferences ->
+                if (preferences.textTarget != state.textTarget) invalidatePhotoResult()
                 state = state.copy(
                     tier = preferences.tier,
                     textSource = preferences.textSource,
@@ -179,13 +180,18 @@ class TranslateViewModel @Inject constructor(
     /** 图片翻译：选定图片（只预览，不立即请求，省额度也省等待）。 */
     fun selectPhoto(uri: android.net.Uri?) {
         if (uri == null) return
+        invalidatePhotoResult()
+        state = state.copy(photoUri = uri, message = null)
+    }
+
+    private fun invalidatePhotoResult() {
+        photoRequests.invalidate()
         state = state.copy(
-            photoUri = uri,
+            photoRunning = false,
             photoLines = emptyList(),
             photoModel = "",
             photoElapsed = 0,
             photoFallback = false,
-            message = null,
         )
     }
 
@@ -199,10 +205,9 @@ class TranslateViewModel @Inject constructor(
         if (state.photoRunning) return
         val target = state.textTarget.ifBlank { "en" }
         val label = languageLabel(target)
-        photoJob?.cancel()
-        photoJob = viewModelScope.launch {
-            state = state.copy(photoRunning = true, message = null)
-            photoTranslator.translate(uri, target, label).fold(
+        state = state.copy(photoRunning = true, message = null)
+        photoRequests.start(viewModelScope, load = { photoTranslator.translate(uri, target, label) }) { response ->
+            response.fold(
                 onSuccess = { result ->
                     state = state.copy(
                         photoRunning = false,
@@ -894,7 +899,7 @@ class TranslateViewModel @Inject constructor(
     override fun onCleared() {
         faceAudio?.close()
         faceJob?.cancel()
-        photoJob?.cancel()
+        photoRequests.invalidate()
         liveAudio?.close()
         liveJob?.cancel()
         restoreAudioRoute()

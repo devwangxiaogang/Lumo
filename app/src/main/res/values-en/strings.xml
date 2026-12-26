@@ -290,8 +290,11 @@
     <string name="attach_image">Add image</string>
     <string name="remove_image">Remove image</string>
     <string name="draw_mode">Draw</string>
-    <string name="draw_hint">Describe the image (Doubao Seedream); optional reference photos</string>
-    <string name="need_doubao_for_draw">Drawing uses Doubao Seedream — add a Doubao Ark API key in Settings</string>
+    <string name="draw_hint">Describe the image; optional reference photos</string>
+    <string name="need_doubao_for_draw">Add a Gemini or Doubao Ark API key in Settings first</string>
+    <string name="draw_route_gemini">Current image service: Gemini Nano Banana. Sending uploads your prompt and any reference photos.</string>
+    <string name="draw_route_seedream">Current image service: Doubao Seedream. Sending uploads your prompt and any reference photos.</string>
+    <string name="draw_route_changed">The image service has changed. Check the current destination before sending again.</string>
     <string name="draw_done_seedream">Image generated with Doubao Seedream</string>
     <string name="draw_done_gemini">Image generated with Gemini Nano Banana</string>
     <string name="model_not_available">This model is unavailable or not activated. Refresh the model list in Settings and try another.</string>
@@ -436,7 +439,7 @@
     <string name="cmd_button">Commands</string>
     <string name="cmd_sheet_title">Slash commands</string>
     <string name="cmd_draw">Draw</string>
-    <string name="cmd_draw_detail">Generate an image with Seedream (same as draw mode)</string>
+    <string name="cmd_draw_detail">Generate an image with the configured Gemini Nano Banana or Doubao Seedream</string>
     <string name="cmd_translate">Translate</string>
     <string name="cmd_translate_detail">Send this text to the translate tab</string>
     <string name="cmd_summary">Summarize</string>

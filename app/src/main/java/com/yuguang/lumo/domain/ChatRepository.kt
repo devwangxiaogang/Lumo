@@ -4,6 +4,7 @@ import android.net.Uri
 import com.yuguang.lumo.domain.mindmap.MergeMode
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.ProviderId
 import kotlinx.coroutines.flow.Flow
 
@@ -51,6 +52,7 @@ interface ChatRepository {    fun observeConversations(): Flow<List<Conversation
         text: String,
         imageUris: List<Uri> = emptyList(),
         drawMode: Boolean = false,
+        expectedImageRoute: ImageGenerationRoute? = null,
     ): String?
 
     suspend fun retry(conversationId: Long): String?

@@ -33,21 +33,7 @@ class ArtifactRepositoryImpl @Inject constructor(
     ): Long {
         val now = System.currentTimeMillis()
         val cleanTitle = title.trim().ifBlank { kind.wire }
-        if (messageId > 0L) {
-            val existing = artifactDao.findByMessageAndKind(messageId, kind.wire)
-            if (existing != null) {
-                artifactDao.update(
-                    existing.copy(
-                        title = cleanTitle,
-                        code = code,
-                        conversationId = if (conversationId > 0L) conversationId else existing.conversationId,
-                        updatedAt = now,
-                    ),
-                )
-                return existing.id
-            }
-        }
-        return artifactDao.insert(
+        return artifactDao.saveOnce(
             ArtifactEntity(
                 title = cleanTitle,
                 kind = kind.wire,

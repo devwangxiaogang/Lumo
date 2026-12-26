@@ -80,7 +80,7 @@ fun ArtifactWebSandbox(
 ) {
     val latestOnConsole by rememberUpdatedState(onConsoleMessage)
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var lastLoadSignature by remember { mutableStateOf<Triple<ArtifactKind, String, Int>?>(null) }
+    var lastLoadSignature by remember(originKey) { mutableStateOf<Triple<ArtifactKind, String, Int>?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -92,7 +92,7 @@ fun ArtifactWebSandbox(
         }
     }
 
-    LaunchedEffect(webViewRef, kind, code, reloadKey) {
+    LaunchedEffect(webViewRef, kind, code, reloadKey, originKey) {
         val view = webViewRef ?: return@LaunchedEffect
         val signature = Triple(kind, code, reloadKey)
         if (lastLoadSignature != signature) {
@@ -128,6 +128,7 @@ fun ArtifactWebSandbox(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    blockNetworkLoads = true
                     allowFileAccess = false
                     allowContentAccess = false
                     setSupportMultipleWindows(false)

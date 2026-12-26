@@ -53,16 +53,23 @@ class McpRepositoryImpl @Inject constructor(
         val entity = dao.get(serverId) ?: return Result.failure(IllegalStateException("MCP server not found"))
         return try {
             val tools = client.fetchTools(entity.id, entity.name, entity.endpoint, entity.authHeader)
-            dao.updateSyncResult(
+            val updated = dao.updateSyncResult(
                 id = entity.id,
+                endpoint = entity.endpoint,
+                authHeader = entity.authHeader,
                 toolsJson = json.encodeToString(tools),
                 syncedAt = System.currentTimeMillis(),
                 lastError = "",
             )
+            check(updated == 1) { "MCP configuration changed during discovery" }
             Result.success(tools)
-        } catch (t: Throwable) {
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             dao.updateSyncResult(
                 id = entity.id,
+                endpoint = entity.endpoint,
+                authHeader = entity.authHeader,
                 toolsJson = entity.toolsJson,
                 syncedAt = System.currentTimeMillis(),
                 lastError = t.message.orEmpty().take(240),
@@ -72,29 +79,48 @@ class McpRepositoryImpl @Inject constructor(
     }
 
     override suspend fun enabledTools(): List<McpTool> =
-        dao.getEnabled().flatMap { decodeTools(it) }
+        dao.getEnabled().flatMap { entity ->
+            decodeTools(entity).groupBy { McpProtocol.namespacedToolName(entity.id, it.name) }
+                .values.mapNotNull { it.singleOrNull() }
+        }
 
-    override suspend fun resolveToolMeta(namespacedName: String): McpTool? {
-        val (serverId, _) = McpProtocol.parseNamespacedToolName(namespacedName) ?: return null
-        val entity = dao.get(serverId) ?: return null
-        return decodeTools(entity).firstOrNull {
-            McpProtocol.namespacedToolName(entity.id, it.name) == namespacedName
+    override suspend fun callTool(
+        namespacedName: String,
+        argumentsJson: String,
+        approve: suspend (tool: McpTool, approvalKey: String) -> Boolean,
+    ): String {
+        val (id, _) = McpProtocol.parseNamespacedToolName(namespacedName)
+            ?: return "Invalid MCP tool name"
+        val binding = resolve(id, namespacedName) ?: return "MCP tool unavailable; refresh the server"
+        val key = approvalKey(binding.first, binding.second)
+        if (!approve(binding.second, key)) return "User denied MCP tool execution"
+        // Settings and discovery can change while the approval sheet is visible.
+        val (entity, tool) = resolve(id, namespacedName) ?: return "MCP tool is no longer available"
+        if (approvalKey(entity, tool) != key) return "MCP configuration changed; request approval again"
+        return try {
+            client.callTool(entity.endpoint, entity.authHeader, tool.name, argumentsJson)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            "MCP call failed: ${err.message.orEmpty()}"
         }
     }
 
-    override suspend fun callTool(namespacedName: String, argumentsJson: String): String {
-        val (serverId, rawFallback) = McpProtocol.parseNamespacedToolName(namespacedName)
-            ?: return "Invalid MCP tool name: $namespacedName"
-        val entity = dao.get(serverId) ?: return "MCP server #$serverId not found"
-        if (!entity.enabled) return "MCP server '${entity.name}' is disabled"
-        val exact = decodeTools(entity).firstOrNull {
-            McpProtocol.namespacedToolName(entity.id, it.name) == namespacedName
-        }?.name ?: rawFallback
-        return runCatching {
-            client.callTool(entity.endpoint, entity.authHeader, exact, argumentsJson)
-        }.getOrElse { err ->
-            "MCP call failed: ${err.message.orEmpty()}"
-        }
+    private suspend fun resolve(id: Long, namespacedName: String): Pair<McpServerEntity, McpTool>? {
+        val entity = dao.get(id)?.takeIf { it.enabled } ?: return null
+        val tool = decodeTools(entity).singleOrNull {
+            McpProtocol.namespacedToolName(id, it.name) == namespacedName
+        } ?: return null
+        return entity to tool
+    }
+
+    // Only the opaque identity is cached in memory; do not log it or show credentials in the UI.
+    private fun approvalKey(entity: McpServerEntity, tool: McpTool): String {
+        val fields = listOf(entity.id.toString(), entity.endpoint, entity.authHeader,
+            tool.name, tool.serverName, tool.description, tool.inputSchemaJson)
+        val bytes = json.encodeToString(fields).toByteArray(Charsets.UTF_8)
+        return android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes), android.util.Base64.NO_WRAP)
     }
 
     private fun McpServerEntity.toDomain(): McpServer = McpServer(

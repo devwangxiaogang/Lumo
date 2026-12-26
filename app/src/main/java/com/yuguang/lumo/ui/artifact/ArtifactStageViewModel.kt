@@ -34,6 +34,7 @@ data class ArtifactStageUiState(
     val messageId: Long = 0L,
     val savedId: Long? = null,
     val hasArtifact: Boolean = false,
+    val sandboxKey: String = "",
 )
 
 sealed interface ArtifactStageNav {
@@ -74,6 +75,7 @@ class ArtifactStageViewModel @Inject constructor(
                     conversationId = artifact.conversationId,
                     messageId = artifact.messageId,
                     savedId = artifact.id,
+                    sandboxKey = "saved-${artifact.id}",
                     hasArtifact = true,
                 )
             }
@@ -90,29 +92,31 @@ class ArtifactStageViewModel @Inject constructor(
                     conversationId = draft.conversationId,
                     messageId = draft.messageId,
                     savedId = draft.savedId,
+                    sandboxKey = draft.sandboxKey,
                     hasArtifact = true,
                 )
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ArtifactStageUiState())
 
+    private val saving = mutableSetOf<String>()
+
     fun saveToWorkshop(overrideTitle: String? = null) {
         val current = state.value
-        if (!current.hasArtifact) return
+        if (!current.hasArtifact || current.savedId != null || !saving.add(current.sandboxKey)) return
         val title = overrideTitle?.trim()?.takeIf { it.isNotEmpty() }
             ?: current.title.ifBlank { context.getString(R.string.artifact_default_title) }
         viewModelScope.launch {
-            val id = artifactRepository.save(
-                title = title,
-                kind = current.kind,
-                code = current.code,
-                conversationId = current.conversationId,
-                messageId = current.messageId,
-            )
-            if (routeArtifactId <= 0L) {
-                artifactStageBus.updateSavedId(id)
+            try {
+                val id = artifactRepository.save(
+                    title = title, kind = current.kind, code = current.code,
+                    conversationId = current.conversationId, messageId = current.messageId,
+                )
+                if (routeArtifactId <= 0L) artifactStageBus.updateSavedId(current.sandboxKey, id)
+                messagesFlow.tryEmit(context.getString(R.string.artifact_saved_toast))
+            } finally {
+                saving.remove(current.sandboxKey)
             }
-            messagesFlow.tryEmit(context.getString(R.string.artifact_saved_toast))
         }
     }
 
