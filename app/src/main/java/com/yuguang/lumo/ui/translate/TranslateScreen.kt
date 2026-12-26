@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -508,13 +509,87 @@ private fun TranslateModeSwitcher(
     onSelect: (TranslateTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tabs = listOf(
-        // 四段各用一枚墨线图标：话筒 / 两行字 / 画框 / 脸。
-        Triple(TranslateTab.Live, R.string.tab_live, LumoIcons.Realtime),
-        Triple(TranslateTab.Text, R.string.tab_text, LumoIcons.TextLines),
-        Triple(TranslateTab.Photo, R.string.tab_photo, LumoIcons.Picture),
-        Triple(TranslateTab.Face, R.string.tab_face, LumoIcons.Face),
-    )
+    val apple = LocalSkin.current == com.yuguang.lumo.ui.theme.Skin.Apple
+    val tabs = remember {
+        listOf(
+            Triple(TranslateTab.Live, R.string.tab_live, LumoIcons.Realtime),
+            Triple(TranslateTab.Text, R.string.tab_text, LumoIcons.TextLines),
+            Triple(TranslateTab.Photo, R.string.tab_photo, LumoIcons.Picture),
+            Triple(TranslateTab.Face, R.string.tab_face, LumoIcons.Face),
+        )
+    }
+    if (apple) {
+        val isDark = com.yuguang.lumo.ui.theme.LocalIsDarkTheme.current
+        val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+        val selectedIndex = tabs.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+        val slide by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = selectedIndex.toFloat(),
+            animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = 0.85f,
+                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+            ),
+            label = "translateSegSlide",
+        )
+        val trackColor = if (isDark) Color(0xFF1C1C1E) else Color(0xFFE9E9EE)
+        val thumbColor = if (isDark) Color(0xFF3A3A3C) else Color.White
+
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(trackColor)
+                .padding(3.dp)
+                .selectableGroup(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(1f / tabs.size)
+                    .fillMaxHeight()
+                    .graphicsLayer { translationX = size.width * slide }
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(thumbColor),
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                tabs.forEach { (tab, labelRes, _) ->
+                    val active = tab == selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(11.dp))
+                            .selectable(
+                                selected = active,
+                                onClick = {
+                                    if (!active) {
+                                        haptic.performHapticFeedback(
+                                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove,
+                                        )
+                                        onSelect(tab)
+                                    }
+                                },
+                                role = Role.Tab,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(labelRes),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (active) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1296,12 +1371,33 @@ private fun LiveStageIdle(
                     style = Stroke(width = 1.dp.toPx()),
                 )
             }
-            BreathingSeal(size = if (compact) 52.dp else 64.dp) {
-                Text(
-                    text = "听",
-                    style = LumoType.seal.copy(fontSize = 22.sp),
-                    color = palette.sealInk,
-                )
+            if (LocalSkin.current == com.yuguang.lumo.ui.theme.Skin.Apple) {
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 58.dp else 72.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF0A84FF), Color(0xFF007AFF)),
+                            ),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = LumoIcons.Mic,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(if (compact) 26.dp else 32.dp),
+                    )
+                }
+            } else {
+                BreathingSeal(size = if (compact) 52.dp else 64.dp) {
+                    Text(
+                        text = "听",
+                        style = LumoType.seal.copy(fontSize = 22.sp),
+                        color = palette.sealInk,
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(if (compact) 10.dp else 14.dp))

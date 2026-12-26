@@ -755,7 +755,7 @@ private fun FaceHistorySheet(
                         .heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(turns, key = { "${it.side}-${it.createdAt}" }) { turn ->
+                    items(turns, key = { "${it.side}-${it.createdAt}" }, contentType = { it.side }) { turn ->
                         val mine = turn.side == FaceDirection.ME
                         Column(
                             modifier = Modifier

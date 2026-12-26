@@ -453,7 +453,7 @@ fun MindMapScreen(
             title = { Text(stringResource(R.string.workflow_mindmap_nodes)) },
             text = {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    items(layout.nodes, key = { it.message.id }) { node ->
+                    items(layout.nodes, key = { it.message.id }, contentType = { "node" }) { node ->
                         val role = stringResource(when (node.message.role) {
                             Role.USER -> R.string.mindmap_role_user
                             Role.ASSISTANT -> R.string.mindmap_role_assistant

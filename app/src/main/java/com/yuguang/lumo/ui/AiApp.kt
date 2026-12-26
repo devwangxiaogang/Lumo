@@ -118,9 +118,16 @@ object Routes {
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     prefs: UiPreferences,
-    settings: com.yuguang.lumo.domain.SettingsRepository,
+    private val settings: com.yuguang.lumo.domain.SettingsRepository,
+    private val chatRepository: com.yuguang.lumo.domain.ChatRepository,
     private val speechGateway: com.yuguang.lumo.data.remote.GatewaySpeechClient,
 ) : ViewModel() {
+    fun createNewChat(onCreated: (Long) -> Unit) {
+        viewModelScope.launch {
+            val (provider, model) = settings.startingModel()
+            onCreated(chatRepository.createConversation(provider, model))
+        }
+    }
     val scene: StateFlow<String?> = prefs.scene
     val dailyScene: StateFlow<Boolean> = prefs.dailyScene
     val gateway = settings.observeGateway()
@@ -192,7 +199,7 @@ fun AiApp(
         ?: if (dailyScene && route == Routes.Conversations) {
             SceneryCatalog.daily(today, skin)
         } else {
-            SceneryCatalog.forRoute(route, skin)
+            SceneryCatalog.heroFor(route.orEmpty(), skin)
         }
 
     val gateway by shellViewModel.gateway.collectAsStateWithLifecycle()
@@ -227,6 +234,11 @@ fun AiApp(
                         selected = section,
                         dark = false,
                         onSelect = { nav.openSection(it) },
+                        onNewChat = {
+                            shellViewModel.createNewChat { id ->
+                                nav.navigate(Routes.chat(id)) { launchSingleTop = true }
+                            }
+                        },
                     )
                 }
             },

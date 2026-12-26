@@ -73,6 +73,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -146,6 +149,28 @@ private fun rememberVoicePalette(): VoicePalette {
     val cs = MaterialTheme.colorScheme
     val lumo = LocalLumoPalette.current
     val dark = cs.background.luminance() < 0.5f
+    val apple = LocalSkin.current == Skin.Apple
+    if (apple) {
+        return VoicePalette(
+            bgTop = Color.Transparent,
+            bgBottom = Color.Transparent,
+            glow = cs.primary,
+            card = lumo.paperGlass,
+            cardSoft = lumo.paperGlass,
+            accent = cs.primary,
+            accentDeep = if (dark) Color(0xFF0055B3) else Color(0xFF0051A8),
+            celadon = if (dark) Color(0xFF64D2FF) else Color(0xFF5AC8FA),
+            gold = if (dark) Color(0xFFBF5AF2) else Color(0xFFAF52DE),
+            text = cs.onBackground,
+            textDim = cs.onSurfaceVariant,
+            online = if (dark) Color(0xFF30D158) else Color(0xFF34C759),
+            border = cs.outlineVariant,
+            veil = Color.Transparent,
+            disc = if (dark) Color(0xFF1C1C1E) else Color.White,
+            discInk = cs.onSurface,
+            isDark = dark,
+        )
+    }
     // 墨线：波形与正文都用它，压暗一层之后依旧读得清。
     val ink = if (dark) AiColors.DarkInk else AiColors.LightInk
     val arcane = LocalSkin.current == Skin.Arcane
@@ -303,7 +328,7 @@ fun VoiceChatScreen(
     // 语音页固定在「青绿」：八张里画面最完整的一张，绢纹不糊；再自己压一层薄墨，
     // 让宣纸光球浮在山水之上，而不是和褐色绢纹糊在一起。
     // 固定一幅最有沉浸感的景：山水用青绿，弧光用天文塔。路由取景另走 forRoute，互不影响。
-    BackdropHost(scene = SceneryCatalog.heroFor("voice", LocalSkin.current)) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -885,7 +910,12 @@ private fun VoiceEnginePill(
 
 @Composable
 private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: Float, palette: VoicePalette) {
+    val apple = LocalSkin.current == Skin.Apple
     val motion = LocalMotionEnabled.current
+    if (apple) {
+        AppleLiquidOrb(active = active, connected = connected, size = size, amplitude = amplitude, motion = motion, palette = palette)
+        return
+    }
     val transition = rememberInfiniteTransition(label = "orb")
     val pulse by transition.animateFloat(
         initialValue = 0f,
@@ -939,6 +969,118 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
             color = palette.discInk.copy(alpha = 0.92f),
             style = LumoType.poem.copy(fontSize = if (size > 120.dp) 21.sp else 15.sp),
             modifier = Modifier.offset(y = -(size * 0.11f)),
+        )
+    }
+}
+
+private const val APPLE_ORB_AGSL = """
+uniform float2 uRes;
+uniform float uTime;
+uniform float uEnergy;
+layout(color) uniform half4 uColorA;
+layout(color) uniform half4 uColorB;
+layout(color) uniform half4 uColorC;
+
+half4 main(float2 fragCoord) {
+    float2 uv = (fragCoord - 0.5 * uRes) / min(uRes.x, uRes.y) * 2.0;
+    float d = length(uv);
+    float angle = atan(uv.y, uv.x);
+    float wobble = sin(angle * 3.0 + uTime * 1.4) * 0.035 * uEnergy
+                 + cos(angle * 2.0 - uTime * 1.1) * 0.025 * uEnergy;
+    float r = 0.68 + wobble;
+    float sphere = smoothstep(r + 0.06, r - 0.04, d);
+    float halo = smoothstep(1.02, 0.42, d) * (0.28 + 0.22 * uEnergy);
+
+    float w1 = 0.5 + 0.5 * sin(uv.x * 2.6 + uTime * 1.3 + cos(uv.y * 2.2 - uTime * 0.9));
+    float w2 = 0.5 + 0.5 * cos(uv.y * 2.9 - uTime * 1.0 + sin(uv.x * 2.1 + uTime * 1.2));
+    half3 col = mix(uColorA.rgb, uColorB.rgb, w1);
+    col = mix(col, uColorC.rgb, w2 * 0.72);
+
+    // 顶部柔和镜面高光
+    float spec = smoothstep(0.65, 0.0, length(uv - float2(-0.18, -0.22))) * 0.48;
+    col = col + spec;
+
+    float alpha = clamp(sphere + halo * (1.0 - sphere), 0.0, 1.0);
+    return half4(col * alpha, alpha);
+}
+"""
+
+@Composable
+private fun AppleLiquidOrb(
+    active: Boolean,
+    connected: Boolean,
+    size: Dp,
+    amplitude: Float,
+    motion: Boolean,
+    palette: VoicePalette,
+) {
+    val transition = rememberInfiniteTransition(label = "appleOrb")
+    val phase = if (motion) {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 6.2831855f,
+            animationSpec = infiniteRepeatable(animation = tween(6400, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+            label = "orbPhase",
+        )
+    } else null
+
+    val energy = when {
+        active && connected -> (0.55f + amplitude * 1.45f).coerceIn(0.45f, 1.6f)
+        connected -> 0.42f
+        else -> 0.28f
+    }
+
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        val shader = remember { android.graphics.RuntimeShader(APPLE_ORB_AGSL) }
+        val brush = remember(shader) { androidx.compose.ui.graphics.ShaderBrush(shader) }
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    val breath = if (active && connected) 1f + amplitude * 0.08f else 1f
+                    scaleX = breath
+                    scaleY = breath
+                }
+                .drawBehind {
+                    shader.setFloatUniform("uRes", this.size.width, this.size.height)
+                    shader.setFloatUniform("uTime", phase?.value ?: 0f)
+                    shader.setFloatUniform("uEnergy", energy)
+                    shader.setColorUniform("uColorA", palette.accent.toArgb())
+                    shader.setColorUniform("uColorB", palette.celadon.toArgb())
+                    shader.setColorUniform("uColorC", palette.gold.toArgb())
+                    drawRect(brush = brush)
+                },
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .drawBehind {
+                    val r = this.size.minDimension / 2f
+                    val p = phase?.value ?: 0f
+                    val shift = kotlin.math.sin(p) * r * 0.14f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(palette.celadon.copy(alpha = 0.28f * energy), Color.Transparent),
+                            center = Offset(center.x, center.y),
+                            radius = r * 1.0f,
+                        ),
+                        radius = r,
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.85f),
+                                palette.celadon,
+                                palette.accent,
+                                palette.gold.copy(alpha = 0.9f),
+                            ),
+                            center = Offset(center.x - r * 0.18f + shift, center.y - r * 0.2f),
+                            radius = r * 0.72f,
+                        ),
+                        radius = r * 0.68f,
+                    )
+                },
         )
     }
 }

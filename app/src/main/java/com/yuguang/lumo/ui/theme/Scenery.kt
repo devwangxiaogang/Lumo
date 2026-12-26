@@ -104,20 +104,22 @@ object SceneryCatalog {
     /** 某套皮肤的全部景，顺序即画廊顺序。 */
     fun allFor(skin: Skin): List<Scene> = all.filter { it.skin == skin }
 
-    /** 两套皮肤的默认景：山水用云山，弧光用星云。 */
+    /** 三套皮肤的默认景：纯净苹果仅占位（不渲染位图），山水用云山，弧光用星云。 */
     private val fallbacks: Map<Skin, Scene> = mapOf(
+        Skin.Apple to Scene.Cloud,
         Skin.Lumos to Scene.Cloud,
         Skin.Arcane to Scene.ArcaneNebula,
     )
 
-    fun fallback(skin: Skin): Scene = fallbacks[skin] ?: allFor(skin).first()
+    fun fallback(skin: Skin): Scene = fallbacks[skin] ?: Scene.Cloud
 
     /**
      * 路由 → 场景。规则按「更具体的在前」排列，避免 settings/stats 被 settings* 抢走。
-     * 同一路由在两套皮肤下各有一幅，切换皮肤时整页背景会跟着换。
+     * 同一路由在两套画风皮肤下各有一幅，切换皮肤时整页背景会跟着换。
      */
-    fun forRoute(route: String?, skin: Skin = Skin.Default): Scene {
+    fun forRoute(route: String?, skin: Skin = Skin.Lumos): Scene {
         val r = route?.trim().orEmpty()
+        if (skin == Skin.Apple) return Scene.Cloud
         val lumos = skin == Skin.Lumos
         if (r.isEmpty()) return fallback(skin)
         return when {
@@ -146,8 +148,8 @@ object SceneryCatalog {
     }
 
     /** 每日换景：同一 epochDay 永远得到同一幅，跨天轮换覆盖该皮肤全部 8 幅。 */
-    fun daily(epochDay: Long, skin: Skin = Skin.Default): Scene {
-        val pool = allFor(skin)
+    fun daily(epochDay: Long, skin: Skin = Skin.Lumos): Scene {
+        val pool = allFor(skin).ifEmpty { allFor(Skin.Lumos) }
         val size = pool.size
         val index = ((epochDay % size) + size) % size
         return pool[index.toInt()]
@@ -158,7 +160,7 @@ object SceneryCatalog {
      * 与 [forRoute] 分开是因为首页要的是「四个入口各一幅」，不是「当前页面的背景」。
      */
     fun primary(skin: Skin): List<Scene> = when (skin) {
-        Skin.Lumos -> listOf(Scene.Stream, Scene.WindBamboo, Scene.Falls, Scene.Peaks)
+        Skin.Apple, Skin.Lumos -> listOf(Scene.Stream, Scene.WindBamboo, Scene.Falls, Scene.Peaks)
         Skin.Arcane -> listOf(
             Scene.ArcaneCastle,
             Scene.ArcaneForest,
@@ -172,13 +174,14 @@ object SceneryCatalog {
      * 山水用青绿，弧光用天文塔（塔顶看星星那一幕）。
      */
     fun heroFor(route: String, skin: Skin): Scene = when (skin) {
+        Skin.Apple -> Scene.Cloud
         Skin.Lumos -> if (route == "voice") Scene.Qinglu else forRoute(route, skin)
         Skin.Arcane -> if (route == "voice") Scene.ArcaneTower else forRoute(route, skin)
     }
 
     /** 会话缩略图：按会话 id 在该皮肤的场景里轮换，保证同一条会话永远同一幅。 */
     fun forConversation(id: Long, skin: Skin): Scene {
-        val pool = allFor(skin)
+        val pool = allFor(skin).ifEmpty { allFor(Skin.Lumos) }
         val index = ((id % pool.size) + pool.size) % pool.size
         return pool[index.toInt()]
     }

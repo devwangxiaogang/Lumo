@@ -21,7 +21,7 @@ class SkinTest {
     @Test
     fun `皮肤 id 唯一且稳定`() {
         val ids = Skin.entries.map { it.id }
-        assertEquals(listOf("lumo", "arcane"), ids)
+        assertEquals(listOf("apple", "lumo", "arcane"), ids)
         assertEquals(ids.size, ids.toSet().size)
     }
 
@@ -34,8 +34,8 @@ class SkinTest {
     }
 
     @Test
-    fun `默认皮肤是山水`() {
-        assertSame(Skin.Lumos, Skin.Default)
+    fun `默认皮肤是纯净苹果`() {
+        assertSame(Skin.Apple, Skin.Default)
     }
 
     @Test
@@ -43,6 +43,7 @@ class SkinTest {
         assertNull(Skin.byId(null))
         assertNull(Skin.byId(""))
         assertNull(Skin.byId("harry-potter"))
+        assertSame(Skin.Apple, Skin.byId("apple"))
         assertSame(Skin.Arcane, Skin.byId("arcane"))
         assertSame(Skin.Lumos, Skin.byId("lumo"))
     }
@@ -105,7 +106,8 @@ class SkinTest {
         Skin.entries.forEach { skin ->
             val cards = SceneryCatalog.primary(skin)
             assertEquals(4, cards.size)
-            cards.forEach { assertEquals(skin, it.skin) }
+            val expectedSkin = if (skin == Skin.Apple) Skin.Lumos else skin
+            cards.forEach { assertEquals(expectedSkin, it.skin) }
             assertEquals("${skin.id} 的四张卡有重复", 4, cards.toSet().size)
         }
     }

@@ -539,10 +539,13 @@
     <string name="voice_engine_free">Free path · turn by turn</string>
     <string name="voice_engine_staged">Staged · listen → answer → speak</string>
     <string name="voice_engine_open">Voice engine</string>
+    <string name="skin_apple">Apple Glass</string>
+    <string name="skin_apple_blurb">Liquid glass and calm clarity</string>
     <string name="skin_lumo">Ink &amp; Landscape</string>
     <string name="skin_lumo_blurb">Rice paper and old masters</string>
     <string name="skin_arcane">Arcanum</string>
     <string name="skin_arcane_blurb">Starlit halls and candlelight</string>
+    <string name="nav_new_chat">New Chat</string>
     <string name="appearance_skin_title">Skin</string>
     <string name="appearance_skin_desc">Two skins, eight scenes each. Switching also swaps the launcher icon.</string>
     <string name="skin_icon_switched">Switched to %1$s. If the home screen icon looks stale, swipe back and forth.</string>

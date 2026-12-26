@@ -281,7 +281,7 @@ fun WorkshopScreen(
                         )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { artifact ->
+                    items(filtered, key = { it.id }, contentType = { "artifact" }) { artifact ->
                         ArtifactCard(
                             artifact = artifact,
                             skin = skin,

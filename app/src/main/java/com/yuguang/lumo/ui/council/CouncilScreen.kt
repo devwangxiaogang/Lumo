@@ -245,7 +245,7 @@ fun CouncilScreen(
                     }
                 }
 
-                items(state.seats, key = { it.id }) { seat ->
+                items(state.seats, key = { it.id }, contentType = { "seat" }) { seat ->
                     SeatEditorCard(
                         seat = seat,
                         canRemove = state.seats.size > 2,
@@ -324,7 +324,7 @@ fun CouncilScreen(
                             modifier = Modifier.padding(top = 6.dp, start = 4.dp),
                         )
                     }
-                    items(entries, key = { "entry-${it.id}" }) { entry ->
+                    items(entries, key = { "entry-${it.id}" }, contentType = { "entry" }) { entry ->
                         CouncilEntryCard(
                             entry = entry,
                             speakingNow = state.podcastPlaying && state.podcastActiveEntryId == entry.id,

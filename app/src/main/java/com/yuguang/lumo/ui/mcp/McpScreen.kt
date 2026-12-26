@@ -141,7 +141,7 @@ fun McpScreen(
                     }
                 }
             } else {
-                items(servers, key = { it.id }) { server ->
+                items(servers, key = { it.id }, contentType = { "server" }) { server ->
                     McpServerCard(
                         server = server,
                         syncing = server.id in syncingIds,

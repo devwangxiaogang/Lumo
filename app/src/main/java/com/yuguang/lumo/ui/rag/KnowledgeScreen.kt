@@ -280,7 +280,7 @@ fun KnowledgeScreen(
                     }
                 }
             } else {
-                items(docs, key = { it.id }) { doc ->
+                items(docs, key = { it.id }, contentType = { "doc" }) { doc ->
                     val shape = RoundedCornerShape(16.dp)
                     Row(
                         modifier = Modifier

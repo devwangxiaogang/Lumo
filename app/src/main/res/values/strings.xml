@@ -540,10 +540,13 @@
     <string name="voice_engine_free">免费链路 · 逐轮对话</string>
     <string name="voice_engine_staged">分步对话 · 识别 → 回答 → 朗读</string>
     <string name="voice_engine_open">查看语音引擎</string>
+    <string name="skin_apple">纯净苹果</string>
+    <string name="skin_apple_blurb">液态玻璃与极简留白</string>
     <string name="skin_lumo">山水</string>
     <string name="skin_lumo_blurb">宣纸与古画</string>
     <string name="skin_arcane">弧光学院</string>
     <string name="skin_arcane_blurb">星穹与烛火</string>
+    <string name="nav_new_chat">新对话</string>
     <string name="appearance_skin_title">皮肤</string>
     <string name="appearance_skin_desc">两套皮肤各有八幅景，切换后桌面图标也会跟着换。</string>
     <string name="skin_icon_switched">已换成「%1$s」风格，桌面图标如果没刷新，回桌面滑一下就好。</string>

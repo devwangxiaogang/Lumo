@@ -66,10 +66,16 @@ fun CrossfadeScene(
     scene: Scene,
     durationMillis: Int = LumoMotion.sceneFadeMillis,
 ) {
+    val palette = LocalLumoPalette.current
+    if (com.yuguang.lumo.ui.theme.LocalSkin.current == com.yuguang.lumo.ui.theme.Skin.Apple) {
+        // 纯净苹果皮肤：单层 OLED/浅灰底布，零位图、零无限动画、零 GPU 空转。
+        Box(modifier = Modifier.fillMaxSize().background(palette.paper))
+        return
+    }
     val motionEnabled = LocalMotionEnabled.current
     val millis = LumoMotion.duration(durationMillis, motionEnabled)
 
-    Box(modifier = Modifier.fillMaxSize().background(LocalLumoPalette.current.paper)) {
+    Box(modifier = Modifier.fillMaxSize().background(palette.paper)) {
         if (millis <= 0) {
             // 关动效：直接呈现终态，不创建任何过渡容器。
             SceneImageLayer(scene = scene, motionEnabled = false)

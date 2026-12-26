@@ -333,4 +333,14 @@ class ContrastTest {
     fun `朱砂印章上的白字达标`() {
         assertAtLeast(4.5, contrast(0xFFB23A2E, 0xFFFFF6E9), "朱砂/印泥白")
     }
+
+    @Test
+    fun `纯净苹果皮肤浅深色对比度达标`() {
+        assertAtLeast(4.5, contrast(0xFF1D1D1F, 0xFFF5F5F7), "Apple 浅色主文/底布")
+        assertAtLeast(4.5, contrast(0xFF6E6E73, 0xFFFFFFFF), "Apple 浅色次文/纯白卡片")
+        assertAtLeast(4.5, contrast(0xFFF5F5F7, 0xFF000000), "Apple 深色主文/OLED纯黑")
+        assertAtLeast(4.5, contrast(0xFF98989D, 0xFF1C1C1E), "Apple 深色次文/深灰卡片")
+        assertAtLeast(4.0, contrast(0xFF007AFF, 0xFFFFFFFF), "Apple 浅色主蓝/纯白")
+        assertAtLeast(4.5, contrast(0xFF0A84FF, 0xFF000000), "Apple 深色主蓝/OLED纯黑")
+    }
 }

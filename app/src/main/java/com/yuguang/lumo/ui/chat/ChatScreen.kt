@@ -323,7 +323,7 @@ fun ChatScreen(
         }
     }
 
-    BackdropHost(scene = SceneryCatalog.forRoute("chat", LocalSkin.current)) {
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -337,20 +337,28 @@ fun ChatScreen(
                 onBack = onBack,
                 actions = {
                     if (conversation != null) {
-                        // 模型 chip：朱砂淡底 + 印面小字，读起来像盖在页眉上的一方闲章。
+                        val apple = LocalSkin.current == Skin.Apple
+                        // 模型 chip：Apple 皮肤走纯净胶囊，山水/弧光保持印面小字。
                         Row(
                             modifier = Modifier
                                 .padding(start = 4.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.cinnabar.copy(alpha = 0.12f))
+                                .clip(RoundedCornerShape(if (apple) 50 else 8))
+                                .background(
+                                    if (apple) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else palette.cinnabar.copy(alpha = 0.12f),
+                                )
                                 .clickable { showModels = true }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                .padding(horizontal = if (apple) 10.dp else 7.dp, vertical = if (apple) 5.dp else 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 conversation.provider.localizedSummary(conversation.model),
-                                style = LumoType.seal.copy(fontSize = 11.sp, letterSpacing = 0.5.sp),
-                                color = palette.cinnabar,
+                                style = if (apple) {
+                                    MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    LumoType.seal.copy(fontSize = 11.sp, letterSpacing = 0.5.sp)
+                                },
+                                color = if (apple) MaterialTheme.colorScheme.primary else palette.cinnabar,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 132.dp),
@@ -358,7 +366,7 @@ fun ChatScreen(
                             Icon(
                                 LumoIcons.ChevronDown,
                                 contentDescription = stringResource(R.string.change_model),
-                                tint = palette.cinnabar,
+                                tint = if (apple) MaterialTheme.colorScheme.primary else palette.cinnabar,
                                 modifier = Modifier.size(14.dp),
                             )
                         }
@@ -582,7 +590,11 @@ fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    items(state.messages.asReversed(), key = { it.id }) { message ->
+                    items(
+                        items = state.messages.asReversed(),
+                        key = { it.id },
+                        contentType = { it.role },
+                    ) { message ->
                         MessageBubble(
                             message = message,
                             speaking = state.speakingId == message.id,
@@ -1482,13 +1494,16 @@ private fun MessageBubble(
     onRunArtifact: ((ExtractedArtifact) -> Unit)? = null,
     onSaveArtifact: ((ExtractedArtifact) -> Unit)? = null,
 ) {
+    val apple = LocalSkin.current == Skin.Apple
     val isUser = message.role == Role.USER
     val failed = message.status == MessageStatus.FAILED
     val streaming = message.status == MessageStatus.STREAMING
     val markdownUrls = remember(message.content) { extractMarkdownImageUrls(message.content) }
     var menuOpen by remember { mutableStateOf(false) }
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(message.id) { visible = true }
+    var visible by remember { mutableStateOf(apple) }
+    if (!apple) {
+        LaunchedEffect(message.id) { visible = true }
+    }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 6 },
@@ -1498,13 +1513,19 @@ private fun MessageBubble(
             horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Bottom,
         ) {
-            if (!isUser) {
+            if (!isUser && !apple) {
                 SealBadge(text = "墨", size = 26.dp)
                 Spacer(Modifier.width(10.dp))
             }
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(if (isUser) 0.84f else 0.9f)
+                    .fillMaxWidth(
+                        when {
+                            isUser -> 0.82f
+                            apple -> 1f
+                            else -> 0.9f
+                        },
+                    )
                     .combinedClickable(onClick = {}, onLongClick = { menuOpen = true }),
             ) {
                 Column(horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
@@ -1577,20 +1598,46 @@ private fun MessageBubble(
                     }
                     if (body.isNotBlank()) {
                         if (isUser) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .glass(
-                                        shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                                        tone = GlassTone.Cinnabar,
-                                        level = 1f,
+                            if (apple) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 15.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        body,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onPrimary,
                                     )
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                            ) {
-                                Text(
-                                    body,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .glass(
+                                            shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
+                                            tone = GlassTone.Cinnabar,
+                                            level = 1f,
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        body,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        } else if (apple) {
+                            // Apple 极简阅读流：AI 回复无外框直接铺开，阅读视野最大化
+                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                MarkdownText(
+                                    text = body,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    streaming = message.status == MessageStatus.STREAMING,
+                                    onRunArtifact = onRunArtifact,
+                                    onSaveArtifact = onSaveArtifact,
                                 )
                             }
                         } else {

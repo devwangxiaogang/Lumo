@@ -127,6 +127,82 @@ private val DarkColors = darkColorScheme(
     onErrorContainer = Color(0xFFF6DCD4),
 )
 
+/** 纯净苹果 · 浅色：#F5F5F7 底布 + 纯白分组卡片 + 经典苹果蓝 #007AFF。 */
+private val AppleLightColors = lightColorScheme(
+    primary = Color(0xFF007AFF),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD6E9FF),
+    onPrimaryContainer = Color(0xFF003B7D),
+    secondary = Color(0xFF5856D6),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE5E5FF),
+    onSecondaryContainer = Color(0xFF212066),
+    tertiary = Color(0xFFFF9500),
+    onTertiary = Color(0xFF331D00),
+    tertiaryContainer = Color(0xFFFFEACC),
+    onTertiaryContainer = Color(0xFF4D2B00),
+    background = Color(0xFFF5F5F7),
+    onBackground = Color(0xFF1D1D1F),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1D1D1F),
+    surfaceVariant = Color(0xFFF2F2F7),
+    onSurfaceVariant = Color(0xFF6E6E73),
+    outline = Color(0xFFD1D1D6),
+    outlineVariant = Color(0xFFE5E5EA),
+    surfaceDim = Color(0xFFE5E5EA),
+    surfaceBright = Color(0xFFFFFFFF),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF9F9FB),
+    surfaceContainer = Color(0xFFF2F2F7),
+    surfaceContainerHigh = Color(0xFFECECF1),
+    surfaceContainerHighest = Color(0xFFE5E5EA),
+    inverseSurface = Color(0xFF1C1C1E),
+    inverseOnSurface = Color(0xFFF5F5F7),
+    inversePrimary = Color(0xFF0A84FF),
+    error = Color(0xFFD70015),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFD8DB),
+    onErrorContainer = Color(0xFF5C000A),
+)
+
+/** 纯净苹果 · 深色：OLED 真黑 #000000 + #1C1C1E 分组卡片 + #0A84FF 苹果蓝。 */
+private val AppleDarkColors = darkColorScheme(
+    primary = Color(0xFF0A84FF),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF003B7D),
+    onPrimaryContainer = Color(0xFFD6E9FF),
+    secondary = Color(0xFF5E5CE6),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFF28276B),
+    onSecondaryContainer = Color(0xFFE5E5FF),
+    tertiary = Color(0xFFFF9F0A),
+    onTertiary = Color(0xFF331F00),
+    tertiaryContainer = Color(0xFF4D2F00),
+    onTertiaryContainer = Color(0xFFFFE5B8),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF5F5F7),
+    surface = Color(0xFF1C1C1E),
+    onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = Color(0xFF2C2C2E),
+    onSurfaceVariant = Color(0xFF98989D),
+    outline = Color(0xFF38383A),
+    outlineVariant = Color(0xFF2C2C2E),
+    surfaceDim = Color(0xFF000000),
+    surfaceBright = Color(0xFF2C2C2E),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF141416),
+    surfaceContainer = Color(0xFF1C1C1E),
+    surfaceContainerHigh = Color(0xFF262629),
+    surfaceContainerHighest = Color(0xFF2C2C2E),
+    inverseSurface = Color(0xFFF5F5F7),
+    inverseOnSurface = Color(0xFF1D1D1F),
+    inversePrimary = Color(0xFF007AFF),
+    error = Color(0xFFFF453A),
+    onError = Color(0xFF2D0400),
+    errorContainer = Color(0xFF5C1510),
+    onErrorContainer = Color(0xFFFFD8D5),
+)
+
 /** 弧光学院 · 浅色：月长石靛做主色，古金做次级，余烬朱做警示。 */
 private val ArcaneLightColors = lightColorScheme(
     primary = Color(0xFF4B4E7A),
@@ -305,7 +381,36 @@ private val DarkArcanePalette = LumoPalette(
     spark = Color(0xFFF0D793),
 )
 
-val LocalLumoPalette = staticCompositionLocalOf { LightLumoPalette }
+private val LightApplePalette = LumoPalette(
+    paper = Color(0xFFF5F5F7),
+    paperGlass = Color(0xFFFFFFFF),
+    glassBorder = Color(0xFFFFFFFF),
+    cinnabar = Color(0xFF007AFF),
+    gold = Color(0xFF5856D6),
+    scrimTop = Color.Transparent,
+    scrimMid = Color.Transparent,
+    scrimBottom = Color.Transparent,
+    sealInk = Color(0xFFFFFFFF),
+    glow = Color(0xFF007AFF),
+    spark = Color(0xFF5AC8FA),
+)
+
+private val DarkApplePalette = LumoPalette(
+    paper = Color(0xFF000000),
+    paperGlass = Color(0xFF1C1C1E),
+    glassBorder = Color(0xFF3A3A3C),
+    cinnabar = Color(0xFF0A84FF),
+    gold = Color(0xFF5E5CE6),
+    scrimTop = Color.Transparent,
+    scrimMid = Color.Transparent,
+    scrimBottom = Color.Transparent,
+    sealInk = Color(0xFFFFFFFF),
+    glow = Color(0xFF0A84FF),
+    spark = Color(0xFF64D2FF),
+)
+
+val LocalLumoPalette = staticCompositionLocalOf { LightApplePalette }
+val LocalIsDarkTheme = staticCompositionLocalOf { false }
 
 /**
  * 字体：标题族走衬线（宋刻感），正文保持系统无衬线保证小字可读。
@@ -358,6 +463,34 @@ object LumoType {
     )
 }
 
+private val AppleTypography = Typography(
+    displaySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 34.sp,
+        lineHeight = 41.sp,
+        letterSpacing = (-0.4).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.3).sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.1).sp),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp),
+)
+
 /** 圆角更松、更接近纸片与石面。 */
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
@@ -367,11 +500,20 @@ val AppShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp),
 )
 
+/** Apple 同心圆角体系。 */
+val AppleShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
 /**
  * 主题入口：明暗 + 皮肤两层。
  *
  * 皮肤决定的是「材质与画风」——色板、背景场景集合、装饰记号、动效风格；
- * 明暗决定同一套皮肤下的日夜两面。两者正交，所以 2×2 一共四套色板。
+ * 明暗决定同一套皮肤下的日夜两面。
  */
 @Composable
 fun AiTheme(
@@ -380,21 +522,26 @@ fun AiTheme(
     content: @Composable () -> Unit,
 ) {
     val palette = when (skin) {
+        Skin.Apple -> if (darkTheme) DarkApplePalette else LightApplePalette
         Skin.Lumos -> if (darkTheme) DarkLumoPalette else LightLumoPalette
         Skin.Arcane -> if (darkTheme) DarkArcanePalette else LightArcanePalette
     }
     val scheme = when (skin) {
+        Skin.Apple -> if (darkTheme) AppleDarkColors else AppleLightColors
         Skin.Lumos -> if (darkTheme) DarkColors else LightColors
         Skin.Arcane -> if (darkTheme) ArcaneDarkColors else ArcaneLightColors
     }
+    val typography = if (skin == Skin.Apple) AppleTypography else AppTypography
+    val shapes = if (skin == Skin.Apple) AppleShapes else AppShapes
     CompositionLocalProvider(
         LocalLumoPalette provides palette,
         LocalSkin provides skin,
+        LocalIsDarkTheme provides darkTheme,
     ) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = AppTypography,
-            shapes = AppShapes,
+            typography = typography,
+            shapes = shapes,
             content = content,
         )
     }

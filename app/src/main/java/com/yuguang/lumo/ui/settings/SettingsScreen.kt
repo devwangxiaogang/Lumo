@@ -423,8 +423,16 @@ fun SettingsRow(
 
 @Composable
 fun statusColor(ok: Boolean): Color {
+    val skin = LocalSkin.current
+    val dark = com.yuguang.lumo.ui.theme.LocalIsDarkTheme.current
+    if (skin == Skin.Apple) {
+        return when {
+            ok -> if (dark) Color(0xFF30D158) else Color(0xFF34C759)
+            else -> if (dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
+        }
+    }
     // 弧光里不用山水那枚绿：石青与古金才是这套皮肤的语言。
-    val arcane = LocalSkin.current == Skin.Arcane
+    val arcane = skin == Skin.Arcane
     return when {
         ok && arcane -> MaterialTheme.colorScheme.primary
         ok -> AiColors.Success

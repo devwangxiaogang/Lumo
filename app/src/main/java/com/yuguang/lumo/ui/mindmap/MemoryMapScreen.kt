@@ -453,7 +453,7 @@ fun MemoryMapScreen(
             title = { Text(stringResource(R.string.workflow_memory_list)) },
             text = {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    items(map.hubs, key = { "hub-${it.conversationId}" }) { hub ->
+                    items(map.hubs, key = { "hub-${it.conversationId}" }, contentType = { "hub" }) { hub ->
                         Text(
                             stringResource(R.string.workflow_memory_group, hub.title, hub.memoryCount),
                             style = MaterialTheme.typography.titleSmall,
@@ -462,7 +462,7 @@ fun MemoryMapScreen(
                             }.padding(vertical = 12.dp),
                         )
                     }
-                    items(map.stars, key = { "star-${it.memoryId}" }) { star ->
+                    items(map.stars, key = { "star-${it.memoryId}" }, contentType = { "star" }) { star ->
                         Text(
                             star.content,
                             style = MaterialTheme.typography.bodyMedium,

@@ -211,7 +211,7 @@ fun ArenaScreen(
                     )
                 }
             } else {
-                items(state.runs, key = { run -> "arena-run-" + run.id }) { run ->
+                items(state.runs, key = { run -> "arena-run-" + run.id }, contentType = { "arena-run" }) { run ->
                     HistoryRow(
                         run = run,
                         onClick = { viewModel.openRun(run.id) },

@@ -891,7 +891,7 @@ fun AppearanceScreen(
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                 ) {
                     // 画廊只列当前皮肤的八幅：混着放会让「这幅画属于哪套皮肤」变得难判断。
-                    items(SceneryCatalog.allFor(skin), key = { it.id }) { scene ->
+                    items(SceneryCatalog.allFor(skin), key = { it.id }, contentType = { "scene" }) { scene ->
                         SceneCard(
                             scene = scene,
                             selected = picked?.id == scene.id,

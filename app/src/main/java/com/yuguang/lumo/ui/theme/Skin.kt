@@ -17,6 +17,9 @@ enum class Skin(
     @StringRes val labelRes: Int,
     @StringRes val blurbRes: Int,
 ) {
+    /** 纯净苹果：iOS 26 液态玻璃 + 经典苹果蓝，日间暖灰白、夜间 OLED 纯黑，静止态零 GPU 空转。 */
+    Apple("apple", R.string.skin_apple, R.string.skin_apple_blurb),
+
     /** 山水：宣纸 + 石青 + 朱砂，八个页面各挂一幅公版古画。 */
     Lumos("lumo", R.string.skin_lumo, R.string.skin_lumo_blurb),
 
@@ -25,7 +28,7 @@ enum class Skin(
     ;
 
     companion object {
-        val Default: Skin = Lumos
+        val Default: Skin = Apple
 
         /** 偏好里存的是字符串 id，读回时要能容忍脏数据与老版本缺键。 */
         fun byId(id: String?): Skin? = entries.firstOrNull { it.id == id }

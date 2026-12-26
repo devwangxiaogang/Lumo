@@ -200,7 +200,7 @@ fun ConversationListScreen(
         menuFor = null
     }
 
-    BackdropHost(scene = SceneryCatalog.forRoute("conversations", LocalSkin.current)) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -214,7 +214,7 @@ fun ConversationListScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item {
+                item(key = "home-header", contentType = "header") {
                     HomeHeader(
                         poemRes = poemRes,
                         searchOpen = searchOpen,
@@ -233,7 +233,7 @@ fun ConversationListScreen(
                 }
 
                 if (searchOpen) {
-                    item {
+                    item(key = "search-field", contentType = "search") {
                         SearchField(
                             query = query,
                             onQuery = {
@@ -250,7 +250,7 @@ fun ConversationListScreen(
                 }
 
                 if (!searchOpen) {
-                    item {
+                    item(key = "art-strip", contentType = "quick-actions") {
                         ArtStrip(
                             onNewChat = { showCreate = true },
                             onTranslate = { onNavigate(AppSection.Translate) },
@@ -258,7 +258,7 @@ fun ConversationListScreen(
                             onArena = onOpenArena,
                         )
                     }
-                    item(key = "tool-hub") {
+                    item(key = "tool-hub", contentType = "hub") {
                         FeatureHub(
                             expanded = toolsExpanded,
                             onToggle = { toolsExpanded = !toolsExpanded },
@@ -274,9 +274,11 @@ fun ConversationListScreen(
                 // 消息正文检索结果：标题命中的会话照常显示，正文命中的另起一组。
                 if (query.isNotBlank()) {
                     val hits = viewModel.hits
-                    item { GroupSeal(stringResource(R.string.search_in_messages), "文") }
+                    item(key = "hit-header", contentType = "group-header") {
+                        GroupSeal(stringResource(R.string.search_in_messages), "文")
+                    }
                     if (hits.isEmpty() || viewModel.searchFailed) {
-                        item {
+                        item(key = "hit-status", contentType = "status") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     stringResource(
@@ -298,20 +300,20 @@ fun ConversationListScreen(
                             }
                         }
                     }
-                    items(hits, key = { "hit-${it.messageId}" }) { hit ->
+                    items(hits, key = { "hit-${it.messageId}" }, contentType = { "hit" }) { hit ->
                         SearchHitCard(hit = hit, onOpen = { onOpenSearchHit(hit.conversationId, hit.messageId) })
                     }
                 }
 
                 if (conversations.isEmpty()) {
-                    item {
+                    item(key = "empty-state", contentType = "empty") {
                         EmptyState(
                             onStartChat = { showCreate = true },
                             onOpenSettings = { onNavigate(AppSection.Settings) },
                         )
                     }
                 } else if (filtered.isEmpty()) {
-                    item {
+                    item(key = "search-empty", contentType = "status") {
                         Text(
                             stringResource(R.string.search_empty),
                             style = MaterialTheme.typography.bodyMedium,
@@ -323,8 +325,10 @@ fun ConversationListScreen(
 
                 if (conversations.isNotEmpty()) {
                     if (pinned.isNotEmpty()) {
-                        item { GroupSeal(stringResource(R.string.conversation_group_pinned), "顶") }
-                        items(pinned, key = { "pinned-${it.id}" }) { conversation ->
+                        item(key = "hdr-pinned", contentType = "group-header") {
+                            GroupSeal(stringResource(R.string.conversation_group_pinned), "顶")
+                        }
+                        items(pinned, key = { "pinned-${it.id}" }, contentType = { "conversation" }) { conversation ->
                             ConversationRow(
                                 conversation = conversation,
                                 menuOpen = menuFor == conversation.id,
@@ -339,8 +343,10 @@ fun ConversationListScreen(
                         }
                     }
                     if (today.isNotEmpty()) {
-                        item { GroupSeal(stringResource(R.string.conversation_group_today), "今") }
-                        items(today, key = { "today-${it.id}" }) { conversation ->
+                        item(key = "hdr-today", contentType = "group-header") {
+                            GroupSeal(stringResource(R.string.conversation_group_today), "今")
+                        }
+                        items(today, key = { "today-${it.id}" }, contentType = { "conversation" }) { conversation ->
                             ConversationRow(
                                 conversation = conversation,
                                 menuOpen = menuFor == conversation.id,
@@ -355,8 +361,10 @@ fun ConversationListScreen(
                         }
                     }
                     if (earlier.isNotEmpty()) {
-                        item { GroupSeal(stringResource(R.string.conversation_group_earlier), "旧") }
-                        items(earlier, key = { "earlier-${it.id}" }) { conversation ->
+                        item(key = "hdr-earlier", contentType = "group-header") {
+                            GroupSeal(stringResource(R.string.conversation_group_earlier), "旧")
+                        }
+                        items(earlier, key = { "earlier-${it.id}" }, contentType = { "conversation" }) { conversation ->
                             ConversationRow(
                                 conversation = conversation,
                                 menuOpen = menuFor == conversation.id,
@@ -474,9 +482,103 @@ private fun HomeHeader(
     onOpenMemoryMap: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // 两行版式：第一行印 + 诗，第二行日期 + 造物阁 + 搜索 + 「我」。
-    // 原来搜索独占一行，竖向白白吃掉 48dp，首屏少半张会话卡。
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+    val apple = LocalSkin.current == Skin.Apple
+    // Apple 皮肤走 iOS Large Title 极简布局；山水/弧光保持两行印+诗。
+    Column(modifier = Modifier.fillMaxWidth().padding(top = if (apple) 10.dp else 4.dp)) {
+        if (apple) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            letterSpacing = (-0.6).sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = formatDay(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .glass(shape = CircleShape, tone = GlassTone.Paper, level = 1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IconButton(onClick = onOpenWorkshop, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = LumoIcons.Craft,
+                            contentDescription = stringResource(R.string.workshop_title),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                SearchGlassButton(onOpen = onToggleSearch, size = 36.dp, active = searchOpen)
+                Spacer(Modifier.width(8.dp))
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .glass(shape = CircleShape, tone = GlassTone.Paper, level = 1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        InkRipple(onClick = { menuOpen = true }, modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                text = stringResource(R.string.section_profile),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                    }
+                    if (menuOpen) {
+                        val density = LocalDensity.current
+                        Popup(
+                            alignment = Alignment.TopEnd,
+                            offset = IntOffset(0, with(density) { 42.dp.roundToPx() }),
+                            onDismissRequest = { menuOpen = false },
+                            properties = PopupProperties(focusable = true),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .width(184.dp)
+                                    .glass(shape = RoundedCornerShape(18.dp), tone = GlassTone.Paper, level = 1f)
+                                    .padding(vertical = 6.dp),
+                            ) {
+                                ProfileMenuRow(LumoIcons.Craft, stringResource(R.string.workshop_title)) {
+                                    menuOpen = false; onOpenWorkshop()
+                                }
+                                InkDivider(Modifier.padding(horizontal = 14.dp))
+                                ProfileMenuRow(LumoIcons.Sparkles, stringResource(R.string.memory_map_title)) {
+                                    menuOpen = false; onOpenMemoryMap()
+                                }
+                                InkDivider(Modifier.padding(horizontal = 14.dp))
+                                ProfileMenuRow(LumoIcons.Settings, stringResource(R.string.section_settings)) {
+                                    menuOpen = false; onOpenSettings()
+                                }
+                                InkDivider(Modifier.padding(horizontal = 14.dp))
+                                ProfileMenuRow(LumoIcons.Archive, stringResource(R.string.quick_backup)) {
+                                    menuOpen = false; onOpenBackup()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            return@Column
+        }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             WordmarkSeal()
             Spacer(Modifier.width(12.dp))
@@ -819,8 +921,46 @@ private fun ArtStrip(
     onVoice: () -> Unit,
     onArena: () -> Unit,
 ) {
+    val skin = LocalSkin.current
+    if (skin == Skin.Apple) {
+        // 移除 BoxWithConstraints 子组合开销，改用等权 Row + SF 风格圆角彩色图标块
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AppleQuickTile(
+                icon = LumoIcons.Chat,
+                label = stringResource(R.string.new_chat),
+                tint = Color(0xFF007AFF),
+                onClick = onNewChat,
+                modifier = Modifier.weight(1f),
+            )
+            AppleQuickTile(
+                icon = LumoIcons.Translate,
+                label = stringResource(R.string.nav_translate),
+                tint = Color(0xFF34C759),
+                onClick = onTranslate,
+                modifier = Modifier.weight(1f),
+            )
+            AppleQuickTile(
+                icon = LumoIcons.Voice,
+                label = stringResource(R.string.nav_voice),
+                tint = Color(0xFF5856D6),
+                onClick = onVoice,
+                modifier = Modifier.weight(1f),
+            )
+            AppleQuickTile(
+                icon = LumoIcons.Trophy,
+                label = stringResource(R.string.arena_entry),
+                tint = Color(0xFFFF9500),
+                onClick = onArena,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        return
+    }
     // 弧光皮肤换一组底图，山水皮肤维持原来的三幅 + 擂台。
-    val stripScenes = SceneryCatalog.primary(LocalSkin.current)
+    val stripScenes = SceneryCatalog.primary(skin)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val gap = 10.dp
         // 392dp 屏：可用 360dp → 每张 82.5dp，字号 12sp 的标签仍放得下。
@@ -857,6 +997,52 @@ private fun ArtStrip(
                 scene = stripScenes[3],
                 width = cardWidth,
                 onClick = onArena,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppleQuickTile(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    PressScale(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .glass(shape = RoundedCornerShape(20.dp), tone = GlassTone.Paper, level = 1f)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1015,11 +1201,30 @@ private fun ConversationRow(
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SceneThumb(scene = sceneForConversation(conversation.id))
+                val apple = LocalSkin.current == Skin.Apple
+                if (apple) {
+                    val accent = if (conversation.pinned) Color(0xFFFF9500) else MaterialTheme.colorScheme.primary
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(accent.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (conversation.pinned) LumoIcons.Pin else LumoIcons.Chat,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                } else {
+                    SceneThumb(scene = sceneForConversation(conversation.id))
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (conversation.pinned) {
+                        if (conversation.pinned && !apple) {
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
@@ -1031,7 +1236,14 @@ private fun ConversationRow(
                         }
                         Text(
                             text = conversation.title.ifBlank { stringResource(R.string.new_chat) },
-                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
+                            style = if (apple) {
+                                MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                )
+                            } else {
+                                MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif)
+                            },
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

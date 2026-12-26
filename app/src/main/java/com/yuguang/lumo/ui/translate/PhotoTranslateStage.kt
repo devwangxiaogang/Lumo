@@ -206,7 +206,7 @@ internal fun PhotoStage(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(state.photoLines) { line ->
+                    items(state.photoLines, contentType = { "photo-line" }) { line ->
                         PhotoLineCard(
                             source = line.source,
                             target = line.target,

@@ -62,7 +62,7 @@ object IconSwitcher {
     }
 
     private fun aliasFor(skin: Skin): String = when (skin) {
-        Skin.Lumos -> LUMOS
+        Skin.Apple, Skin.Lumos -> LUMOS
         Skin.Arcane -> ARCANE
     }
 

@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -87,20 +89,23 @@ private val SCRIM_STOPS = floatArrayOf(0.0f, 0.18f, 0.38f, 0.62f, 0.80f, 1.0f)
 @Composable
 internal fun ScrimLayer(modifier: Modifier = Modifier) {
     val palette: LumoPalette = LocalLumoPalette.current
-    Canvas(modifier = modifier.fillMaxSize()) {
-        drawRect(
-            brush = Brush.verticalGradient(
-                colorStops = arrayOf(
-                    SCRIM_STOPS[0] to palette.scrimTop,
-                    SCRIM_STOPS[1] to lerp(palette.scrimTop, palette.scrimMid, 0.55f),
-                    SCRIM_STOPS[2] to palette.scrimMid,
-                    SCRIM_STOPS[3] to palette.scrimMid,
-                    SCRIM_STOPS[4] to lerp(palette.scrimMid, palette.scrimBottom, 0.55f),
-                    SCRIM_STOPS[5] to palette.scrimBottom,
-                ),
-            ),
-        )
-    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        SCRIM_STOPS[0] to palette.scrimTop,
+                        SCRIM_STOPS[1] to lerp(palette.scrimTop, palette.scrimMid, 0.55f),
+                        SCRIM_STOPS[2] to palette.scrimMid,
+                        SCRIM_STOPS[3] to palette.scrimMid,
+                        SCRIM_STOPS[4] to lerp(palette.scrimMid, palette.scrimBottom, 0.55f),
+                        SCRIM_STOPS[5] to palette.scrimBottom,
+                    ),
+                )
+                onDrawBehind { drawRect(brush = brush) }
+            },
+    )
 }
 
 /**
@@ -110,13 +115,15 @@ internal fun ScrimLayer(modifier: Modifier = Modifier) {
 internal fun SceneImageLayer(scene: Scene, motionEnabled: Boolean, modifier: Modifier = Modifier) {
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val context = LocalContext.current
-    val request = ImageRequest.Builder(context)
-        .data(if (dark) scene.nightRes else scene.dayRes)
-        .size(1080, 2376)
-        .allowHardware(true)
-        // 交叉淡入交给 CrossfadeScene 统一处理，这里淡入两次会看到「闪一下」。
-        .crossfade(false)
-        .build()
+    val request = remember(context, scene, dark) {
+        ImageRequest.Builder(context)
+            .data(if (dark) scene.nightRes else scene.dayRes)
+            .size(1080, 2376)
+            .allowHardware(true)
+            // 交叉淡入交给 CrossfadeScene 统一处理，这里淡入两次会看到「闪一下」。
+            .crossfade(false)
+            .build()
+    }
 
     val kenBurns = rememberKenBurns(motionEnabled)
     val driftPx = with(LocalDensity.current) { LumoMotion.kenBurnsDriftDp.dp.toPx() }
@@ -241,24 +248,25 @@ internal fun HaloLayer(modifier: Modifier = Modifier) {
         else -> 0.16f
     }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        // 弧光皮肤的光不在左上角，而在「画面的中上偏右」——像远处塔顶的一盏灯。
-        val center = if (arcane) {
-            Offset(size.width * 0.62f, size.height * 0.14f)
-        } else {
-            Offset(size.width * 0.20f, size.height * 0.08f)
-        }
-        val radius = size.width * if (arcane) 1.05f else 0.85f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(glow.copy(alpha = peak), glow.copy(alpha = 0f)),
-                center = center,
-                radius = radius,
-            ),
-            radius = radius,
-            center = center,
-        )
-    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                // 弧光皮肤的光不在左上角，而在「画面的中上偏右」——像远处塔顶的一盏灯。
+                val center = if (arcane) {
+                    Offset(size.width * 0.62f, size.height * 0.14f)
+                } else {
+                    Offset(size.width * 0.20f, size.height * 0.08f)
+                }
+                val radius = size.width * if (arcane) 1.05f else 0.85f
+                val brush = Brush.radialGradient(
+                    colors = listOf(glow.copy(alpha = peak), glow.copy(alpha = 0f)),
+                    center = center,
+                    radius = radius,
+                )
+                onDrawBehind { drawCircle(brush = brush, radius = radius, center = center) }
+            },
+    )
 }
 
 /**
