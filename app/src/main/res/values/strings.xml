@@ -529,8 +529,8 @@
     <string name="settings_memory_count">%1$d 条</string>
     <string name="settings_about_privacy">隐私与安全</string>
     <string name="settings_about_credits">素材出处</string>
-    <string name="settings_about_license">开源许可</string>
-    <string name="settings_about_license_value">MIT License</string>
+    <string name="settings_about_license">项目许可</string>
+    <string name="settings_about_license_value">MITNC-1.0</string>
     <string name="translate_sample_sentence">今天天气很好，要不要一起出去走走？</string>
     <string name="paste_input">粘贴</string>
     <string name="live_status_idle">未开始</string>
