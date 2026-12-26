@@ -445,6 +445,8 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
     val speech = viewModel.speech
     val autoTitleEnabled by viewModel.autoTitleEnabled.collectAsStateWithLifecycle()
     val gateway by viewModel.gateway.collectAsStateWithLifecycle()
+    val observedSpeech by viewModel.speechGatewayStatus.collectAsStateWithLifecycle()
+    val speechStatus = observedSpeech?.takeIf { viewModel.currentSpeechStatus(gateway) == it }
     val config = viewModel.configs?.get(ProviderId.DOUBAO)
 
     SettingPageScaffold(
@@ -461,7 +463,7 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (gateway.enabled) {
-                LaunchedEffect(gateway.origin, gateway.token, gateway.enabled) { viewModel.checkManagedSpeech() }
+                LaunchedEffect(gateway) { viewModel.checkManagedSpeech() }
                 SettingsGroup(stringResource(R.string.gateway_title), note = stringResource(R.string.gateway_speech_stage2_note)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -469,13 +471,17 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
                             Switch(checked = gateway.speechEnabled,
                                 onCheckedChange = viewModel::setManagedSpeech,
                                 enabled = gateway.ready && !viewModel.gatewaySaving &&
-                                    (gateway.speechEnabled || viewModel.speechGatewayStatus?.let { it.tts || it.asr } == true))
+                                    (gateway.speechEnabled || speechStatus?.any == true))
                         }
-                        viewModel.speechGatewayStatus?.let { status ->
+                        speechStatus?.let { status ->
                             SettingsRow(title = stringResource(R.string.gateway_speech_tts),
                                 value = stringResource(if (status.tts) R.string.gateway_speech_authorized else R.string.gateway_speech_not_authorized))
                             SettingsRow(title = stringResource(R.string.gateway_speech_asr),
                                 value = stringResource(if (status.asr) R.string.gateway_speech_authorized else R.string.gateway_speech_not_authorized))
+                            SettingsRow(title = stringResource(R.string.gateway_speech_ast),
+                                value = stringResource(if (status.ast) R.string.gateway_speech_authorized else R.string.gateway_speech_not_authorized))
+                            SettingsRow(title = stringResource(R.string.gateway_speech_realtime),
+                                value = stringResource(if (status.realtime) R.string.gateway_speech_authorized else R.string.gateway_speech_not_authorized))
                         }
                         viewModel.speechGatewayError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         viewModel.gatewayError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -489,7 +495,10 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
                             SegmentPicker(options = TtsEngine.entries.map { stringResource(it.labelRes) },
                                 selectedIndex = TtsEngine.entries.indexOf(speech.engine),
                                 onSelect = { viewModel.setEngine(TtsEngine.entries[it]) })
-                            if (speech.engine == TtsEngine.DOUBAO) {
+                            if (speechStatus?.tts != true && speech.engine == TtsEngine.DOUBAO) {
+                                Text(stringResource(R.string.gateway_speech_tts_unavailable), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (speech.engine == TtsEngine.DOUBAO && speechStatus?.tts == true) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(VoiceChoice.FEMALE, VoiceChoice.MALE).forEach { voice ->
                                         GlassChip(text = stringResource(voice.labelRes), selected = speech.speaker == voice,
@@ -499,6 +508,15 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(stringResource(R.string.auto_read_title), modifier = Modifier.weight(1f))
                                     Switch(checked = speech.autoRead, onCheckedChange = viewModel::setAutoRead)
+                                }
+                            }
+                            if (speechStatus?.ast == true || speechStatus?.realtime == true) {
+                                Text(stringResource(R.string.settings_live_voice), style = MaterialTheme.typography.labelLarge)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    VoiceChoice.entries.forEach { voice ->
+                                        GlassChip(stringResource(voice.labelRes), selected = speech.liveVoice == voice,
+                                            onClick = { viewModel.setLiveVoice(voice) })
+                                    }
                                 }
                             }
                         } else SettingsRow(title = stringResource(R.string.gateway_local_reading))

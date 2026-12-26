@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -38,6 +39,7 @@ class DoubaoTtsClient @Inject constructor(
     private val http: OkHttpClient,
     private val json: Json,
     private val settings: com.yuguang.lumo.domain.SettingsRepository,
+    private val speechGateway: GatewaySpeechClient,
 ) {
     suspend fun synthesize(
         apiKey: String,
@@ -45,11 +47,14 @@ class DoubaoTtsClient @Inject constructor(
         text: String,
         appId: String = "",
         accessToken: String = "",
+        expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
         onPcm: (ByteArray) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val gateway = settings.observeGateway().value
+        val gateway = expectedGateway
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         if (gateway.enabled) {
             check(gateway.speechReady && apiKey == gateway.token) { context.getString(R.string.gateway_speech_unavailable) }
+            speechGateway.verify(gateway, ManagedSpeechFeature.TTS)
         } else check(!com.yuguang.lumo.domain.model.GatewayConfig.validToken(apiKey)) {
             context.getString(R.string.gateway_request_blocked)
         }
@@ -92,6 +97,10 @@ class DoubaoTtsClient @Inject constructor(
         val cancelling = launch(start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { call.cancel() }
         }
+        val stale = launch(start = CoroutineStart.UNDISPATCHED) {
+            settings.observeGateway().first { it != gateway }
+            call.cancel()
+        }
         try {
         call.execute().use { response ->
             val payload = response.body ?: error(context.getString(R.string.tts_no_audio))
@@ -105,7 +114,9 @@ class DoubaoTtsClient @Inject constructor(
             val source = payload.source()
             while (!source.exhausted()) {
                 currentCoroutineContext().ensureActive()
+                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
                 val line = source.readUtf8Line() ?: break
+                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
                 if (line.isBlank()) continue
                 val obj = runCatching { json.parseToJsonElement(line.removePrefix("data:").trim()).jsonObject }.getOrNull() ?: continue
                 val code = obj["code"]?.jsonPrimitive?.intOrNull ?: 0
@@ -126,7 +137,7 @@ class DoubaoTtsClient @Inject constructor(
             if (!heard) error(context.getString(R.string.tts_no_audio))
             if (gateway.enabled && !finished) error(context.getString(R.string.response_incomplete))
         }
-        } finally { cancelling.cancel() }
+        } finally { stale.cancel(); cancelling.cancel() }
         }
         }
     }

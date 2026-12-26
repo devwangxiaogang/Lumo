@@ -41,7 +41,11 @@ import com.yuguang.lumo.domain.model.modelChoices
  * 优先展示远程目录；没有时回退内置目录。「其他模型」可手填。
  */
 val LocalGatewayMode = staticCompositionLocalOf { false }
+/** Managed ASR/AST/realtime are separately authorized by the VPS. */
 val LocalManagedSpeech = staticCompositionLocalOf { false }
+val LocalManagedAst = staticCompositionLocalOf { false }
+val LocalManagedRealtime = staticCompositionLocalOf { false }
+val LocalGatewayRevision = staticCompositionLocalOf { 0L }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

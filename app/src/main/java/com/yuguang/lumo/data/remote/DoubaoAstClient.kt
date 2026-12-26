@@ -2,6 +2,9 @@ package com.yuguang.lumo.data.remote
 
 import android.content.Context
 import com.yuguang.lumo.R
+import com.yuguang.lumo.domain.SettingsRepository
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.first
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +43,8 @@ sealed interface AstEvent {
 class DoubaoAstClient @Inject constructor(
     @ApplicationContext private val context: Context,
     private val http: OkHttpClient,
+    private val settings: SettingsRepository,
+    private val speechGateway: GatewaySpeechClient,
 ) {
     suspend fun interpret(
         apiKey: String,
@@ -49,31 +54,60 @@ class DoubaoAstClient @Inject constructor(
         audio: ReceiveChannel<ByteArray>,
         appId: String = "",
         accessToken: String = "",
+        expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
         onEvent: (AstEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val messages = Channel<ByteArray>(Channel.UNLIMITED)
+        val gateway = expectedGateway
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
+        if (gateway.enabled) {
+            check(gateway.speechReady && apiKey.trim() == gateway.token && appId.isBlank() && accessToken.isBlank()) {
+                context.getString(R.string.gateway_speech_unavailable)
+            }
+            speechGateway.verify(gateway, ManagedSpeechFeature.AST)
+        } else {
+            check(!com.yuguang.lumo.domain.model.GatewayConfig.validToken(apiKey.trim())) {
+                context.getString(R.string.gateway_request_blocked)
+            }
+        }
+        coroutineScope {
+        val messages = Channel<ByteArray>(32)
+        val staleError = IllegalStateException(context.getString(R.string.gateway_request_blocked))
         val opened = CompletableDeferred<Unit>()
         val sessionId = UUID.randomUUID().toString()
-        val requestBuilder = Request.Builder()
-            .url(ENDPOINT)
-            .header("X-Api-Resource-Id", RESOURCE_ID)
-            .header("X-Api-Connect-Id", sessionId)
-        DoubaoSpeechHeaders.applyAuth(requestBuilder, apiKey, appId, accessToken)
+        val requestBuilder = if (gateway.enabled) GatewaySpeechRequest.builder(gateway, "ast")
+            else Request.Builder().url(ENDPOINT)
+                .header("X-Api-Resource-Id", RESOURCE_ID)
+                .header("X-Api-Connect-Id", sessionId)
+                .also { DoubaoSpeechHeaders.applyAuth(it, apiKey, appId, accessToken) }
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         val request = requestBuilder.build()
-        val socket = http.newWebSocket(
+        val client = if (gateway.enabled) http.newBuilder().followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build() else http
+        val socket = client.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    opened.complete(Unit)
+                    if (!speechGateway.isCurrent(gateway)) {
+                        opened.completeExceptionally(staleError)
+                        webSocket.cancel()
+                    } else opened.complete(Unit)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                    messages.trySend(bytes.toByteArray())
+                    if (!speechGateway.isCurrent(gateway)) {
+                        messages.close(staleError)
+                        webSocket.cancel()
+                    } else if (messages.trySend(bytes.toByteArray()).isFailure) {
+                        messages.close(IllegalStateException(context.getString(R.string.response_incomplete)))
+                        webSocket.cancel()
+                    }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    val logId = response?.header("X-Tt-Logid").orEmpty()
-                    val detail = t.message.orEmpty().ifBlank { context.getString(R.string.asr_connect_failed) }
+                    val logId = if (gateway.enabled) "" else response?.header("X-Tt-Logid").orEmpty()
+                    val detail = if (gateway.enabled) {
+                        response?.code?.let { "HTTP $it" } ?: context.getString(R.string.live_connect_failed)
+                    } else t.message.orEmpty().ifBlank { context.getString(R.string.asr_connect_failed) }
                     val suffix = if (logId.isBlank()) detail else "$detail（$logId）"
                     val error = IllegalStateException(context.getString(R.string.live_connect_detail, suffix), t)
                     if (!opened.isCompleted) opened.completeExceptionally(error)
@@ -85,13 +119,21 @@ class DoubaoAstClient @Inject constructor(
                 }
             },
         )
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) {
+            settings.observeGateway().first { it != gateway }
+            opened.completeExceptionally(staleError)
+            messages.close(staleError)
+            socket.cancel()
+        }
         try {
             withTimeout(OPEN_TIMEOUT_MS) { opened.await() }
+            check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
             if (!socket.send(startSession(sessionId, sourceLanguage, targetLanguage, speakerId).toByteString())) {
                 error(context.getString(R.string.live_connect_failed))
             }
             while (true) {
                 val event = withTimeout(OPEN_TIMEOUT_MS) { decode(messages.receive()) }
+                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
                 if (event is AstServer.Failed) error(context.getString(R.string.live_failed_detail, event.message))
                 if (event is AstServer.Started) {
                     onEvent(AstEvent.Started)
@@ -101,12 +143,14 @@ class DoubaoAstClient @Inject constructor(
             coroutineScope {
                 val sending = launch {
                     for (chunk in audio) {
+                        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
                         if (!socket.send(taskAudio(chunk).toByteString())) break
                     }
-                    socket.send(finishSession().toByteString())
+                    if (speechGateway.isCurrent(gateway)) socket.send(finishSession().toByteString())
                 }
                 while (true) {
                     val event = withTimeout(RESULT_TIMEOUT_MS) { decode(messages.receive()) }
+                    check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
                     when (event) {
                         is AstServer.Failed -> error(context.getString(R.string.live_failed_detail, event.message))
                         AstServer.Finished -> {
@@ -122,8 +166,10 @@ class DoubaoAstClient @Inject constructor(
                 }
             }
         } finally {
-            socket.close(1000, "done")
+            watch.cancel()
+            if (gateway.enabled || !speechGateway.isCurrent(gateway)) socket.cancel() else socket.close(1000, "done")
             messages.close()
+        }
         }
     }
 

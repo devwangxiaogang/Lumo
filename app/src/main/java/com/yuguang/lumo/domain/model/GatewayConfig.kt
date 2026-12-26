@@ -8,6 +8,8 @@ data class GatewayConfig(
     val origin: String = "",
     val token: String = "",
     val speechEnabled: Boolean = false,
+    /** Process-local generation: identical credentials re-saved cannot revive old work. */
+    val revision: Long = 0,
 ) {
     val ready: Boolean get() = normalizedOrigin(origin) != null && validToken(token)
     val speechReady: Boolean get() = enabled && ready && speechEnabled

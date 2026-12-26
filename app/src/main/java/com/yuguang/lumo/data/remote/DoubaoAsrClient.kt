@@ -4,6 +4,10 @@ import android.content.Context
 import com.yuguang.lumo.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
@@ -42,6 +46,7 @@ class DoubaoAsrClient @Inject constructor(
     private val http: OkHttpClient,
     private val json: Json,
     private val settings: com.yuguang.lumo.domain.SettingsRepository,
+    private val speechGateway: GatewaySpeechClient,
 ) {
     /** 上次握手成功的资源 ID，优先复用。 */
     @Volatile
@@ -59,16 +64,19 @@ class DoubaoAsrClient @Inject constructor(
         language: String = "zh-CN",
         appId: String = "",
         accessToken: String = "",
+        expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
     ): String = withContext(Dispatchers.IO) {
         val asrLanguage = language.trim()
         val legacyAppId = appId.trim()
         val legacyToken = accessToken.trim()
-        val gateway = settings.observeGateway().value
+        val gateway = expectedGateway
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         if (gateway.enabled) {
             check(gateway.speechReady && apiKey.trim() == gateway.token) { context.getString(R.string.gateway_speech_unavailable) }
             require(wav.size in 1..1_920_044) { context.getString(R.string.gateway_asr_limit) }
             // Managed resources are explicitly selected by the VPS. No resource retries.
-            return@withContext transcribeOnce(apiKey.trim(), "", "", wav, asrLanguage, "managed", gateway)
+            speechGateway.verify(gateway, ManagedSpeechFeature.ASR)
+            return@withContext transcribeOnce(apiKey.trim(), "", "", wav, asrLanguage, "managed", gateway, gateway)
         }
         check(!com.yuguang.lumo.domain.model.GatewayConfig.validToken(apiKey.trim())) {
             context.getString(R.string.gateway_request_blocked)
@@ -83,6 +91,7 @@ class DoubaoAsrClient @Inject constructor(
                     wav = wav,
                     language = asrLanguage,
                     resourceId = resourceId,
+                    openingConfig = gateway,
                 )
                 workingResourceId = resourceId
                 return@withContext text
@@ -121,7 +130,9 @@ class DoubaoAsrClient @Inject constructor(
         language: String,
         resourceId: String,
         gateway: com.yuguang.lumo.domain.model.GatewayConfig? = null,
-    ): String {
+        openingConfig: com.yuguang.lumo.domain.model.GatewayConfig,
+    ): String = coroutineScope {
+        val staleError = IllegalStateException(context.getString(R.string.gateway_request_blocked))
         val messages = Channel<ByteArray>(32)
         val failure = CompletableDeferred<Throwable>()
         val requestBuilder = if (gateway != null) GatewaySpeechRequest.builder(gateway, "asr")
@@ -132,15 +143,18 @@ class DoubaoAsrClient @Inject constructor(
                 .also { check(DoubaoSpeechHeaders.applyAuth(it, apiKey, appId, accessToken)) {
                     context.getString(R.string.asr_key_missing)
                 } }
-        if (gateway != null) check(settings.observeGateway().value == gateway) { context.getString(R.string.gateway_request_blocked) }
-        else check(!settings.observeGateway().value.enabled) { context.getString(R.string.gateway_request_blocked) }
+        check(speechGateway.isCurrent(openingConfig)) { context.getString(R.string.gateway_request_blocked) }
+        if (gateway == null) check(!openingConfig.enabled) { context.getString(R.string.gateway_request_blocked) }
         val request = requestBuilder.build()
         val client = if (gateway != null) http.newBuilder().followRedirects(false).followSslRedirects(false).build() else http
         val socket = client.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                    if (messages.trySend(bytes.toByteArray()).isFailure) {
+                    if (!speechGateway.isCurrent(openingConfig)) {
+                        messages.close(staleError)
+                        webSocket.cancel()
+                    } else if (messages.trySend(bytes.toByteArray()).isFailure) {
                         messages.close(IllegalStateException(context.getString(R.string.response_incomplete)))
                         webSocket.cancel()
                     }
@@ -166,12 +180,20 @@ class DoubaoAsrClient @Inject constructor(
                 }
             },
         )
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) {
+            settings.observeGateway().first { it != openingConfig }
+            failure.complete(staleError)
+            messages.close(staleError)
+            socket.cancel()
+        }
         try {
+            check(speechGateway.isCurrent(openingConfig)) { context.getString(R.string.gateway_request_blocked) }
             if (!socket.send(clientFrame(FULL_CLIENT, 0, JSON_SERIAL, gzip(requestPayload(language))).toByteString())) {
                 throw handshakeFailure(failure)
             }
             var offset = 0
             while (offset < wav.size) {
+                check(speechGateway.isCurrent(openingConfig)) { context.getString(R.string.gateway_request_blocked) }
                 val end = minOf(offset + CHUNK_BYTES, wav.size)
                 val last = end == wav.size
                 val flags = if (last) LAST_PACKET else 0
@@ -184,6 +206,7 @@ class DoubaoAsrClient @Inject constructor(
             var spoken = ""
             while (true) {
                 val packet = withTimeout(RESULT_TIMEOUT_MS) { messages.receive() }
+                check(speechGateway.isCurrent(openingConfig)) { context.getString(R.string.gateway_request_blocked) }
                 val parsed = parseServer(packet)
                 if (parsed.failure != null) {
                     android.util.Log.w("DoubaoAsr", "server resource=$resourceId ${parsed.failure}")
@@ -192,9 +215,10 @@ class DoubaoAsrClient @Inject constructor(
                 if (parsed.text.isNotBlank()) spoken = parsed.text
                 if (parsed.finished) break
             }
-            return spoken.trim().ifEmpty { error(context.getString(R.string.asr_empty)) }
+            spoken.trim().ifEmpty { error(context.getString(R.string.asr_empty)) }
         } finally {
-            if (gateway != null) socket.cancel() else socket.close(1000, "done")
+            watch.cancel()
+            if (gateway != null || !speechGateway.isCurrent(openingConfig)) socket.cancel() else socket.close(1000, "done")
             messages.close()
             if (!failure.isCompleted) failure.cancel()
         }

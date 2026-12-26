@@ -19,8 +19,8 @@
     <string name="gateway_provider_note">真实密钥和供应商地址由 VPS 管理。连接测试实际验证设备令牌及模型目录；仅显示服务器返回的目录，具体模型仍受服务端权限限制。</string>
     <string name="gateway_connection_ok">网关鉴权及模型目录请求成功（%1$d ms）；不代表已验证每个模型。</string>
     <string name="gateway_local_reading">设备朗读</string>
-    <string name="gateway_speech_note">第一阶段仅支持文本、识图、生图和文字翻译。朗读使用设备 TTS（由系统语音引擎处理）；云语音识别、实时语音和同传暂不可用，不会转为直连。</string>
-    <string name="gateway_speech_unavailable">当前语音功能尚未迁移或未启用；请在语音设置中检查网关授权。</string>
+    <string name="gateway_speech_note">未启用网关云语音时，朗读使用设备 TTS；云语音识别、同传和实时对话须先获得设备授权并明确启用。</string>
+    <string name="gateway_speech_unavailable">当前语音功能未启用或未授权，请在语音设置中检查网关授权。</string>
     <string name="gateway_request_blocked">私有网关已阻止非授权请求，请检查网关配置或选择已授权模型。</string>
     <string name="gateway_redirect_blocked">私有网关拒绝重定向，请检查 HTTPS 地址。</string>
     <string name="gateway_catalog_empty">暂未获取服务端授权模型。请在设置中测试对应服务商的网关连接。</string>
@@ -41,8 +41,8 @@
     <string name="gateway_free_managed_note">免费模型由 VPS 统一授权并从 Kilo 获取目录；无需在手机填写 API Key。免费额度受上游 IP 限制，耗尽后不会转用付费模型。部分免费或试用模型可能记录请求与回答，请勿提交个人敏感或机密内容。</string>
     <string name="gateway_free_managed_short">由私有网关管理，仅免费模型</string>
     <string name="gateway_free_not_loaded">待验证目录</string>
-    <string name="gateway_speech_stage2_note">豆包语音凭证在 VPS 私有管理网页配置。此阶段支持朗读与语音输入；同传及全双工对话暂不可用。启用后音频或文本会经过 VPS 发往豆包，按服务商计费，失败时不会自动直连。</string>
-    <string name="gateway_speech_enable">启用网关豆包语音</string>
+    <string name="gateway_speech_stage2_note">豆包语音凭证只保存在 VPS 私有管理网页。朗读、语音识别、双向同传与实时对话按设备逐项授权。启用后音频或文本经 VPS 发往豆包并可能产生服务商费用；不会自动切换至直连或免费链路。</string>
+    <string name="gateway_speech_enable">启用网关豆包云语音（可能计费）</string>
     <string name="gateway_speech_tts">豆包朗读 TTS</string>
     <string name="gateway_speech_asr">语音识别 ASR</string>
     <string name="gateway_speech_authorized">已授权（待推理验收）</string>
@@ -50,4 +50,10 @@
     <string name="gateway_speech_check">检查语音授权</string>
     <string name="gateway_speech_check_failed">未获取语音配置或设备未授权，请检查服务器管理页。</string>
     <string name="gateway_asr_limit">网关语音输入每次最多 60 秒，请缩短录音。</string>
+    <string name="gateway_speech_ast">双向同传 AST</string>
+    <string name="gateway_speech_realtime">端到端实时语音</string>
+    <string name="gateway_speech_not_available">该网关语音服务未授权或当前不可用，请检查服务器管理页。</string>
+    <string name="gateway_speech_changed">网关语音配置已变更，旧会话已停止，请重新开始。</string>
+    <string name="gateway_realtime_staged_note">实时语音未取得授权或尚未启用。当前为分段模式，可用文字、相机及已授权的语音识别，不会自动直连。</string>
+    <string name="gateway_speech_tts_unavailable">该设备尚未取得云端朗读授权。可明确选择设备朗读。</string>
 </resources>

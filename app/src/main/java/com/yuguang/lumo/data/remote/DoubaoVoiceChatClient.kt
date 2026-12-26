@@ -4,6 +4,15 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.yuguang.lumo.R
+import com.yuguang.lumo.di.AppScope
+import com.yuguang.lumo.domain.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +68,9 @@ class DoubaoVoiceChatClient @Inject constructor(
     @ApplicationContext private val context: Context,
     private val http: OkHttpClient,
     private val json: Json,
+    private val settings: SettingsRepository,
+    private val speechGateway: GatewaySpeechClient,
+    @AppScope private val appScope: CoroutineScope,
 ) {
     suspend fun connect(
         apiKey: String,
@@ -67,36 +79,60 @@ class DoubaoVoiceChatClient @Inject constructor(
         voice: String,
         instructions: String,
         speed: Int = 0,
+        expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
         onEvent: (VoiceChatEvent) -> Unit,
     ): VoiceSession = withContext(Dispatchers.IO) {
+        val gateway = expectedGateway
+        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
+        val current = { speechGateway.isCurrent(gateway) }
         val ready = CompletableDeferred<Unit>()
-        val connectId = UUID.randomUUID().toString()
-        val requestBuilder = Request.Builder()
-            .url(ENDPOINT)
-            .header("X-Api-Connect-Id", connectId)
-            .header("X-Api-Request-Id", UUID.randomUUID().toString())
-        if (!DoubaoSpeechHeaders.applyRealtimeAuth(requestBuilder, apiKey, appId, accessToken)) {
-            error(context.getString(R.string.need_speech_key))
+        val terminal = CompletableDeferred<Unit>()
+        val staleError = IllegalStateException(context.getString(R.string.gateway_request_blocked))
+        val requestBuilder = if (gateway.enabled) {
+            check(gateway.speechReady && apiKey.trim() == gateway.token && appId.isBlank() && accessToken.isBlank()) {
+                context.getString(R.string.gateway_speech_unavailable)
+            }
+            speechGateway.verify(gateway, ManagedSpeechFeature.REALTIME)
+            GatewaySpeechRequest.builder(gateway, "realtime")
+        } else {
+            check(!com.yuguang.lumo.domain.model.GatewayConfig.validToken(apiKey.trim())) {
+                context.getString(R.string.gateway_request_blocked)
+            }
+            Request.Builder().url(ENDPOINT)
+                .header("X-Api-Connect-Id", UUID.randomUUID().toString())
+                .header("X-Api-Request-Id", UUID.randomUUID().toString())
+                .also { check(DoubaoSpeechHeaders.applyRealtimeAuth(it, apiKey, appId, accessToken)) {
+                    context.getString(R.string.need_speech_key)
+                } }
         }
+        check(current()) { context.getString(R.string.gateway_request_blocked) }
 
         val session = object : WebSocketListener() {
-            @Volatile
-            var socket: WebSocket? = null
-
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                socket = webSocket
-                Log.d(TAG, "open, sending session.create")
-                webSocket.send(sessionCreate(voice, instructions, speed))
+                if (!current()) {
+                    ready.completeExceptionally(staleError)
+                    terminal.complete(Unit)
+                    webSocket.cancel()
+                    return
+                }
+                if (!webSocket.send(sessionCreate(voice, instructions, speed))) {
+                    ready.completeExceptionally(IllegalStateException(context.getString(R.string.voice_connect_failed)))
+                    terminal.complete(Unit)
+                    webSocket.cancel()
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!current() || terminal.isCompleted) {
+                    webSocket.cancel()
+                    return
+                }
                 val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
                 when (val type = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()) {
                     "session.updated" -> Log.d(TAG, "session.updated")
                     "session.created" -> {
                         Log.d(TAG, "session.created")
-                        ready.complete(Unit)
-                        onEvent(VoiceChatEvent.SessionStarted)
+                        if (ready.complete(Unit)) onEvent(VoiceChatEvent.SessionStarted)
                     }
                     "conversation.item.input_audio_transcription.started" -> Unit
                     "conversation.item.input_audio_transcription.delta" -> {
@@ -105,7 +141,7 @@ class DoubaoVoiceChatClient @Inject constructor(
                     }
                     "conversation.item.input_audio_transcription.completed" -> {
                         val text = obj["transcript"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        Log.d(TAG, "asr final: $text")
+                        Log.d(TAG, "asr completed")
                         if (text.isNotBlank()) onEvent(VoiceChatEvent.UserText(text, true))
                     }
                     "input_audio_buffer.committed" -> Log.d(TAG, "audio committed")
@@ -131,15 +167,22 @@ class DoubaoVoiceChatClient @Inject constructor(
                     "response.output_audio.done" -> onEvent(VoiceChatEvent.AssistantAudioDone)
                     "response.done", "response.canceled" -> Unit
                     "session.closed" -> {
-                        if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(context.getString(R.string.voice_failed)))
-                        onEvent(VoiceChatEvent.Ended)
+                        val openingFailed = ready.completeExceptionally(IllegalStateException(context.getString(R.string.voice_failed)))
+                        terminal.complete(Unit)
+                        if (!openingFailed) onEvent(VoiceChatEvent.Ended)
+                        webSocket.cancel()
                     }
                     "error" -> {
-                        Log.w(TAG, "server error: $text")
+                        Log.w(TAG, "server voice error")
                         val message = obj.errorMessage().ifBlank { context.getString(R.string.voice_failed) }
                         // 建连阶段的错误是致命的；会话建立后只提示，避免一次可恢复错误就断线。
                         if (!ready.isCompleted) {
                             ready.completeExceptionally(IllegalStateException(message))
+                            terminal.complete(Unit)
+                            webSocket.cancel()
+                        } else if (gateway.enabled) {
+                            // Relay errors after connect terminate this paid stream. Do not silently switch routes.
+                            terminal.complete(Unit)
                             onEvent(VoiceChatEvent.Failed(message))
                             webSocket.cancel()
                         } else {
@@ -151,33 +194,57 @@ class DoubaoVoiceChatClient @Inject constructor(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val logId = response?.header("X-Tt-Logid").orEmpty()
-                Log.w(TAG, "connect failed http=${response?.code ?: 0} logid=$logId msg=${t.message}")
-                val detail = describeFailure(response?.code ?: 0, t.message.orEmpty(), logId)
-                if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(detail, t))
-                onEvent(VoiceChatEvent.Failed(detail))
+                val code = response?.code ?: 0
+                val logId = if (gateway.enabled) "" else response?.header("X-Tt-Logid").orEmpty()
+                Log.w(TAG, "voice socket failed http=$code")
+                val detail = if (gateway.enabled) {
+                    if (code != 0) context.getString(R.string.request_failed_code, code)
+                    else context.getString(R.string.voice_connect_failed)
+                } else describeFailure(code, t.message.orEmpty(), logId)
+                val openingFailed = ready.completeExceptionally(IllegalStateException(detail, t))
+                if (terminal.complete(Unit) && current() && !openingFailed) onEvent(VoiceChatEvent.Failed(detail))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(context.getString(R.string.voice_failed)))
-                onEvent(VoiceChatEvent.Ended)
+                val openingFailed = ready.completeExceptionally(IllegalStateException(context.getString(R.string.voice_failed)))
+                if (terminal.complete(Unit) && current() && !openingFailed) onEvent(VoiceChatEvent.Ended)
             }
         }
 
-        val socket = http.newWebSocket(requestBuilder.build(), session)
+        val socketClient = if (gateway.enabled) http.newBuilder().followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build() else http
+        val socket = socketClient.newWebSocket(requestBuilder.build(), session)
+        // Realtime outlives connect(): retain a structured watcher until socket terminal/close.
+        appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            coroutineScope {
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    settings.observeGateway().first { it != gateway }
+                    ready.completeExceptionally(staleError)
+                    terminal.complete(Unit)
+                    socket.cancel()
+                }
+                try { terminal.await() } finally { watcher.cancel() }
+            }
+        }
         try {
             withTimeout(SESSION_TIMEOUT_MS) { ready.await() }
+            currentCoroutineContext().ensureActive()
+            check(current() && !terminal.isCompleted) { context.getString(R.string.gateway_request_blocked) }
         } catch (timeout: TimeoutCancellationException) {
+            terminal.complete(Unit)
             socket.cancel()
             throw timeout
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            terminal.complete(Unit)
             socket.cancel()
             throw cancelled
         } catch (error: Exception) {
+            terminal.complete(Unit)
             socket.cancel()
             throw error
         }
-        VoiceSession(socket)
+        VoiceSession(socket, managed = gateway.enabled, isCurrent = { current() && !terminal.isCompleted },
+            onClose = { terminal.complete(Unit) })
     }
 
     private fun describeFailure(code: Int, message: String, logId: String): String {
@@ -232,15 +299,30 @@ class DoubaoVoiceChatClient @Inject constructor(
 }
 
 /** 建好的会话：按住说话时持续 append，松开后 commit；也可以直接发文本。 */
-class VoiceSession internal constructor(private val socket: WebSocket) {
+class VoiceSession internal constructor(
+    private val socket: WebSocket,
+    private val managed: Boolean = false,
+    private val isCurrent: () -> Boolean = { true },
+    private val onClose: () -> Unit = {},
+) {
     private var sentBytes = 0L
+
+    fun active(): Boolean = isCurrent()
+    private fun send(payload: String): Boolean {
+        if (!isCurrent()) {
+            socket.cancel()
+            onClose()
+            return false
+        }
+        return socket.send(payload)
+    }
 
     fun appendAudio(pcm: ByteArray) {
         if (pcm.isEmpty()) return
         sentBytes += pcm.size
         if (sentBytes % 16_000 < pcm.size) Log.d(TAG, "uplink audio sent ${sentBytes}B")
         val encoded = Base64.encodeToString(pcm, Base64.NO_WRAP)
-        socket.send(
+        send(
             buildJsonObject {
                 put("event_id", UUID.randomUUID().toString())
                 put("type", "input_audio_buffer.append")
@@ -252,7 +334,7 @@ class VoiceSession internal constructor(private val socket: WebSocket) {
     /** 松开后强制判停，让模型立刻开始回应。 */
     /** 不挂断直接切换音色/语速（session.update）。 */
     fun updateAudio(voice: String, speed: Int) {
-        socket.send(
+        send(
             buildJsonObject {
                 put("type", "session.update")
                 putJsonObject("session") {
@@ -280,19 +362,19 @@ class VoiceSession internal constructor(private val socket: WebSocket) {
     }
 
     fun commitAudio() {
-        socket.send(buildJsonObject { put("type", "input_audio_buffer.commit") }.toString())
+        send(buildJsonObject { put("type", "input_audio_buffer.commit") }.toString())
     }
 
     fun mute() {
-        socket.send(buildJsonObject { put("type", "input_audio_mute.commit") }.toString())
+        send(buildJsonObject { put("type", "input_audio_mute.commit") }.toString())
     }
 
     fun unmute() {
-        socket.send(buildJsonObject { put("type", "input_audio_unmute.commit") }.toString())
+        send(buildJsonObject { put("type", "input_audio_unmute.commit") }.toString())
     }
 
     fun sendText(text: String) {
-        socket.send(
+        send(
             buildJsonObject {
                 put("event_id", UUID.randomUUID().toString())
                 put("type", "speech_text_buffer.commit")
@@ -302,12 +384,15 @@ class VoiceSession internal constructor(private val socket: WebSocket) {
     }
 
     fun cancelResponse() {
-        socket.send(buildJsonObject { put("type", "response.cancel") }.toString())
+        send(buildJsonObject { put("type", "response.cancel") }.toString())
     }
 
     fun close() {
-        runCatching { socket.send(buildJsonObject { put("type", "session.close") }.toString()) }
-        socket.close(1000, "done")
+        if (managed || !isCurrent()) socket.cancel() else {
+            runCatching { send(buildJsonObject { put("type", "session.close") }.toString()) }
+            socket.close(1000, "done")
+        }
+        onClose()
     }
 
     private companion object {

@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -61,6 +62,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Calendar
 import javax.inject.Inject
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /** 会话列表、翻译、语音、某个会话，以及设置中心（含二级页）。 */
 object Routes {
@@ -114,10 +119,25 @@ object Routes {
 class ShellViewModel @Inject constructor(
     prefs: UiPreferences,
     settings: com.yuguang.lumo.domain.SettingsRepository,
+    private val speechGateway: com.yuguang.lumo.data.remote.GatewaySpeechClient,
 ) : ViewModel() {
     val scene: StateFlow<String?> = prefs.scene
     val dailyScene: StateFlow<Boolean> = prefs.dailyScene
     val gateway = settings.observeGateway()
+    val speechCapabilities = speechGateway.capabilities
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    fun speechCapabilityFor(config: com.yuguang.lumo.domain.model.GatewayConfig) = speechGateway.currentStatus(config)
+    init {
+        viewModelScope.launch {
+            gateway.collectLatest { config ->
+                if (config.speechReady) {
+                    try { speechGateway.status(config) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* unavailable until an explicit settings recheck */ }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -162,9 +182,14 @@ fun AiApp(
         }
 
     val gateway by shellViewModel.gateway.collectAsStateWithLifecycle()
+    val observedSpeech by shellViewModel.speechCapabilities.collectAsStateWithLifecycle()
+    val speechCapabilities = observedSpeech?.takeIf { shellViewModel.speechCapabilityFor(gateway) == it }
     CompositionLocalProvider(
         com.yuguang.lumo.ui.model.LocalGatewayMode provides gateway.enabled,
-        com.yuguang.lumo.ui.model.LocalManagedSpeech provides gateway.speechReady,
+        com.yuguang.lumo.ui.model.LocalGatewayRevision provides gateway.revision,
+        com.yuguang.lumo.ui.model.LocalManagedSpeech provides (gateway.speechReady && speechCapabilities?.asr == true),
+        com.yuguang.lumo.ui.model.LocalManagedAst provides (gateway.speechReady && speechCapabilities?.ast == true),
+        com.yuguang.lumo.ui.model.LocalManagedRealtime provides (gateway.speechReady && speechCapabilities?.realtime == true),
     ) {
     BackdropHost(scene = scene) {
         // 换皮肤时盖一层星尘（600ms）：让色板与文字颜色的瞬间跳变看起来像一次施法。

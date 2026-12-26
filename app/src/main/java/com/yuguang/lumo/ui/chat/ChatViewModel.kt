@@ -723,34 +723,36 @@ class ChatViewModel @Inject constructor(
         if (speechReader.speaking.value?.startsWith("chat:") == true) speechReader.stop()
     }
 
+    fun speechRouteRevision(): Long = settingsRepository.observeGateway().value.revision
+
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {
+        val gateway = settingsRepository.observeGateway().value
         viewModelScope.launch {
             try {
-                val gateway = settingsRepository.observeGateway().value
+                if (settingsRepository.observeGateway().value != gateway) return@launch
                 if (gateway.enabled && !gateway.speechReady) {
                     onFailure(context.getString(R.string.gateway_speech_unavailable))
                     return@launch
                 }
                 val config = settingsRepository.get(ProviderId.DOUBAO)
+                if (settingsRepository.observeGateway().value != gateway) return@launch
                 val apiKey = config.speechApiKey.trim()
                 val appId = config.speechAppId.trim()
                 val accessToken = config.speechAccessToken.trim()
                 if (apiKey.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
                     onFailure(context.getString(R.string.asr_key_missing))
                 } else {
-                    onSuccess(
-                        speechRecognizer.transcribe(
-                            apiKey = apiKey,
-                            wav = wav,
-                            appId = appId,
-                            accessToken = accessToken,
-                        ),
+                    val spoken = speechRecognizer.transcribe(
+                        apiKey = apiKey, wav = wav, appId = appId, accessToken = accessToken,
+                        expectedGateway = gateway,
                     )
+                    if (settingsRepository.observeGateway().value == gateway) onSuccess(spoken)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                onFailure(error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.asr_failed))
+                if (settingsRepository.observeGateway().value == gateway)
+                    onFailure(error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.asr_failed))
             }
         }
     }

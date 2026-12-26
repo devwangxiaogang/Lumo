@@ -20,6 +20,7 @@ class StreamingSpeaker(
     private val onFailure: (SpeakFailure) -> Unit,
     private val speak: suspend (String, String) -> Unit,
     private val onIdle: () -> Unit,
+    private val onDrain: suspend () -> Unit = {},
     /** 单句下限。免费端点按句计费式地受限于请求数，调用方会传更大的值。 */
     minChunk: Int = SpeechSplitter.MIN_CHUNK,
 ) {
@@ -32,6 +33,7 @@ class StreamingSpeaker(
                 if (sentence.isBlank()) continue
                 speak(sentence, lang)
             }
+            onDrain()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

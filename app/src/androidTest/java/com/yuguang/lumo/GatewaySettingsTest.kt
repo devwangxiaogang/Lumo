@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 @RunWith(AndroidJUnit4::class)
 class GatewaySettingsTest {
@@ -152,6 +153,63 @@ class GatewaySettingsTest {
         assertEquals("",repo.get(ProviderId.DOUBAO).speechApiKey)
         repo.saveGateway(GatewayConfig())
         assertEquals(SpeechTier.FREE, repo.speech().tier)
+    }
+
+    @Test fun speechStatusAndClientsRejectUnauthorizedAndStaleRoutesBeforeAnyAudio() = runBlocking {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        repo.saveGateway(GatewayConfig(true, "https://vps.example", token, speechEnabled = true))
+        val current = repo.observeGateway().value
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val paths = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            calls.incrementAndGet()
+            val request = chain.request()
+            paths.add(request.url.encodedPath)
+            assertEquals("/providers/speech/v1/status", request.url.encodedPath)
+            assertEquals("Bearer $token", request.header("Authorization"))
+            assertFalse(request.headers.names().any { it.startsWith("X-Api-", ignoreCase = true) })
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("fixture")
+                .body("""{"tts":true,"asr":true,"ast":false,"realtime":false}""".toResponseBody())
+                .build()
+        }.build()
+        val gateway = com.yuguang.lumo.data.remote.GatewaySpeechClient(context, http,
+            kotlinx.serialization.json.Json, repo)
+        assertTrue(gateway.status(current).tts)
+        val ast = com.yuguang.lumo.data.remote.DoubaoAstClient(context, http, repo, gateway)
+        val audio = kotlinx.coroutines.channels.Channel<ByteArray>(1)
+        audio.close()
+        assertTrue(runCatching {
+            ast.interpret(token, "zh", "en", null, audio, expectedGateway = current) { error("unexpected audio event") }
+        }.isFailure)
+        val rt = com.yuguang.lumo.data.remote.DoubaoVoiceChatClient(context, http,
+            kotlinx.serialization.json.Json, repo, gateway, this)
+        assertTrue(runCatching {
+            rt.connect(token, "", "", "fixture", "fixture", expectedGateway = current) {
+                error("unexpected realtime event")
+            }
+        }.isFailure)
+        assertTrue(paths.isNotEmpty() && paths.all { it == "/providers/speech/v1/status" })
+        val statusCalls = calls.get() // Both native clients failed before dialing.
+        repo.saveGateway(current.copy(origin = "https://different.example"))
+        val tts = com.yuguang.lumo.data.remote.DoubaoTtsClient(context, http, kotlinx.serialization.json.Json, repo, gateway)
+        assertTrue(runCatching {
+            tts.synthesize(token, "fixture", "fixture", expectedGateway = current) { error("unexpected PCM") }
+        }.isFailure)
+        assertEquals(statusCalls, calls.get())
+    }
+
+    @Test fun gatewayRevisionInvalidatesOldSpeechEvenWhenCredentialsReappear() = runBlocking {
+        val config = GatewayConfig(true, "https://vps.example", token, speechEnabled = true)
+        repo.saveGateway(config)
+        val first = repo.observeGateway().value
+        repo.saveGateway(GatewayConfig())
+        repo.saveGateway(config)
+        val next = repo.observeGateway().value
+        assertNotEquals(first, next)
+        assertTrue(next.revision > first.revision)
+        assertEquals(first.token, next.token)
+        assertTrue(next.speechReady)
     }
 
     @Test fun gatewayOverridesFreeSpeechForTextTranslationAndDeviceReadingOnly() = runBlocking {

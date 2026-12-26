@@ -19,7 +19,7 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 - **免费模型**：私有网关模式下，新增独立 FREE 线路，VPS 通过官方 Kilo 匿名目录动态管理明确免费且全项目价格为零的模型；每次推理前重新检查，不携带上游密钥、不自动切换付费模型。设备须有 free 权限，原设备可授权而无需更换令牌。用量按供应商统计，免费额度仍按 VPS 出口 IP 受上游限制；部分免费或试用模型可能记录请求，勿提交敏感内容。
 - **Android**：在设置中启用私有网关模式，填写网关 HTTPS 地址和设备令牌；原有直连模式仍可显式切换。网关模式不会在连接失败后自动使用其他公共 AI 服务；确认配置可用后，可选择清除手机已保存的旧直连密钥。
 - **第一阶段**：DeepSeek、Gemini 原生 Interactions（含 SSE、工具调用及生图）、豆包文字与生图、OpenAI 官方原生 Responses（文字、视觉、流式与函数工具，默认不保存供应商侧响应状态）及选定的 OpenAI 兼容服务。OpenAI 官方仍可独立直连，使用 API 密钥与账户实际授权的模型；独立 OpenAI 生图和实时音频未接入。独立 MCP 工具等经授权的访问不属于推理网关。
-- **第二阶段（语音第一批）**：可由管理员配置独立豆包语音凭证并向设备授权 TTS（朗读）和 ASR（录音转写）；手机需显式启用网关语音，沿用原设备令牌，不会回退到直连或使用付费语音替代免费语音。全局语音并发 1，与文字并发分开；同传 AST 和实时语音对话暂未迁移。详见 [语音配置与限额](gateway/README.md)。
+- **第二阶段（语音网关）**：管理员可配置独立豆包语音凭证，明确开通 TTS（朗读）、ASR（录音转写）、AST（同声传译）或端到端实时语音对话；手机需显式启用网关语音，沿用原设备令牌，按服务端各能力授权显示，不会自动回退到直连或使用付费语音替代免费语音。四类语音共用全局 1 路会话，与文字并发分开。朗读增加约 850 ms 设备预缓冲，欠载时自适应最高约 1200 ms，正常播放等待 PCM 尾音结束，停止时立即取消。详见 [语音配置与限额](gateway/README.md)。
 - **隐私**：聊天、记忆等本机数据库不会因启用网关而搬迁，但发送给模型的内容会经 VPS 到上游；网关不持久化对话正文/图片，统计请求次数和数据量。上游提供商仍有各自的数据和计费政策。
 - **部署**：先运行只读 `gateway/deploy/preflight.sh` 检查 VPS 余量、监听端口与代理服务，再选择 HTTPS 入口。默认网关绑定回环地址；不要覆盖正在使用的代理端口或直接暴露 HTTP。请勿把真实密钥写到 Git、命令行参数、截图或 APK 中。
 
@@ -214,7 +214,7 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 | 语音对话 | 逐轮「按住说话 → 识别 → 对话 → 朗读」 | 无 Seeduplex 级实时 |
 | 生图 / 复刻原声 | 不支持 | 界面置灰并说明 |
 
-**注意**：上表是显式直连模式下的免费语音和对话实现，匿名免费额度由上游按 IP 限制，请求可能被记录，请勿发送敏感内容。启用私有网关后，免费对话从 VPS 读取授权目录，不使用手机端静态目录或自动付费回退；免费云语音暂未迁移；独立授权的豆包付费 TTS/ASR 使用网关语音开关。
+**注意**：上表是显式直连模式下的免费语音和对话实现，匿名免费额度由上游按 IP 限制，请求可能被记录，请勿发送敏感内容。启用私有网关后，免费对话从 VPS 读取授权目录，不使用手机端静态目录或自动付费回退；免费云语音暂未迁移；独立授权的豆包付费 TTS、ASR、同传和端到端实时语音使用网关语音开关及各能力授权，不自动切换计费线路。
 
 ### 一键自检
 
@@ -476,7 +476,7 @@ A **speech tier** switch keeps the two implementations apart. `PAID` is the 1.0 
 | Realtime voice | Turn-by-turn hold-to-talk instead of Seeduplex | No true realtime |
 | Image generation / voice cloning | Not available | Disabled with an inline explanation |
 
-The table describes the explicit direct mode. Public endpoints may rate-limit anonymous use by IP and may log content; do not send confidential information. In optional [private gateway mode](gateway/README.md), the VPS manages a separate FREE route via the official anonymous Kilo catalog, verifies zero prices before each inference, and never forwards to a paid model or attaches upstream account credentials. The phone shows only models authorized by the server, and an existing eligible device can receive FREE access without rotating its token. Usage is reported by provider; free upstream quotas and data policies still apply. Free cloud speech is not migrated. Optional separately authorized paid Doubao TTS/ASR can use the gateway speech switch, without direct-mode fallback; simultaneous interpretation and realtime duplex speech are not supported yet.
+The table describes the explicit direct mode. Public endpoints may rate-limit anonymous use by IP and may log content; do not send confidential information. In optional [private gateway mode](gateway/README.md), the VPS manages a separate FREE route via the official anonymous Kilo catalog, verifies zero prices before each inference, and never forwards to a paid model or attaches upstream account credentials. The phone shows only models authorized by the server, and an existing eligible device can receive FREE access without rotating its token. Usage is reported by provider; free upstream quotas and data policies still apply. Free cloud speech is not migrated. Separately authorized paid Doubao TTS, ASR, simultaneous interpretation (AST), and end-to-end realtime speech use the opt-in gateway speech switch, with no direct-mode or paid fallback. All four share a single voice slot independent of text. Read-aloud adds approximately 850 ms of device-side priming, adapts up to 1200 ms after underruns, and drains queued PCM before normal release.
 
 ### Chat
 
