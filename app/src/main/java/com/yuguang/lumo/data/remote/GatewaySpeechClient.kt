@@ -87,6 +87,8 @@ class GatewaySpeechClient @Inject constructor(
     private val json: Json,
     private val settings: SettingsRepository,
 ) {
+    internal val astTrace = SpeechConnectionTrace()
+    internal val realtimeTrace = SpeechConnectionTrace()
     private val lock = Mutex()
     private val snapshot = MutableStateFlow<ManagedSpeechSnapshot?>(null)
 

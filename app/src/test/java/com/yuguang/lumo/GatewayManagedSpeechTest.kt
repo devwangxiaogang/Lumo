@@ -96,6 +96,18 @@ class GatewayManagedSpeechTest {
         }
     }
 
+    @Test fun firstPressDoesNotCancelANonexistentResponse() {
+        val socket = FakeSocket()
+        val session = VoiceSession(socket, managed = true)
+        session.cancelResponse()
+        session.unmute()
+        assertTrue(socket.text.single().contains("input_audio_unmute.commit"))
+        session.commitAudio()
+        session.cancelResponse()
+        session.cancelResponse()
+        assertEquals(1, socket.text.count { it.contains("response.cancel") })
+    }
+
     private class FakeSocket : WebSocket {
         val text = mutableListOf<String>()
         var cancelled = false

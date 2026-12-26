@@ -93,6 +93,8 @@ class SettingsViewModel @Inject constructor(
     private var gatewayCheckJob: Job? = null
     private var gatewayCheckGeneration = 0L
 
+    internal val lastAst = speechGatewayClient.astTrace.last
+    internal val lastRealtime = speechGatewayClient.realtimeTrace.last
     val speechGatewayStatus = speechGatewayClient.capabilities
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     fun currentSpeechStatus(config: GatewayConfig) = speechGatewayClient.currentStatus(config)

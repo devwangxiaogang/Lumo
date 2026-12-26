@@ -56,4 +56,13 @@
     <string name="gateway_speech_changed">网关语音配置已变更，旧会话已停止，请重新开始。</string>
     <string name="gateway_realtime_staged_note">实时语音未取得授权或尚未启用。当前为分段模式，可用文字、相机及已授权的语音识别，不会自动直连。</string>
     <string name="gateway_speech_tts_unavailable">该设备尚未取得云端朗读授权。可明确选择设备朗读。</string>
+    <string name="speech_last_connection">本次启动内最近连接 · %1$s · %2$s</string>
+    <string name="speech_stage_connecting">正在连接网关</string>
+    <string name="speech_stage_open">网关已连接，等待会话就绪</string>
+    <string name="speech_stage_ready">会话已就绪</string>
+    <string name="speech_stage_network">网络或握手失败</string>
+    <string name="speech_stage_upstream">上游返回错误</string>
+    <string name="speech_stage_closed">连接已关闭</string>
+    <string name="speech_stage_timeout">等待超时</string>
+    <string name="speech_stage_stopped">已停止</string>
 </resources>

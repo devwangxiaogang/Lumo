@@ -63,6 +63,12 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
 
     private fun headLocked(): Long = track.playbackHeadPosition.toLong() and 0xffffffffL
 
+    private fun traceLocked(event: String) {
+        if (!com.yuguang.lumo.BuildConfig.DEBUG) return
+        android.util.Log.d("LumoPcm", "$event rate=$sampleRate capacity=${track.bufferSizeInFrames} " +
+            "target=${policy.targetFrames} written=$writtenFrames played=${headLocked()} underruns=${track.underrunCount}")
+    }
+
     private fun startLocked(inputEnded: Boolean) {
         if (closed || playing || !policy.ready(writtenFrames, headLocked(), inputEnded)) return
         val pending = policy.pending(writtenFrames, headLocked())
@@ -72,6 +78,7 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
         }
         track.play()
         playing = true
+        traceLocked("play")
         lastUnderruns = track.underrunCount
     }
 
@@ -84,6 +91,7 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
                 track.pause()
                 playing = false
                 policy.onUnderrun()
+                traceLocked("rebuffer")
             }
             lastUnderruns = underruns
         }
@@ -162,7 +170,10 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         while (true) {
             val done = synchronized(lock) { closed || headLocked() >= target }
-            if (done) return
+            if (done) {
+                synchronized(lock) { if (!closed) traceLocked("drained") }
+                return
+            }
             check(System.nanoTime() < deadline) { "PCM playback did not finish" }
             delay(15)
         }
@@ -172,6 +183,7 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
     fun release() {
         synchronized(lock) {
             if (closed) return
+            traceLocked("release")
             closed = true
             carried = null
             runCatching {

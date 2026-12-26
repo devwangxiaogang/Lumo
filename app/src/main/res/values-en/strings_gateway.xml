@@ -56,4 +56,13 @@
     <string name="gateway_speech_changed">Gateway speech configuration changed. The old session was stopped. Start a new session.</string>
     <string name="gateway_realtime_staged_note">Realtime voice is not authorized or enabled. Staged mode uses text, camera and authorized ASR only; it will not switch to direct mode.</string>
     <string name="gateway_speech_tts_unavailable">Cloud read-aloud is not authorized for this device. Select device read-aloud explicitly.</string>
+    <string name="speech_last_connection">Last connection this run · %1$s · %2$s</string>
+    <string name="speech_stage_connecting">Connecting to gateway</string>
+    <string name="speech_stage_open">Gateway connected, waiting for session</string>
+    <string name="speech_stage_ready">Session ready</string>
+    <string name="speech_stage_network">Network or handshake failed</string>
+    <string name="speech_stage_upstream">Upstream error</string>
+    <string name="speech_stage_closed">Connection closed</string>
+    <string name="speech_stage_timeout">Timed out</string>
+    <string name="speech_stage_stopped">Stopped</string>
 </resources>
