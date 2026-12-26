@@ -365,6 +365,15 @@ func TestRealtimeManagedRelayAndSafeOutput(t *testing.T) {
 			t.Error("wrong audio bytes")
 			return
 		}
+		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"conversation.item.input_audio_transcription.failed","error":{"code":45000002,"message":"fixture-speech-key"}}`))
+		_, frame, e = ws.ReadMessage()
+		if e != nil {
+			return
+		}
+		if _, audio, _, _, e := prepareRealtimeEvent(frame, false); e != nil || audio != 640 {
+			t.Error("missing next turn after transcription failure")
+			return
+		}
 		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_audio.delta","delta":"AAECBA==","secret":"fixture-speech-key"}`))
 		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"fixture text","secret":"fixture-speech-key"}`))
 		_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status_code":45000001,"error":{"message":"fixture-speech-key"}}`))
@@ -413,6 +422,18 @@ func TestRealtimeManagedRelayAndSafeOutput(t *testing.T) {
 	}
 	audio := base64.StdEncoding.EncodeToString(make([]byte, 640))
 	_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"input_audio_buffer.append","audio":"`+audio+`"}`))
+	_, raw, e = ws.ReadMessage()
+	var event struct {
+		Type  string `json:"type"`
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if e != nil || json.Unmarshal(raw, &event) != nil || event.Type != "conversation.item.input_audio_transcription.failed" ||
+		event.Error.Code != 45000002 || strings.Contains(string(raw), "fixture-speech-key") {
+		t.Fatal("single-turn failure was fatal or leaked upstream details", e)
+	}
+	_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"input_audio_buffer.append","audio":"`+audio+`"}`))
 	for _, want := range []string{"response.output_audio.delta", "fixture text", "45000001"} {
 		_, raw, e = ws.ReadMessage()
 		if e != nil || !strings.Contains(string(raw), want) || strings.Contains(string(raw), "fixture-speech-key") {
@@ -432,6 +453,37 @@ func TestRealtimeManagedRelayAndSafeOutput(t *testing.T) {
 	rows, e := s.listSpeechDiagnostics(context.Background())
 	if e != nil || len(rows) != 2 || !strings.Contains(strings.Join(rows[1], " "), "45000001") {
 		t.Fatal("missing safe realtime diagnosis", e)
+	}
+}
+
+func TestTranscriptionFailureBeforeReadyTerminatesSession(t *testing.T) {
+	var ready atomic.Bool
+	output := liveOutput{cap: "realtime", ready: &ready}
+	raw := []byte(`{"type":"conversation.item.input_audio_transcription.failed","error":{"code":45000002}}`)
+	_, terminal, failed, code, err := output.next(websocket.TextMessage, raw)
+	if err != nil || !terminal || !failed || ready.Load() || code != 45000002 {
+		t.Fatal("a failure before session.created cannot be recovered", err)
+	}
+}
+
+func TestRealtimeInstructionsShareTextBudget(t *testing.T) {
+	var ready atomic.Bool
+	now := time.Now()
+	input := newLiveInput("realtime", &ready, now)
+	start := strings.Replace(fixtureRTStart, "fixture instructions", strings.Repeat("语", 4000), 1)
+	if _, e := input.start([]byte(start), uuid.NewString()); e != nil {
+		t.Fatal(e)
+	}
+	ready.Store(true)
+	commit := func(text string) error {
+		_, e := input.next(websocket.TextMessage, []byte(`{"type":"speech_text_buffer.commit","text":"`+text+`"}`), now)
+		return e
+	}
+	if e := commit(strings.Repeat("译", 1000)); e != nil {
+		t.Fatal(e)
+	}
+	if commit("a") == nil {
+		t.Fatal("initial instructions were not counted toward session text limit")
 	}
 }
 

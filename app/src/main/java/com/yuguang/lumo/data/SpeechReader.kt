@@ -77,7 +77,7 @@ class SpeechReader @Inject constructor(
             speakingState.value = key
             try {
                 val preferences = settingsRepository.speech()
-                when (SpeechRouter.tts(preferences, forceLocal)) {
+                when (SpeechRouter.playbackRoute(preferences, gatewayAtStart, settingsRepository.observeGateway().value, forceLocal)) {
                     SpeechRouter.TtsRoute.LOCAL -> local.speak(content)
                     SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, content, lang)
                     SpeechRouter.TtsRoute.DOUBAO -> {
@@ -161,7 +161,7 @@ class SpeechReader @Inject constructor(
             val effectiveVoice = (voiceOverride ?: preferences.speaker).let {
                 if (it == VoiceChoice.CLONE) VoiceChoice.FEMALE else it
             }
-            when (SpeechRouter.tts(preferences, forceLocal)) {
+            when (SpeechRouter.playbackRoute(preferences, gatewayAtStart, settingsRepository.observeGateway().value, forceLocal)) {
                 SpeechRouter.TtsRoute.LOCAL -> local.speak(content, pitch = pitch, rate = rate)
                 SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(
                     preferences = preferences.copy(speaker = effectiveVoice),
@@ -242,7 +242,7 @@ class SpeechReader @Inject constructor(
     /** 流式模式下的单句合成：三条链路共用，播放器跨句复用避免反复建 AudioTrack。 */
     private suspend fun speakStreamSentence(text: String, lang: String, owner: StreamingSpeaker, expectedGateway: GatewayConfig) {
         val preferences = settingsRepository.speech()
-        when (SpeechRouter.tts(preferences)) {
+        when (SpeechRouter.playbackRoute(preferences, expectedGateway, settingsRepository.observeGateway().value)) {
             SpeechRouter.TtsRoute.LOCAL -> local.speak(text)
             SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, text, lang, owner = owner)
             SpeechRouter.TtsRoute.DOUBAO -> {

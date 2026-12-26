@@ -45,6 +45,8 @@ class StreamingSpeaker(
                 ),
             )
         } finally {
+            // A failed or superseded reader must not keep accepting queued sentences.
+            queue.cancel()
             onIdle()
         }
     }

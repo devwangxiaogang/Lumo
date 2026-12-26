@@ -25,7 +25,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -149,7 +148,7 @@ class DoubaoAsrClient @Inject constructor(
         val client = if (gateway != null) http.newBuilder().followRedirects(false).followSslRedirects(false).build() else http
         val socket = client.newWebSocket(
             request,
-            object : WebSocketListener() {
+            object : SpeechWebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
                     if (!speechGateway.isCurrent(openingConfig)) {
                         messages.close(staleError)
@@ -176,7 +175,10 @@ class DoubaoAsrClient @Inject constructor(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    messages.close()
+                    // A queued final packet is still readable after channel close.
+                    val error = IllegalStateException(context.getString(R.string.response_incomplete))
+                    failure.complete(error)
+                    messages.close(error)
                 }
             },
         )

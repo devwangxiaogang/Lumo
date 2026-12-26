@@ -193,9 +193,16 @@ func sanitizeRealtimeResponse(raw []byte) (out []byte, audio int, ready, termina
 		}
 		audio = len(pcm)
 		clean["delta"] = base64.StdEncoding.EncodeToString(pcm)
-	case "conversation.item.input_audio_transcription.failed", "error":
+	case "conversation.item.input_audio_transcription.failed":
+		// Android treats this as a recoverable turn, but "error" ends the call.
+		// Keep the event type without exposing the vendor's message or identifiers.
+		failed = true
 		code = rtErrorCode(obj)
-		return realtimeFailureEvent(code, "speech upstream failed"), 0, false, false, true, code, nil
+		if code != 0 {
+			clean["error"] = map[string]int{"code": code}
+		}
+	case "error":
+		return nil, 0, false, false, true, rtErrorCode(obj), nil
 	default:
 		return nil, 0, false, false, false, 0, nil
 	}
