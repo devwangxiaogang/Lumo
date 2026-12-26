@@ -94,6 +94,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1904,7 +1905,7 @@ private fun QuickPrompts(onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun ReasoningBlock(reasoning: String) {
+internal fun ReasoningBlock(reasoning: String) {
     var expanded by remember { mutableStateOf(false) }
     // 推理正文是次级文字，直接压在背景上对比度不够：套一层淡玻璃再写。
     Column(
@@ -1914,15 +1915,26 @@ private fun ReasoningBlock(reasoning: String) {
             .glass(shape = RoundedCornerShape(14.dp), tone = GlassTone.Paper, level = 0.85f)
             .padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
-        TextButton(onClick = { expanded = !expanded }) {
+        TextButton(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.testTag("reasoning_toggle"),
+        ) {
             Text(stringResource(if (expanded) R.string.hide_reasoning else R.string.show_reasoning))
         }
         AnimatedVisibility(visible = expanded, enter = fadeIn() + slideInVertically(), exit = fadeOut()) {
-            Text(
-                reasoning,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column {
+                Text(
+                    reasoning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = { expanded = false },
+                    modifier = Modifier.align(Alignment.End).testTag("reasoning_collapse"),
+                ) {
+                    Text(stringResource(R.string.hide_reasoning))
+                }
+            }
         }
     }
 }
