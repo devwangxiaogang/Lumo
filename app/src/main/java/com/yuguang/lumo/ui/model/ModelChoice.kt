@@ -42,6 +42,8 @@ import com.yuguang.lumo.domain.model.modelChoices
  */
 val LocalGatewayMode = staticCompositionLocalOf { false }
 /** Managed ASR/AST/realtime are separately authorized by the VPS. */
+internal class SpeechCheck(val busy: Boolean, val retry: () -> Unit)
+internal val LocalSpeechCheck = staticCompositionLocalOf<SpeechCheck?> { null }
 val LocalManagedSpeech = staticCompositionLocalOf { false }
 val LocalManagedAst = staticCompositionLocalOf { false }
 val LocalManagedRealtime = staticCompositionLocalOf { false }

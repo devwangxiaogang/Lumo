@@ -164,9 +164,13 @@ fun TranslateScreen(
     val state = viewModel.state
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
     val managedSpeech = com.yuguang.lumo.ui.model.LocalManagedSpeech.current
-    val managedAst = com.yuguang.lumo.ui.model.LocalManagedAst.current
     val gatewayRevision = com.yuguang.lumo.ui.model.LocalGatewayRevision.current
-    val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
+    val speechCheck = com.yuguang.lumo.ui.model.LocalSpeechCheck.current
+    val gatewaySpeechMessage = stringResource(when (speechCheck?.busy) {
+        true -> R.string.speech_checking
+        false -> R.string.speech_check_failed
+        null -> R.string.gateway_speech_unavailable
+    })
     val sampleSentence = stringResource(R.string.translate_sample_sentence)
     val clipboard = LocalClipboard.current
     val clipLabel = stringResource(R.string.clip_translation)
@@ -241,7 +245,7 @@ fun TranslateScreen(
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         when {
-            pendingMicRevision != gatewayRevision || gatewayMode && !(if (pendingTextMic) managedSpeech else managedAst) -> {
+            pendingMicRevision != gatewayRevision || gatewayMode && !(if (pendingTextMic) managedSpeech else viewModel.canCheckAst(gatewayRevision)) -> {
                 pendingTextMic = false
                 pendingFaceMic = false
                 viewModel.reportVoiceError(gatewaySpeechMessage)
@@ -364,7 +368,7 @@ fun TranslateScreen(
                         onToggle = {
                             if (liveActive) {
                                 viewModel.stopLive()
-                            } else if (gatewayMode && !managedAst) {
+                            } else if (gatewayMode && !viewModel.canCheckAst(gatewayRevision)) {
                                 viewModel.reportVoiceError(gatewaySpeechMessage)
                             } else {
                                 pendingMicRevision = gatewayRevision
@@ -421,7 +425,7 @@ fun TranslateScreen(
                     FaceToFaceStage(
                         state = state,
                         onStart = {
-                            if (gatewayMode && !managedAst) {
+                            if (gatewayMode && !viewModel.canCheckAst(gatewayRevision)) {
                                 viewModel.reportVoiceError(gatewaySpeechMessage)
                             } else if (ContextCompat.checkSelfPermission(view.context, Manifest.permission.RECORD_AUDIO) ==
                                 PackageManager.PERMISSION_GRANTED
@@ -861,8 +865,15 @@ private fun TextStage(
         }
         // 「按住说话」贴底：和同传的主按钮同一条基线，navigationBarsPadding 让手势条不压按钮。
         if (gatewayInputBlocked) {
-            Text(stringResource(R.string.gateway_speech_unavailable), style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(12.dp).navigationBarsPadding())
+            val check = com.yuguang.lumo.ui.model.LocalSpeechCheck.current
+            if (check != null && !check.busy) {
+                TextButton(onClick = check.retry, modifier = Modifier.navigationBarsPadding()) {
+                    Text(stringResource(R.string.speech_check_retry))
+                }
+            } else {
+                Text(stringResource(if (check != null) R.string.speech_checking else R.string.gateway_speech_unavailable),
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp).navigationBarsPadding())
+            }
         } else HoldToTalkButton(
             listening = listening,
             recognizing = recognizing,

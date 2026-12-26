@@ -211,7 +211,12 @@ fun VoiceChatScreen(
     val managedAsr = com.yuguang.lumo.ui.model.LocalManagedSpeech.current
     val managedRealtime = com.yuguang.lumo.ui.model.LocalManagedRealtime.current
     val gatewayMicBlocked = gatewayMode && !(if (state.fallback || state.visionEyeEnabled) managedAsr else managedRealtime)
-    val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
+    val speechCheck = com.yuguang.lumo.ui.model.LocalSpeechCheck.current
+    val gatewaySpeechMessage = stringResource(when (speechCheck?.busy) {
+        true -> R.string.speech_checking
+        false -> R.string.speech_check_failed
+        null -> R.string.gateway_speech_unavailable
+    })
     val needCameraText = stringResource(R.string.vision_need_camera)
     val noFrameText = stringResource(R.string.vision_frame_failed)
     val cameraController = rememberCameraEyeController()
@@ -221,7 +226,9 @@ fun VoiceChatScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showTextInput by remember { mutableStateOf(false) }
     var heldStaged by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(gatewayMode, gatewayMicBlocked) { if (gatewayMode && gatewayMicBlocked) showTextInput = true }
+    LaunchedEffect(gatewayMode, gatewayMicBlocked, speechCheck?.busy) {
+        if (gatewayMode && gatewayMicBlocked && speechCheck?.busy != true) showTextInput = true
+    }
     val listState = rememberLazyListState()
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -726,9 +733,12 @@ fun VoiceChatScreen(
                     recognizing = voicePhase == VoicePhase.Recognizing,
                     palette = palette,
                     onPress = {
-                        if (gatewayMicBlocked || !state.connected || voicePhase == VoicePhase.Recognizing) {
+                        if (gatewayMicBlocked) {
+                            if (speechCheck?.busy == false) speechCheck.retry()
                             localError = gatewaySpeechMessage
-                            showTextInput = true
+                            if (speechCheck?.busy != true) showTextInput = true
+                            false
+                        } else if (!state.connected || voicePhase == VoicePhase.Recognizing) {
                             false
                         } else {
                         val granted = ContextCompat.checkSelfPermission(

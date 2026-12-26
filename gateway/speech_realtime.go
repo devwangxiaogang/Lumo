@@ -59,11 +59,11 @@ func (s *rtSession) valid() bool {
 }
 func decodeRealtimePCM(encoded string, max int) ([]byte, error) {
 	if encoded == "" || len(encoded) > base64.StdEncoding.EncodedLen(max) || strings.ContainsAny(encoded, "\r\n\t ") {
-		return nil, errors.New("invalid realtime audio")
+		return nil, errRealtimeAudio
 	}
 	b, e := base64.StdEncoding.Strict().DecodeString(encoded)
 	if e != nil || len(b) == 0 || len(b) > max || len(b)%2 != 0 {
-		return nil, errors.New("invalid realtime PCM")
+		return nil, errRealtimePCM
 	}
 	return b, nil
 }
@@ -160,7 +160,15 @@ func sanitizeRealtimeResponse(raw []byte) (out []byte, audio int, ready, termina
 	var obj map[string]json.RawMessage
 	var typ string
 	if json.Unmarshal(raw, &obj) != nil || json.Unmarshal(obj["type"], &typ) != nil || typ == "" {
-		return nil, 0, false, false, false, 0, errors.New("invalid realtime response")
+		return nil, 0, false, false, false, 0, errRealtimeResponse
+	}
+	// Streaming providers may send a boundary with no payload. Never forward
+	// vendor metadata or turn an empty marker into a fatal session error.
+	switch typ {
+	case "conversation.item.input_audio_transcription.delta", "response.output_text.delta", "response.output_audio.delta":
+		if len(obj["delta"]) == 0 || string(obj["delta"]) == "null" || string(obj["delta"]) == `""` {
+			return nil, 0, false, false, false, 0, nil
+		}
 	}
 	clean := map[string]any{"type": typ}
 	switch typ {
@@ -173,19 +181,19 @@ func sanitizeRealtimeResponse(raw []byte) (out []byte, audio int, ready, termina
 	case "conversation.item.input_audio_transcription.delta", "response.output_text.delta":
 		var delta string
 		if json.Unmarshal(obj["delta"], &delta) != nil || len(delta) > 16<<10 {
-			return nil, 0, false, false, false, 0, errors.New("invalid realtime text delta")
+			return nil, 0, false, false, false, 0, errRealtimeTextDelta
 		}
 		clean["delta"] = delta
 	case "conversation.item.input_audio_transcription.completed":
 		var transcript string
-		if json.Unmarshal(obj["transcript"], &transcript) != nil || len(transcript) > 16<<10 {
-			return nil, 0, false, false, false, 0, errors.New("invalid realtime transcript")
+		if (len(obj["transcript"]) != 0 && json.Unmarshal(obj["transcript"], &transcript) != nil) || len(transcript) > 16<<10 {
+			return nil, 0, false, false, false, 0, errRealtimeTranscript
 		}
 		clean["transcript"] = transcript
 	case "response.output_audio.delta":
 		var delta string
 		if json.Unmarshal(obj["delta"], &delta) != nil {
-			return nil, 0, false, false, false, 0, errors.New("invalid realtime audio delta")
+			return nil, 0, false, false, false, 0, errRealtimeAudioDelta
 		}
 		pcm, e := decodeRealtimePCM(delta, 192<<10)
 		if e != nil {

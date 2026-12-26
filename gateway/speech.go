@@ -283,17 +283,17 @@ func (s *store) reserveSpeech(ctx context.Context, d device, cap string, n int, 
 	if e = tx.QueryRowContext(ctx, "SELECT tts_chars,asr_seconds,tts_requests,asr_requests FROM speech_day WHERE device=? AND day=?", d.id, day).Scan(&chars, &seconds, &tr, &ar); e != nil {
 		return e
 	}
-	if tr+ar >= 120 {
+	if !d.unlimitedUsage() && tr+ar >= 120 {
 		return errQuota
 	}
 	switch cap {
 	case "tts":
-		if n < 1 || n > ttsMaxChars || chars+n > ttsDailyChars {
+		if n < 1 || n > ttsMaxChars || (!d.unlimitedUsage() && chars+n > ttsDailyChars) {
 			return errQuota
 		}
 		_, e = tx.ExecContext(ctx, "UPDATE speech_day SET tts_chars=tts_chars+?,tts_requests=tts_requests+1 WHERE device=? AND day=?", n, d.id, day)
 	case "asr":
-		if n != asrMaxSeconds || seconds+n > asrDailySeconds {
+		if n != asrMaxSeconds || (!d.unlimitedUsage() && seconds+n > asrDailySeconds) {
 			return errQuota
 		}
 		_, e = tx.ExecContext(ctx, "UPDATE speech_day SET asr_seconds=asr_seconds+?,asr_requests=asr_requests+1 WHERE device=? AND day=?", n, d.id, day)

@@ -278,8 +278,8 @@ class SpeechReader @Inject constructor(
         }
     }
 
-    private fun createPlayer(rate: Int): BufferedPcmPlayer = synchronized(this) {
-        BufferedPcmPlayer(rate).also { player = it }
+    private fun createPlayer(rate: Int, clipBytes: Int = 0): BufferedPcmPlayer = synchronized(this) {
+        BufferedPcmPlayer(rate, clipBytes).also { player = it }
     }
 
     private fun disposePlayer(playback: BufferedPcmPlayer) {
@@ -310,12 +310,14 @@ class SpeechReader @Inject constructor(
         val voice = (if (speaker == VoiceChoice.CLONE) VoiceChoice.FEMALE else speaker).ttsSpeakerId
         withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
-            val playback = if (owner != null) streamPlayerFor(SAMPLE_RATE, owner) else createPlayer(SAMPLE_RATE)
+            val chunks = speechChunks(text, DOUBAO_CHUNK)
+            var active = owner?.let { streamPlayerFor(SAMPLE_RATE, it) }
+            fun output(): BufferedPcmPlayer = active ?: createPlayer(SAMPLE_RATE).also { active = it }
             try {
-                for (chunk in speechChunks(text, DOUBAO_CHUNK)) {
+                for (chunk in chunks) {
                     currentCoroutineContext().ensureActive()
                     check(settingsRepository.observeGateway().value == expectedGateway) { context.getString(R.string.gateway_request_blocked) }
-                    val short = if (expectedGateway.enabled) ShortSpeechBuffer(chunk, playback::write) else null
+                    val short = if (expectedGateway.enabled) ShortSpeechBuffer(chunk) { output().write(it) } else null
                     var lastChunk = System.nanoTime()
                     ttsClient.synthesize(
                         apiKey = apiKey,
@@ -330,18 +332,33 @@ class SpeechReader @Inject constructor(
                             android.util.Log.d("LumoPcm", "bytes=${pcm.size} gapMs=${(now - lastChunk) / 1_000_000}")
                             lastChunk = now
                         }
-                        if (short != null) short.write(pcm) else playback.write(pcm)
+                        if (short != null) short.write(pcm) else output().write(pcm)
                     }
                     currentCoroutineContext().ensureActive()
                     if (settingsRepository.observeGateway().value != expectedGateway) {
                         throw CancellationException("Speech gateway changed")
                     }
-                    short?.flush()
-                    playback.endSegment()
+                    val clip = if (owner == null && chunks.size == 1 && active == null) short?.takeComplete() else null
+                    if (clip != null) {
+                        check(clip.size % 2 == 0) { "Incomplete PCM sample" }
+                        val single = runCatching { createPlayer(SAMPLE_RATE, clip.size) }.getOrNull()
+                        if (single != null) {
+                            active = single
+                            currentCoroutineContext().ensureActive()
+                            single.playClip(clip)
+                        } else {
+                            // Fall back to streaming AudioTrack if the device rejects a static buffer.
+                            output().write(clip)
+                            active?.endSegment()
+                        }
+                    } else {
+                        short?.flush()
+                        active?.endSegment()
+                    }
                 }
-                if (owner == null) playback.finish()
+                if (owner == null) active?.finish()
             } finally {
-                if (owner == null) disposePlayer(playback)
+                if (owner == null) active?.let(::disposePlayer)
             }
         }
     }

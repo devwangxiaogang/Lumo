@@ -65,4 +65,8 @@
     <string name="speech_stage_closed">Connection closed</string>
     <string name="speech_stage_timeout">Timed out</string>
     <string name="speech_stage_stopped">Stopped</string>
+    <string name="speech_checking">Checking speech access…</string>
+    <string name="speech_check_failed">Cannot reach the speech gateway. Try again.</string>
+    <string name="speech_check_retry">Speech check failed. Tap to retry</string>
+    <string name="short_speech_timeout">Timed out waiting for speech audio. Check your connection and try again.</string>
 </resources>

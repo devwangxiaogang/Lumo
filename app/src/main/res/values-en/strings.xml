@@ -563,4 +563,5 @@
     <string name="home_motto_arcane_3">The night is long, the embers keep</string>
     <string name="chat_poem_arcane_1">Stars over the field, a flame on the page</string>
     <string name="credits_source_arcane">Backdrops: original artwork generated procedurally (no trademarks or film assets used)</string>
+    <string name="live_input_timeout">Audio upload timed out. Check the network and microphone, then restart interpretation.</string>
 </resources>

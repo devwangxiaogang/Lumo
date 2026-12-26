@@ -113,7 +113,9 @@ class DoubaoAstClient @Inject constructor(
                         response?.code?.let { "HTTP $it" } ?: context.getString(R.string.live_connect_failed)
                     } else t.message.orEmpty().ifBlank { context.getString(R.string.asr_connect_failed) }
                     val suffix = if (logId.isBlank()) detail else "$detail（$logId）"
-                    val error = IllegalStateException(context.getString(R.string.live_connect_detail, suffix), t)
+                    val message = if (gateway.enabled && response == null) detail
+                        else context.getString(R.string.live_connect_detail, suffix)
+                    val error = IllegalStateException(message, t)
                     if (!opened.isCompleted) opened.completeExceptionally(error)
                     messages.close(error)
                 }
@@ -132,7 +134,10 @@ class DoubaoAstClient @Inject constructor(
         }
         fun parse(bytes: ByteArray): AstServer {
             val event = decode(bytes)
-            if (event is AstServer.Failed) trace?.mark(SpeechStage.UPSTREAM, event.code)
+            if (event is AstServer.Failed) {
+                trace?.mark(SpeechStage.UPSTREAM, event.code)
+                if (event.code == 45_000_081) error(context.getString(R.string.live_input_timeout))
+            }
             return event
         }
         try {

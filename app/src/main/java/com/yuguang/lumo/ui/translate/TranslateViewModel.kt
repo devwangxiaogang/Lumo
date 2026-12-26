@@ -613,6 +613,14 @@ class TranslateViewModel @Inject constructor(
         )
     }
 
+    // An absent startup snapshot is not a denial. Both entry points verify
+    // against the captured configuration before opening the microphone.
+    fun canCheckAst(revision: Long): Boolean {
+        val config = settingsRepository.observeGateway().value
+        return config.revision == revision && config.speechReady &&
+            speechGateway.currentStatus(config)?.ast != false
+    }
+
     private suspend fun authorizeAst(config: GatewayConfig): String? {
         try {
             if (!speechGateway.isCurrent(config)) return context.getString(R.string.gateway_speech_changed)
@@ -622,7 +630,8 @@ class TranslateViewModel @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            return context.getString(R.string.gateway_speech_not_available)
+            return context.getString(if (config.speechReady && speechGateway.currentStatus(config) == null)
+                R.string.speech_check_failed else R.string.gateway_speech_not_available)
         }
     }
 
@@ -1356,10 +1365,11 @@ private class LivePlayer {
                     it.play()
                     track = it
                 }
-            current.write(pcm, 0, pcm.size)
-            val durationMs = pcm.size * 1000L / (16_000 * 2)
+            // Keep a single echo tail across adjacent packets, even when write blocks.
             val now = SystemClock.elapsedRealtime()
-            audibleUntil = maxOf(audibleUntil, now) + durationMs + PLAYBACK_TAIL_MS
+            val start = maxOf(audibleUntil - PLAYBACK_TAIL_MS, now)
+            audibleUntil = start + pcm.size * 1000L / (16_000 * 2) + PLAYBACK_TAIL_MS
+            current.write(pcm, 0, pcm.size)
         }
     }
 

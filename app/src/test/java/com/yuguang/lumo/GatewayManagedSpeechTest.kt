@@ -125,4 +125,40 @@ class GatewayManagedSpeechTest {
         }
         override fun cancel() { cancelled = true }
     }
+
+    @Test fun speechStatusOnlyReusedForMatchingFreshConfiguration() {
+        val denied = ManagedSpeechStatus(tts = false)
+        val snapshot = ManagedSpeechSnapshot(config, denied, 100)
+        assertSame(denied, snapshot.fresh(config, 150, 50))
+        assertNull(snapshot.fresh(config, 151, 50))
+        assertNull(snapshot.fresh(config.copy(revision = 18), 120, 50))
+        assertNull(snapshot.fresh(config, 99, 50))
+    }
+
+    @Test fun speechReplayIsBoundedAndIsolated() {
+        val cache = com.yuguang.lumo.data.remote.LastSpeechClip()
+        cache.store(17, "a", "hello", byteArrayOf(1, 2), 0)
+        assertNull(cache.read(17, "b", "hello", 10))
+        assertNull(cache.read(17, "a", "Hello", 10))
+        cache.read(17, "a", "hello", 10)!![0] = 0
+        assertArrayEquals(byteArrayOf(1, 2), cache.read(17, "a", "hello", 20))
+        assertNull(cache.read(18, "a", "hello", 30))
+        assertNull(cache.read(17, "a", "hello", 40))
+        cache.store(17, "a", "hello", byteArrayOf(1, 2), 0)
+        assertNull(cache.read(17, "a", "hello", 90_000_000_001L))
+        for (size in listOf(0, 3, 576002)) {
+            cache.store(17, "a", "hello", ByteArray(size), 0)
+            assertNull(cache.read(17, "a", "hello", 50))
+        }
+        // Multiple short clips coexist up to MAX_ENTRIES and evict LRU.
+        cache.store(17, "a", "one", byteArrayOf(1, 2), 100)
+        cache.store(17, "a", "two", byteArrayOf(3, 4), 101)
+        assertArrayEquals(byteArrayOf(1, 2), cache.read(17, "a", "one", 102))
+        assertArrayEquals(byteArrayOf(3, 4), cache.read(17, "a", "two", 103))
+        for (i in 1..com.yuguang.lumo.data.remote.LastSpeechClip.MAX_ENTRIES) {
+            cache.store(17, "a", "k$i", byteArrayOf(i.toByte(), 0), 110L + i)
+        }
+        assertNull(cache.read(17, "a", "one", 200))
+        assertNotNull(cache.read(17, "a", "k${com.yuguang.lumo.data.remote.LastSpeechClip.MAX_ENTRIES}", 200))
+    }
 }

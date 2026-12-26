@@ -244,7 +244,7 @@ func newGateway(s *store, c *http.Client, slots int) *gateway {
 func (g *gateway) acquire(d device) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.total >= g.slots || g.active[d.id] >= d.parallel {
+	if g.total >= g.slots || (!d.unlimitedUsage() && g.active[d.id] >= d.parallel) {
 		return false
 	}
 	g.total++

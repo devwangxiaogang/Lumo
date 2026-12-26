@@ -277,9 +277,9 @@ class VoiceChatViewModel @Inject constructor(
                     // Staged text/camera mode remains usable if realtime isn't explicitly authorized.
                     // No direct or paid fallback request is sent after a failed realtime connection.
                     val realtime = if (openingGateway.speechReady) {
-                        try { speechGateway.status(openingGateway).realtime }
+                        try { speechGateway.recentStatus(openingGateway).realtime }
                         catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { false }
+                        catch (_: Exception) { error(context.getString(R.string.speech_check_failed)) }
                     } else false
                     check(speechGateway.isCurrent(openingGateway)) { context.getString(R.string.gateway_speech_changed) }
                     if (!realtime) {

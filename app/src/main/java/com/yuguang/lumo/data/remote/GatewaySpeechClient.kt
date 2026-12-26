@@ -77,6 +77,9 @@ internal data class ManagedSpeechSnapshot(
     val status: ManagedSpeechStatus,
     val checkedAtNanos: Long,
 ) {
+    fun fresh(config: GatewayConfig, now: Long, ttl: Long): ManagedSpeechStatus? =
+        current(config)?.takeIf { now - checkedAtNanos in 0..ttl }
+
     fun current(config: GatewayConfig): ManagedSpeechStatus? = status.takeIf { gateway == config && config.ready }
 }
 
@@ -89,7 +92,25 @@ class GatewaySpeechClient @Inject constructor(
 ) {
     internal val astTrace = SpeechConnectionTrace()
     internal val realtimeTrace = SpeechConnectionTrace()
+    // Keep small speech calls off the model catalog's multiplexed connection.
+    // Retain the shared client guards, TLS policy, proxy selector and dispatcher.
+    internal val speechHttp by lazy {
+        http.newBuilder().connectionPool(
+            okhttp3.ConnectionPool(2, 5, java.util.concurrent.TimeUnit.SECONDS)
+        )
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build()
+    }
+    private val statusHttp by lazy {
+        speechHttp.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
+    private val warmStatusHttp by lazy {
+        speechHttp.newBuilder().callTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
     private val lock = Mutex()
+    internal val checking = MutableStateFlow(false)
+    internal val failedRevision = MutableStateFlow<Long?>(null)
     private val snapshot = MutableStateFlow<ManagedSpeechSnapshot?>(null)
 
     val capabilities = combine(settings.observeGateway(), snapshot) { config, verified ->
@@ -100,29 +121,39 @@ class GatewaySpeechClient @Inject constructor(
 
     fun currentStatus(config: GatewayConfig): ManagedSpeechStatus? = snapshot.value?.current(config)
 
+    /** Share one in-flight check with startup and foreground speech actions. */
+    suspend fun recentStatus(
+        config: GatewayConfig,
+        ttlNanos: Long = CACHE_NANOS,
+        backgroundWarm: Boolean = false,
+    ): ManagedSpeechStatus = lock.withLock {
+        check(config.speechReady && isCurrent(config)) { context.getString(R.string.gateway_speech_unavailable) }
+        snapshot.value?.fresh(config, System.nanoTime(), ttlNanos) ?: fetchLocked(config, backgroundWarm)
+    }
+
     /** Explicit settings refresh fetches authenticated status; no transcription/audio is uploaded. */
     suspend fun status(config: GatewayConfig): ManagedSpeechStatus = lock.withLock {
-        fetchLocked(config)
+        fetchLocked(config, backgroundWarm = false)
     }
 
     /** A recent positive check can be reused for short-stage TTS chunks; server authorizes every call. */
-    suspend fun verify(config: GatewayConfig, feature: ManagedSpeechFeature): ManagedSpeechStatus = lock.withLock {
+    suspend fun verify(config: GatewayConfig, feature: ManagedSpeechFeature): ManagedSpeechStatus {
         check(config.speechReady && isCurrent(config)) { context.getString(R.string.gateway_speech_unavailable) }
         // Frequent streaming TTS chunks reuse the authorized snapshot longer; each actual
         // speech request is still independently authorized by the gateway.
         val ttl = if (feature == ManagedSpeechFeature.TTS) TTS_CACHE_NANOS else CACHE_NANOS
-        val recent = snapshot.value?.takeIf { it.current(config) != null &&
-            System.nanoTime() - it.checkedAtNanos in 0..ttl }?.status
-        val status = recent ?: fetchLocked(config)
+        val status = recentStatus(config, if (currentStatus(config)?.allows(feature) == false) CACHE_NANOS else ttl)
         check(isCurrent(config) && status.allows(feature)) { context.getString(R.string.gateway_speech_not_available) }
-        status
+        return status
     }
 
-    private suspend fun fetchLocked(config: GatewayConfig): ManagedSpeechStatus = withContext(Dispatchers.IO) {
+    private suspend fun fetchLocked(config: GatewayConfig, backgroundWarm: Boolean): ManagedSpeechStatus = withContext(Dispatchers.IO) {
         check(config.enabled && config.ready && isCurrent(config)) { context.getString(R.string.gateway_request_blocked) }
-        val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
-            .retryOnConnectionFailure(false).build()
+        // The small status response serializes every speech startup behind this lock.
+        // Bound the entire check, including connection setup, without limiting live streams.
+        val client = if (backgroundWarm) warmStatusHttp else statusHttp
         val call = client.newCall(GatewaySpeechRequest.builder(config, "status").get().build())
+        checking.value = true
         coroutineScope {
             val cancelCall = launch(start = CoroutineStart.UNDISPATCHED) {
                 try { awaitCancellation() } finally { call.cancel() }
@@ -140,13 +171,18 @@ class GatewaySpeechClient @Inject constructor(
                 }
                 check(isCurrent(config)) { context.getString(R.string.gateway_request_blocked) }
                 snapshot.value = ManagedSpeechSnapshot(config, status, System.nanoTime())
+                failedRevision.value = null
                 status
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (isCurrent(config)) snapshot.value = null
+                if (isCurrent(config)) {
+                    snapshot.value = null
+                    failedRevision.value = config.revision
+                }
                 throw error
             } finally {
+                checking.value = false
                 stale.cancel()
                 cancelCall.cancel()
             }
@@ -155,6 +191,6 @@ class GatewaySpeechClient @Inject constructor(
 
     private companion object {
         const val CACHE_NANOS = 5_000_000_000L
-        const val TTS_CACHE_NANOS = 30_000_000_000L
+        const val TTS_CACHE_NANOS = 90_000_000_000L
     }
 }

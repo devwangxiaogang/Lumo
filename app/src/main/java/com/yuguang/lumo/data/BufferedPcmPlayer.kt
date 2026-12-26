@@ -25,7 +25,7 @@ internal class PcmBufferPolicy(private val rate: Int, private val capacityFrames
         (pending(written, played) * 1000 / rate + 2500).coerceIn(2500, 6000)
 }
 
-internal class BufferedPcmPlayer(private val sampleRate: Int) {
+internal class BufferedPcmPlayer(private val sampleRate: Int, private val clipBytes: Int = 0) {
     private val lock = Any()
     private var closed = false
     private var playing = false
@@ -47,15 +47,15 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
                 .build(),
         )
         .setBufferSizeInBytes(
-            AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO,
+            if (clipBytes > 0) clipBytes else AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(sampleRate * 2 * 14 / 10),
         )
-        .setTransferMode(AudioTrack.MODE_STREAM)
+        .setTransferMode(if (clipBytes > 0) AudioTrack.MODE_STATIC else AudioTrack.MODE_STREAM)
         .build()
     private val policy = PcmBufferPolicy(sampleRate, track.bufferSizeInFrames.coerceAtLeast(1), Build.VERSION.SDK_INT < 31)
 
     init {
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
+        if (track.state == AudioTrack.STATE_UNINITIALIZED) {
             track.release()
             error("PCM audio output unavailable")
         }
@@ -72,7 +72,7 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
     private fun startLocked(inputEnded: Boolean) {
         if (closed || playing || !policy.ready(writtenFrames, headLocked(), inputEnded)) return
         val pending = policy.pending(writtenFrames, headLocked())
-        if (Build.VERSION.SDK_INT >= 31) {
+        if (clipBytes == 0 && Build.VERSION.SDK_INT >= 31) {
             // Lower the start threshold only when a short final segment has arrived.
             track.setStartThresholdInFrames(min(policy.targetFrames.toLong(), pending).toInt().coerceAtLeast(1))
         }
@@ -95,6 +95,17 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
             }
             lastUnderruns = underruns
         }
+    }
+
+    /** A complete, bounded clip needs no streaming refill or EOF padding. */
+    fun playClip(pcm: ByteArray) = synchronized(lock) {
+        if (closed) return@synchronized
+        check(clipBytes > 0 && pcm.size == clipBytes && clipBytes % 2 == 0 && writtenFrames == 0L)
+        check(track.write(pcm, 0, clipBytes) == clipBytes) { "Incomplete PCM clip" }
+        writtenFrames = clipBytes / 2L
+        track.play()
+        playing = true
+        traceLocked("clip")
     }
 
     /** Called on the decoder/IO thread. Nonblocking track writes keep stop() responsive. */
@@ -154,7 +165,7 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
         }
         if (target == 0L) return
         // Pre-S AudioTrack may require full priming for a very short paused/stopped stream.
-        if (Build.VERSION.SDK_INT < 31) {
+        if (clipBytes == 0 && Build.VERSION.SDK_INT < 31) {
             val padFrames = synchronized(lock) {
                 if (closed) return
                 if (playing) 0 else (track.bufferSizeInFrames -
@@ -163,7 +174,7 @@ internal class BufferedPcmPlayer(private val sampleRate: Int) {
             if (padFrames > 0) writeAligned(ByteArray(padFrames * 2))
         }
         endSegment()
-        val timeoutMs = synchronized(lock) {
+        val timeoutMs = if (clipBytes > 0) target * 1000 / sampleRate + 2500 else synchronized(lock) {
             if (closed) return
             policy.drainTimeoutMs(target, headLocked())
         }

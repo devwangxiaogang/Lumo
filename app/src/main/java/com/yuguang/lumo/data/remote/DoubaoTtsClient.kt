@@ -41,6 +41,14 @@ class DoubaoTtsClient @Inject constructor(
     private val settings: com.yuguang.lumo.domain.SettingsRepository,
     private val speechGateway: GatewaySpeechClient,
 ) {
+    private val replay = LastSpeechClip()
+    private val shortSpeechHttp by lazy {
+        speechGateway.speechHttp.newBuilder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     suspend fun synthesize(
         apiKey: String,
         speaker: String,
@@ -50,11 +58,25 @@ class DoubaoTtsClient @Inject constructor(
         expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
         onPcm: (ByteArray) -> Unit,
     ) = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
+        fun trace(stage: String) {
+            if (com.yuguang.lumo.BuildConfig.DEBUG) android.util.Log.d("LumoPcm",
+                "tts=$stage elapsedMs=" + (System.nanoTime() - started) / 1_000_000)
+        }
         val gateway = expectedGateway
+        val short = gateway.enabled && text.codePointCount(0, text.length) <= 60
         check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         if (gateway.enabled) {
             check(gateway.speechReady && apiKey == gateway.token) { context.getString(R.string.gateway_speech_unavailable) }
             speechGateway.verify(gateway, ManagedSpeechFeature.TTS)
+            trace("authorized")
+            if (short) replay.read(gateway.revision, speaker, text, System.nanoTime())?.let {
+                currentCoroutineContext().ensureActive()
+                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
+                trace("replay")
+                onPcm(it)
+                return@withContext
+            }
         } else check(!com.yuguang.lumo.domain.model.GatewayConfig.validToken(apiKey)) {
             context.getString(R.string.gateway_request_blocked)
         }
@@ -91,7 +113,11 @@ class DoubaoTtsClient @Inject constructor(
         val request = requestBuilder
             .post(body.toString().toRequestBody(JSON))
             .build()
-        val client = if (gateway.enabled) http.newBuilder().followRedirects(false).followSslRedirects(false).build() else http
+        val client = when {
+            short -> shortSpeechHttp
+            gateway.enabled -> speechGateway.speechHttp
+            else -> http
+        }
         val call = client.newCall(request)
         coroutineScope {
         val cancelling = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -102,7 +128,10 @@ class DoubaoTtsClient @Inject constructor(
             call.cancel()
         }
         try {
+        trace("post")
         call.execute().use { response ->
+            trace("headers")
+            var saved = if (short) java.io.ByteArrayOutputStream() else null
             val payload = response.body ?: error(context.getString(R.string.tts_no_audio))
             if (!response.isSuccessful) {
                 val detail = if (gateway.enabled) "HTTP ${response.code}" else
@@ -129,6 +158,8 @@ class DoubaoTtsClient @Inject constructor(
                 if (!audio.isNullOrBlank()) {
                     val pcm = Base64.decode(audio, Base64.DEFAULT)
                     if (pcm.isNotEmpty()) {
+                        if (!heard) trace("first")
+                        saved?.let { if (pcm.size <= LastSpeechClip.MAX_BYTES - it.size()) it.write(pcm) else saved = null }
                         onPcm(pcm)
                         heard = true
                     }
@@ -136,7 +167,15 @@ class DoubaoTtsClient @Inject constructor(
             }
             if (!heard) error(context.getString(R.string.tts_no_audio))
             if (gateway.enabled && !finished) error(context.getString(R.string.response_incomplete))
+            trace("complete")
+            currentCoroutineContext().ensureActive()
+            if (finished && speechGateway.isCurrent(gateway)) saved?.let {
+                replay.store(gateway.revision, speaker, text, it.toByteArray(), System.nanoTime())
+            }
         }
+        } catch (timeout: java.net.SocketTimeoutException) {
+            if (!short) throw timeout
+            throw java.io.IOException(context.getString(R.string.short_speech_timeout), timeout)
         } finally { stale.cancel(); cancelling.cancel() }
         }
         }

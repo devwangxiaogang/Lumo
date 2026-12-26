@@ -124,16 +124,30 @@ class ShellViewModel @Inject constructor(
     val scene: StateFlow<String?> = prefs.scene
     val dailyScene: StateFlow<Boolean> = prefs.dailyScene
     val gateway = settings.observeGateway()
+    val checkingSpeech = speechGateway.checking
+    val failedSpeechRevision = speechGateway.failedRevision
     val speechCapabilities = speechGateway.capabilities
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     fun speechCapabilityFor(config: com.yuguang.lumo.domain.model.GatewayConfig) = speechGateway.currentStatus(config)
+    fun warmSpeech(config: com.yuguang.lumo.domain.model.GatewayConfig) {
+        if (!config.speechReady) return
+        viewModelScope.launch { warm(config) }
+    }
+
+    private suspend fun warm(config: com.yuguang.lumo.domain.model.GatewayConfig) {
+        try {
+            speechGateway.recentStatus(config, 30_000_000_000L, backgroundWarm = true)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // No paid fallback. A later foreground action can check again.
+        }
+    }
     init {
         viewModelScope.launch {
             gateway.collectLatest { config ->
                 if (config.speechReady) {
-                    try { speechGateway.status(config) }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* unavailable until an explicit settings recheck */ }
+                    warm(config)
                 }
             }
         }
@@ -182,10 +196,18 @@ fun AiApp(
         }
 
     val gateway by shellViewModel.gateway.collectAsStateWithLifecycle()
+    LaunchedEffect(route, gateway) {
+        if (route == Routes.Translate || route == Routes.Voice) shellViewModel.warmSpeech(gateway)
+    }
+    val checkingSpeech by shellViewModel.checkingSpeech.collectAsStateWithLifecycle()
+    val failedSpeechRevision by shellViewModel.failedSpeechRevision.collectAsStateWithLifecycle()
     val observedSpeech by shellViewModel.speechCapabilities.collectAsStateWithLifecycle()
     val speechCapabilities = observedSpeech?.takeIf { shellViewModel.speechCapabilityFor(gateway) == it }
     CompositionLocalProvider(
         com.yuguang.lumo.ui.model.LocalGatewayMode provides gateway.enabled,
+        com.yuguang.lumo.ui.model.LocalSpeechCheck provides if (gateway.speechReady && speechCapabilities == null)
+            com.yuguang.lumo.ui.model.SpeechCheck(checkingSpeech || failedSpeechRevision != gateway.revision) { shellViewModel.warmSpeech(gateway) }
+        else null,
         com.yuguang.lumo.ui.model.LocalGatewayRevision provides gateway.revision,
         com.yuguang.lumo.ui.model.LocalManagedSpeech provides (gateway.speechReady && speechCapabilities?.asr == true),
         com.yuguang.lumo.ui.model.LocalManagedAst provides (gateway.speechReady && speechCapabilities?.ast == true),

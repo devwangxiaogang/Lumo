@@ -303,15 +303,26 @@ func sanitizeASTResponse(raw []byte) (out []byte, audio int, ready, terminal, fa
 	case 250:
 		return astNum(nil, 2, 250), 0, false, false, false, 0, nil
 	case 651, 652, 654, 655:
+		// Protobuf omits the default empty string. A silent segment can end
+		// without a caption. Never overwrite a previous translation with it.
+		if _, present := f[4]; !present {
+			return nil, 0, false, false, false, 0, nil
+		}
 		text, ok := f.str(4, 16<<10)
 		if !ok {
-			return nil, 0, false, false, false, 0, errors.New("invalid AST transcript")
+			return nil, 0, false, false, false, 0, errASTTranscript
+		}
+		if text == "" {
+			return nil, 0, false, false, false, 0, nil
 		}
 		return astStr(astNum(nil, 2, event.number), 4, text), 0, false, false, false, 0, nil
 	case 352:
+		if _, present := f[3]; !present {
+			return nil, 0, false, false, false, 0, nil
+		}
 		pcm, ok := f.bytes(3)
 		if !ok || len(pcm) > speechMaxFrame || len(pcm)%2 != 0 {
-			return nil, 0, false, false, false, 0, errors.New("invalid AST PCM response")
+			return nil, 0, false, false, false, 0, errASTPCMResponse
 		}
 		return astBytes(astNum(nil, 2, 352), 3, pcm), len(pcm), false, false, false, 0, nil
 	default:

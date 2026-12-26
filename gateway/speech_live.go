@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -47,7 +48,7 @@ func (s *store) reserveLive(ctx context.Context, d device, cap string, now time.
 	if e = tx.QueryRowContext(ctx, `SELECT reserved_seconds,ast_requests,realtime_requests FROM speech_live_day WHERE device=? AND day=?`, d.id, day).Scan(&seconds, &ast, &rt); e != nil {
 		return e
 	}
-	if seconds+liveMaxSeconds > liveDailySeconds || ast+rt >= liveDailyRequests {
+	if !d.unlimitedUsage() && (seconds+liveMaxSeconds > liveDailySeconds || ast+rt >= liveDailyRequests) {
 		return errQuota
 	}
 	ai, ri := 0, 0
@@ -166,7 +167,7 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 	}
 	if audio > 0 {
 		if audio%2 != 0 || v.audioBytes+audio > liveMaxSeconds*asrPCMBytesPerSecond || !v.audioRate.take(now, audio) {
-			return nil, errors.New("speech audio allowance exceeded")
+			return nil, errAudioAllowance
 		}
 		v.audioBytes += audio
 	}
@@ -176,6 +177,40 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 	v.textRunes += text
 	v.finished = finished
 	return out, nil
+}
+
+var (
+	errAudioAllowance      = errors.New("speech audio allowance exceeded")
+	errDuplicateStart      = errors.New("duplicate session start")
+	errRealtimeResponse    = errors.New("invalid realtime response")
+	errRealtimeTextDelta   = errors.New("invalid realtime text delta")
+	errRealtimeTranscript  = errors.New("invalid realtime transcript")
+	errRealtimeAudio       = errors.New("invalid realtime audio")
+	errRealtimePCM         = errors.New("invalid realtime PCM")
+	errRealtimeAudioDelta  = errors.New("invalid realtime audio delta")
+	errASTTranscript       = errors.New("invalid AST transcript")
+	errASTPCMResponse      = errors.New("invalid AST PCM response")
+)
+
+func liveErrorStage(e error) string {
+	switch {
+	case errors.Is(e, errRealtimeTranscript):
+		return "provider_transcript"
+	case errors.Is(e, errRealtimeTextDelta):
+		return "provider_text"
+	case errors.Is(e, errRealtimePCM), errors.Is(e, errRealtimeAudio), errors.Is(e, errRealtimeAudioDelta):
+		return "provider_audio"
+	case errors.Is(e, errASTTranscript):
+		return "ast_transcript"
+	case errors.Is(e, errASTPCMResponse):
+		return "ast_audio"
+	case errors.Is(e, errDuplicateStart):
+		return "duplicate_start"
+	case errors.Is(e, errRealtimeResponse):
+		return "provider_json"
+	default:
+		return "provider_frame"
+	}
 }
 
 type liveOutput struct {
@@ -209,7 +244,7 @@ func (v *liveOutput) next(typ int, raw []byte) ([]byte, bool, bool, int, error) 
 	}
 	if ready {
 		if !v.ready.CompareAndSwap(false, true) {
-			return nil, false, false, 0, errors.New("duplicate session start")
+			return nil, false, false, 0, errDuplicateStart
 		}
 	}
 	if failed && !v.ready.Load() {
@@ -301,6 +336,13 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		return
 	}
 	output := liveOutput{cap: cap, ready: &ready}
+	// Record the first failed boundary only. Never log payloads, URLs or vendor errors.
+	var once sync.Once
+	report := func(stage string, frames int) {
+		once.Do(func() {
+			log.Printf("live_end route=%s stage=%s frames=%d elapsed_ms=%d", cap, stage, frames, time.Since(now).Milliseconds())
+		})
+	}
 	done := make(chan struct{}, 2)
 	var workers sync.WaitGroup
 	workers.Add(2)
@@ -310,14 +352,21 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		for {
 			typ, raw, e := down.ReadMessage()
 			if e != nil {
+				report("client_read", input.frames)
 				return
 			}
 			normalized, e := input.next(typ, raw, time.Now())
 			if e != nil {
+				if errors.Is(e, errAudioAllowance) {
+					report("audio_rate", input.frames)
+				} else {
+					report("client_frame", input.frames)
+				}
 				return
 			}
 			_ = up.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			if up.WriteMessage(expectedType, normalized) != nil {
+				report("provider_write", input.frames)
 				return
 			}
 		}
@@ -339,10 +388,12 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		for {
 			typ, raw, e := up.ReadMessage()
 			if e != nil {
+				report("provider_read", output.frames)
 				return
 			}
 			normalized, finished, failed, code, e := output.next(typ, raw)
 			if e != nil {
+				report(liveErrorStage(e), output.frames)
 				return
 			}
 			if failed {
@@ -368,6 +419,7 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 				}
 				_ = down.SetWriteDeadline(time.Now().Add(15 * time.Second))
 				if down.WriteMessage(expectedType, normalized) != nil {
+					report("client_write", output.frames)
 					return
 				}
 			}
@@ -393,6 +445,7 @@ wait:
 			allowed := g.s.liveAllowed(check, d, cap)
 			cancel()
 			if !allowed {
+				report("admission", 0)
 				break wait
 			}
 		}

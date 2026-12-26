@@ -56,6 +56,24 @@ type device struct {
 	rpm, daily, parallel   int
 }
 
+// Match only server-configured authenticated device(s) (comma-separated).
+// Keep accounting, revocation, protocol bounds and the shared server capacity in effect.
+func (d device) unlimitedUsage() bool {
+	if d.id == "" {
+		return false
+	}
+	raw := os.Getenv("LUMO_UNLIMITED_DEVICE")
+	if raw == "" {
+		return false
+	}
+	for _, entry := range strings.Split(raw, ",") {
+		if strings.TrimSpace(entry) == d.id {
+			return true
+		}
+	}
+	return false
+}
+
 func createMaster(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -450,7 +468,7 @@ func (s *store) reserve(ctx context.Context, d device, now time.Time, routeProvi
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if minCalls >= d.rpm || dayCalls >= d.daily {
+	if !d.unlimitedUsage() && (minCalls >= d.rpm || dayCalls >= d.daily) {
 		return errQuota
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO quota(device,minute,minute_calls) VALUES(?,?,?) ON CONFLICT(device) DO UPDATE SET minute=excluded.minute,minute_calls=excluded.minute_calls`, d.id, minute, minCalls+1)

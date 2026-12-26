@@ -65,4 +65,8 @@
     <string name="speech_stage_closed">连接已关闭</string>
     <string name="speech_stage_timeout">等待超时</string>
     <string name="speech_stage_stopped">已停止</string>
+    <string name="speech_checking">正在检查语音权限…</string>
+    <string name="speech_check_failed">暂时无法连接语音网关，请重试</string>
+    <string name="speech_check_retry">语音权限检查失败，点此重试</string>
+    <string name="short_speech_timeout">等待朗读音频超时，请检查网络后重试</string>
 </resources>

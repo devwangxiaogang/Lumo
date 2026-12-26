@@ -184,7 +184,12 @@ fun ChatScreen(
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
     val gatewaySpeechBlocked = gatewayMode && !com.yuguang.lumo.ui.model.LocalManagedSpeech.current
     val gatewayRevision = com.yuguang.lumo.ui.model.LocalGatewayRevision.current
-    val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
+    val speechCheck = com.yuguang.lumo.ui.model.LocalSpeechCheck.current
+    val gatewaySpeechMessage = stringResource(when (speechCheck?.busy) {
+        true -> R.string.speech_checking
+        false -> R.string.speech_check_failed
+        null -> R.string.gateway_speech_unavailable
+    })
     val useLocalOnceText = stringResource(R.string.use_local_once)
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -231,6 +236,7 @@ fun ChatScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (gatewaySpeechBlocked) {
+            if (speechCheck?.busy == false) speechCheck.retry()
             scope.launch { snackbar.showSnackbar(gatewaySpeechMessage) }
         } else if (granted) {
             voiceMode = true
@@ -530,6 +536,7 @@ fun ChatScreen(
                     onRemoveImage = viewModel::removeImage,
                     onToggleVoiceMode = {
                         if (gatewaySpeechBlocked) {
+                            if (speechCheck?.busy == false) speechCheck.retry()
                             scope.launch { snackbar.showSnackbar(gatewaySpeechMessage) }
                         } else if (voiceMode) {
                             if (voicePhase != VoicePhase.Idle) speech.destroy()

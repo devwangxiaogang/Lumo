@@ -2,9 +2,9 @@ package com.yuguang.lumo.data
 
 import java.io.ByteArrayOutputStream
 
-/** Hold short utterances until synthesis succeeds. Longer audio streams as usual. */
+/** Hold very short utterances until synthesis succeeds. Longer audio streams as usual. */
 internal class ShortSpeechBuffer(text: String, private val output: (ByteArray) -> Unit) {
-    private var pending = if (text.codePointCount(0, text.length) <= 60) ByteArrayOutputStream() else null
+    private var pending = if (text.codePointCount(0, text.length) <= MAX_CODE_POINTS) ByteArrayOutputStream() else null
 
     fun write(bytes: ByteArray) {
         val buffer = pending
@@ -16,13 +16,18 @@ internal class ShortSpeechBuffer(text: String, private val output: (ByteArray) -
         }
     }
 
-    fun flush() {
-        val buffer = pending ?: return
+    fun takeComplete(): ByteArray? {
+        val buffer = pending ?: return null
         pending = null
-        if (buffer.size() > 0) output(buffer.toByteArray())
+        return if (buffer.size() > 0) buffer.toByteArray() else null
     }
 
-    private companion object {
-        const val MAX_BYTES = 24_000 * 2 * 12 // 12 seconds of mono PCM16
+    fun flush() {
+        takeComplete()?.let(output)
+    }
+
+    internal companion object {
+        const val MAX_CODE_POINTS = 20
+        const val MAX_BYTES = 24_000 * 2 * 4 // 4 seconds of mono PCM16
     }
 }

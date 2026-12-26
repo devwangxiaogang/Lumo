@@ -666,3 +666,87 @@ func TestStrictLiveProtocolAndAudioLimits(t *testing.T) {
 		t.Fatal("unbounded AST burst accepted")
 	}
 }
+
+func TestRealtimeEmptyBoundaries(t *testing.T) {
+	for _, raw := range []string{`{"type":"response.output_audio.delta","delta":""}`, `{"type":"response.output_text.delta"}`, `{"type":"conversation.item.input_audio_transcription.completed","private":"secret"}`} {
+		out, n, _, end, failed, _, err := sanitizeRealtimeResponse([]byte(raw))
+		if err != nil || n != 0 || end || failed || strings.Contains(string(out), "secret") {
+			t.Fatal("empty boundary rejected or leaked")
+		}
+	}
+	for _, raw := range []string{`{"type":"response.output_audio.delta","delta":"!"}`, `{"type":"conversation.item.input_audio_transcription.completed","transcript":{}}`} {
+		if _, _, _, _, _, _, err := sanitizeRealtimeResponse([]byte(raw)); err == nil {
+			t.Fatal("invalid payload accepted")
+		}
+	}
+}
+
+func TestASTEmptyCaptionsKeepStreamOpen(t *testing.T) {
+	for _, ev := range []uint64{651, 652, 654, 655, 352} {
+		frame := astNum(nil, 2, ev)
+		out, _, _, end, failed, _, err := sanitizeASTResponse(frame)
+		if err != nil || end || failed || len(out) != 0 {
+			t.Fatalf("empty event %d closed session", ev)
+		}
+		if ev == 352 {
+			continue
+		}
+		for _, bad := range [][]byte{astNum(frame, 4, 1), astBytes(frame, 4, []byte{255}), astBytes(frame, 4, make([]byte, 16385))} {
+			if _, _, _, _, _, _, err := sanitizeASTResponse(bad); err == nil {
+				t.Fatal("malformed caption accepted")
+			}
+		}
+	}
+}
+
+func TestDeviceUsageExemption(t *testing.T) {
+	s, tok, _ := allSpeechFixture(t)
+	ctx := context.Background()
+	d, err := s.device(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.rpm, d.daily, d.parallel = 1, 1, 1
+	now := time.Now()
+	t.Setenv("LUMO_UNLIMITED_DEVICE", d.id)
+	if (device{id: d.id + "-other"}).unlimitedUsage() {
+		t.Fatal("scope")
+	}
+	g := newGateway(s, nil, 2)
+	if !g.acquire(d) || !g.acquire(d) || g.acquire(d) {
+		t.Fatal("shared slots")
+	}
+	for i := 0; i < 2; i++ {
+		if err = s.reserve(ctx, d, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.reserveSpeech(ctx, d, "tts", ttsMaxChars+1, now); err == nil {
+		t.Fatal("oversize")
+	}
+	if err = s.reserveSpeech(ctx, d, "tts", 1, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 25; i++ {
+		if err = s.reserveLive(ctx, d, "ast", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("LUMO_UNLIMITED_DEVICE", "other")
+	if !errors.Is(s.reserveLive(ctx, d, "realtime", now), errQuota) || !errors.Is(s.reserve(ctx, d, now), errQuota) {
+		t.Fatal("metering lost")
+	}
+	t.Setenv("LUMO_UNLIMITED_DEVICE", "other, "+d.id+" , third")
+	if !d.unlimitedUsage() || (device{id: "missing"}).unlimitedUsage() {
+		t.Fatal("multi-device exemption")
+	}
+	if liveErrorStage(errASTTranscript) != "ast_transcript" || liveErrorStage(errRealtimePCM) != "provider_audio" {
+		t.Fatal("error stage mapping")
+	}
+	if err = s.revoke(ctx, d.id); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(s.reserveLive(ctx, d, "ast", now), errMissing) {
+		t.Fatal("revocation")
+	}
+}
