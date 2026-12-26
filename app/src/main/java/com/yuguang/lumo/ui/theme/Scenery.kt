@@ -102,7 +102,12 @@ object SceneryCatalog {
     val all: List<Scene> = Scene.entries.toList()
 
     /** 某套皮肤的全部景，顺序即画廊顺序。 */
-    fun allFor(skin: Skin): List<Scene> = all.filter { it.skin == skin }
+    private val bySkin = all.groupBy { it.skin }
+
+    fun allFor(skin: Skin): List<Scene> = bySkin[skin].orEmpty()
+
+    /** A solid-color skin has no landscape thumbnail. */
+    fun preview(skin: Skin): Scene? = allFor(skin).firstOrNull()
 
     /** 三套皮肤的默认景：纯净苹果仅占位（不渲染位图），山水用云山，弧光用星云。 */
     private val fallbacks: Map<Skin, Scene> = mapOf(

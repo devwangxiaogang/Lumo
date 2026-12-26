@@ -92,7 +92,9 @@ import com.yuguang.lumo.ui.theme.LocalSkin
 import com.yuguang.lumo.ui.theme.LumoType
 import com.yuguang.lumo.ui.theme.Scene
 import com.yuguang.lumo.ui.theme.SceneryCatalog
-import android.widget.Toast
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -779,19 +781,13 @@ class AppearanceViewModel @Inject constructor(
     val dailyScene: StateFlow<Boolean> = uiPreferences.dailyScene
     val motion: StateFlow<Boolean> = uiPreferences.motion
 
-    /** 当前皮肤；换皮肤会顺带把桌面图标换掉（见 [setSkin]）。 */
+    /** 已选择的皮肤。 */
     val skin: StateFlow<Skin> = uiPreferences.skin
 
     fun setMode(mode: ThemeMode) {
         uiPreferences.setThemeMode(mode)
     }
 
-    /**
-     * 换皮肤 = 换色板 + 换八幅景 + 换桌面图标。
-     *
-     * 图标切换放在这里而不是外层：皮肤只有这一个入口，两件事必须同时发生，
-     * 否则会出现「界面是弧光、图标还是朱砂印」的半套状态。
-     */
     fun setSkin(skin: Skin) {
         if (uiPreferences.skin.value == skin) return
         uiPreferences.setSkin(skin)
@@ -818,8 +814,7 @@ fun AppearanceScreen(
     val skin by viewModel.skin.collectAsStateWithLifecycle()
     val picked = SceneryCatalog.byId(pickedSceneId, skin)
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val context = LocalContext.current
-    val skinLabel = stringResource(skin.labelRes)
+    val scenes = remember(skin) { SceneryCatalog.allFor(skin) }
     SettingPageScaffold(
         title = stringResource(R.string.settings_section_appearance),
         onBack = onBack,
@@ -832,100 +827,19 @@ fun AppearanceScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 皮肤是这一页最上面那个决定：它一换，色板、八幅景、桌面图标一起换。
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SealedSectionTitle(stringResource(R.string.appearance_skin_title), mark = "皮")
-                Text(
-                    stringResource(R.string.appearance_skin_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Skin.entries.forEach { item ->
-                        // 每个皮肤的标签在组合期就取好，点按回调里只做拼接。
-                        val switchedLabel = stringResource(
-                            R.string.skin_icon_switched,
-                            stringResource(item.labelRes),
-                        )
-                        SkinCard(
-                            skin = item,
-                            selected = item == skin,
-                            dark = dark,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                viewModel.setSkin(item)
-                                // 图标在部分桌面要等下一次回到桌面才刷新，先给一句话交代。
-                                Toast.makeText(context, switchedLabel, Toast.LENGTH_SHORT).show()
-                            },
-                        )
-                    }
-                }
-            }
-            // 幻境皮肤下这一段的文案也要跟着换：不能在弧光里说「山水」。
-            val arcaneSkin = skin == Skin.Arcane
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SealedSectionTitle(
-                    stringResource(
-                        if (arcaneSkin) R.string.appearance_scene_title_arcane
-                        else R.string.appearance_scene_title,
-                    ),
-                    mark = if (arcaneSkin) "幻" else "山",
-                )
-                Text(
-                    stringResource(
-                        if (arcaneSkin) R.string.appearance_scene_desc_arcane
-                        else R.string.appearance_scene_desc,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-                // 「随页面」置顶：不手选时，每页用自己的场景（会话=云、翻译=风竹、语音=瀑…）。
-                FollowPageRow(
-                    selected = picked == null,
-                    onClick = { viewModel.setScene(null) },
-                )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                ) {
-                    // 画廊只列当前皮肤的八幅：混着放会让「这幅画属于哪套皮肤」变得难判断。
-                    items(SceneryCatalog.allFor(skin), key = { it.id }, contentType = { "scene" }) { scene ->
-                        SceneCard(
-                            scene = scene,
-                            selected = picked?.id == scene.id,
-                            dark = dark,
-                            onClick = { viewModel.setScene(scene.id) },
-                        )
-                    }
-                }
-            }
-            // 两个动效开关：都是「当场生效」，所以放在场景下面，改完立刻能看到画面变化。
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glass(shape = RoundedCornerShape(22.dp), level = 0.9f),
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ToggleRow(
-                    title = stringResource(R.string.appearance_motion),
-                    desc = stringResource(
-                        if (arcaneSkin) R.string.appearance_motion_desc_arcane
-                        else R.string.appearance_motion_desc,
-                    ),
-                    checked = motion,
-                    onCheckedChange = viewModel::setMotion,
-                )
-                InkDivider(alpha = 0.45f)
-                ToggleRow(
-                    title = stringResource(R.string.appearance_daily),
-                    desc = stringResource(
-                        if (arcaneSkin) R.string.appearance_daily_desc_arcane
-                        else R.string.appearance_daily_desc,
-                    ),
-                    checked = dailyScene,
-                    onCheckedChange = viewModel::setDailyScene,
-                )
+                SealedSectionTitle(stringResource(R.string.appearance_skin_title), mark = "皮")
+                Skin.entries.forEach { item ->
+                    SkinCard(
+                        skin = item,
+                        selected = item == skin,
+                        dark = dark,
+                        onClick = { viewModel.setSkin(item) },
+                    )
+                }
             }
             SettingsGroup(stringResource(R.string.settings_theme), mark = "山") {
                 ThemeMode.entries.forEachIndexed { index, item ->
@@ -946,89 +860,124 @@ fun AppearanceScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            val arcaneSkin = skin == Skin.Arcane
+            if (scenes.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SealedSectionTitle(
+                        stringResource(
+                            if (arcaneSkin) R.string.appearance_scene_title_arcane
+                            else R.string.appearance_scene_title,
+                        ),
+                        mark = if (arcaneSkin) "幻" else "山",
+                    )
+                    Text(
+                        stringResource(
+                            if (arcaneSkin) R.string.appearance_scene_desc_arcane
+                            else R.string.appearance_scene_desc,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    // 「随页面」置顶：不手选时，每页用自己的场景（会话=云、翻译=风竹、语音=瀑…）。
+                    FollowPageRow(
+                        selected = picked == null,
+                        onClick = { viewModel.setScene(null) },
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        // 画廊只列当前皮肤的八幅：混着放会让「这幅画属于哪套皮肤」变得难判断。
+                        items(scenes, key = { it.id }, contentType = { "scene" }) { scene ->
+                            SceneCard(
+                                scene = scene,
+                                selected = picked?.id == scene.id,
+                                dark = dark,
+                                onClick = { viewModel.setScene(scene.id) },
+                            )
+                        }
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glass(shape = RoundedCornerShape(22.dp), level = 0.9f),
+            ) {
+                ToggleRow(
+                    title = stringResource(R.string.appearance_motion),
+                    desc = stringResource(
+                        if (skin == Skin.Apple) R.string.appearance_motion_desc_apple
+                        else if (arcaneSkin) R.string.appearance_motion_desc_arcane
+                        else R.string.appearance_motion_desc,
+                    ),
+                    checked = motion,
+                    onCheckedChange = viewModel::setMotion,
+                )
+                if (scenes.isNotEmpty()) {
+                    InkDivider(alpha = 0.45f)
+                    ToggleRow(
+                        title = stringResource(R.string.appearance_daily),
+                        desc = stringResource(
+                            if (arcaneSkin) R.string.appearance_daily_desc_arcane
+                            else R.string.appearance_daily_desc,
+                        ),
+                        checked = dailyScene,
+                        onCheckedChange = viewModel::setDailyScene,
+                    )
+                }
+            }
         }
     }
 }
 
-/** 一张山水卡：120×200dp，按主题取昼/夜资源，选中态是朱砂描边 + 右上角印。 */
-/**
- * 皮肤卡：左边一小块「材质预览」（用该皮肤的第一幅景 + 自己的纸色玻璃），
- * 右边名字与一句说明。不做真实截图 —— 预览图会随皮肤变，截死了反而误导。
- */
 @Composable
 private fun SkinCard(
     skin: Skin,
     selected: Boolean,
     dark: Boolean,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val palette = LocalLumoPalette.current
-    val preview = SceneryCatalog.allFor(skin).first()
-    val night = dark
-    Box(
-        modifier = modifier
-            .height(104.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .glass(shape = RoundedCornerShape(18.dp), level = if (selected) 1f else 0.85f)
-            .clickable(role = Role.RadioButton, onClick = onClick),
+    val preview = remember(skin) { SceneryCatalog.preview(skin) }
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .glass(shape = shape, level = if (selected) 1f else 0.85f)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 左半：一幅该皮肤的景，右侧渐隐到玻璃底上。
-        AsyncImage(
-            model = if (night) preview.nightRes else preview.dayRes,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(0.52f),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(0.52f)
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, palette.paperGlass.copy(alpha = 0.92f)),
-                    ),
-                ),
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxWidth(0.52f)
-                .padding(end = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                text = stringResource(skin.labelRes),
-                style = LumoType.seal.copy(fontSize = 14.sp),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
-            Text(
-                text = stringResource(skin.blurbRes),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-            )
-        }
-        if (selected) {
-            // 选中：右上角一枚朱砂（弧光下是金）小圆点，比整卡描边安静。
+        val swatch = Modifier.size(52.dp).clip(RoundedCornerShape(13.dp))
+        if (preview == null) {
             Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(palette.cinnabar),
+                swatch.background(if (dark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(27.dp).clip(CircleShape).background(Color(0xFF007AFF)))
+            }
+        } else {
+            AsyncImage(
+                model = if (dark) preview.nightRes else preview.dayRes,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = swatch,
             )
         }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(stringResource(skin.labelRes), style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(skin.blurbRes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        RadioButton(selected = selected, onClick = null)
     }
 }
-
-/** 取皮肤名字给 toast 用（Compose 的 stringResource 不能在回调里调）。 */
-private fun skinLabelOf(context: android.content.Context, skin: Skin): String =
-    context.getString(skin.labelRes)
 
 @Composable
 private fun SceneCard(

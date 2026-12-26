@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -124,6 +125,7 @@ type liveInput struct {
 	frames, audioBytes, textRunes int
 	audioRate, frameRate          liveBucket
 	finished                      bool
+	compactPCM                    bool
 }
 
 func newLiveInput(cap string, ready *atomic.Bool, now time.Time) *liveInput {
@@ -156,6 +158,14 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 			return nil, errors.New("binary AST frame required")
 		}
 		out, audio, finished, e = prepareASTEvent(raw)
+	} else if v.compactPCM && v.cap == "realtime" && typ == websocket.BinaryMessage {
+		// Only an exact 20 ms frame is valid here. Use the same byte/rate
+		// budget as JSON and reconstruct the event with a server-owned ID.
+		if len(raw) != realtimePCMBytes {
+			return nil, errors.New("invalid compact PCM frame")
+		}
+		out, e = realtimePCMAppend(raw)
+		audio = len(raw)
 	} else {
 		if typ != websocket.TextMessage {
 			return nil, errors.New("JSON realtime frame required")
@@ -180,16 +190,16 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 }
 
 var (
-	errAudioAllowance      = errors.New("speech audio allowance exceeded")
-	errDuplicateStart      = errors.New("duplicate session start")
-	errRealtimeResponse    = errors.New("invalid realtime response")
-	errRealtimeTextDelta   = errors.New("invalid realtime text delta")
-	errRealtimeTranscript  = errors.New("invalid realtime transcript")
-	errRealtimeAudio       = errors.New("invalid realtime audio")
-	errRealtimePCM         = errors.New("invalid realtime PCM")
-	errRealtimeAudioDelta  = errors.New("invalid realtime audio delta")
-	errASTTranscript       = errors.New("invalid AST transcript")
-	errASTPCMResponse      = errors.New("invalid AST PCM response")
+	errAudioAllowance     = errors.New("speech audio allowance exceeded")
+	errDuplicateStart     = errors.New("duplicate session start")
+	errRealtimeResponse   = errors.New("invalid realtime response")
+	errRealtimeTextDelta  = errors.New("invalid realtime text delta")
+	errRealtimeTranscript = errors.New("invalid realtime transcript")
+	errRealtimeAudio      = errors.New("invalid realtime audio")
+	errRealtimePCM        = errors.New("invalid realtime PCM")
+	errRealtimeAudioDelta = errors.New("invalid realtime audio delta")
+	errASTTranscript      = errors.New("invalid AST transcript")
+	errASTPCMResponse     = errors.New("invalid AST PCM response")
 )
 
 func liveErrorStage(e error) string {
@@ -287,7 +297,19 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 	ctx, cancel := context.WithDeadline(r.Context(), end)
 	defer cancel()
 	u := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(r *http.Request) bool { return nativeSpeechUpgrade(r) }}
-	down, e := u.Upgrade(w, r, nil)
+	var responseHeader http.Header
+	compact := cap == "realtime" && r.Header.Get(realtimeWireHeader) == realtimeWirePCM
+	if compact {
+		responseHeader = make(http.Header)
+		responseHeader.Set(realtimeWireHeader, realtimeWirePCM)
+	}
+	var assist *voiceRecovery
+	if compact && r.Header.Get(recoveryHeader) == recoveryVersion {
+		responseHeader.Set(recoveryHeader, recoveryVersion)
+		assist = &voiceRecovery{}
+		defer assist.discard()
+	}
+	down, e := u.Upgrade(w, r, responseHeader)
 	if e != nil {
 		return
 	}
@@ -304,6 +326,7 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 	}
 	var ready, terminal atomic.Bool
 	input := newLiveInput(cap, &ready, time.Now())
+	input.compactPCM = compact
 	if e == nil && typ == expectedType && len(first) <= liveMaxRequestFrame {
 		first, e = input.start(first, sessionID)
 	} else if e == nil {
@@ -343,19 +366,112 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 			log.Printf("live_end route=%s stage=%s frames=%d elapsed_ms=%d", cap, stage, frames, time.Since(now).Milliseconds())
 		})
 	}
-	done := make(chan struct{}, 2)
+	// An idle push-to-talk client legitimately sends no microphone packets.
+	// Probe only the phone websocket, never the paid upstream. If a carrier
+	// loses the FIN, don't reserve the one live slot for a full five minutes.
+	var heartbeat <-chan time.Time
+	var lastSeen atomic.Int64
+	if cap == "realtime" && g.realtimePing > 0 {
+		pulse := time.NewTicker(g.realtimePing)
+		defer pulse.Stop()
+		heartbeat = pulse.C
+		lastSeen.Store(int64(time.Since(now)))
+		down.SetPongHandler(func(string) error {
+			lastSeen.Store(int64(time.Since(now)))
+			return nil
+		})
+	}
+	// A short, optional recovery shares this admitted realtime session.
+	// No independent ASR slot is exposed. Serialize only downstream writes.
+	var downWriter sync.Mutex
+	var sentBytes int
+	writeDown := func(payload []byte) error {
+		downWriter.Lock()
+		defer downWriter.Unlock()
+		if ctx.Err() != nil || sentBytes+len(payload) > liveMaxOutputBytes {
+			return errRealtimeResponse
+		}
+		sentBytes += len(payload)
+		_ = down.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		return down.WriteMessage(expectedType, payload)
+	}
+	done := make(chan struct{}, 3)
 	var workers sync.WaitGroup
+	var queue chan realtimeFrameWrite
+	var closeWritten chan struct{}
+	if cap == "realtime" {
+		queue = make(chan realtimeFrameWrite, 8)
+		closeWritten = make(chan struct{})
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer func() { done <- struct{}{} }()
+			relayRealtimeFrames(ctx, queue, func(packet realtimeFrameWrite) bool {
+				_ = up.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				if up.WriteMessage(expectedType, packet.data) != nil {
+					report("provider_write", packet.index)
+					return false
+				}
+				if packet.last {
+					// session.close is a request, not the provider's final
+					// session.closed. Keep the return path alive for that event.
+					close(closeWritten)
+					select {
+					case <-ctx.Done():
+					case <-time.After(2 * time.Second):
+						report("provider_close_timeout", packet.index)
+					}
+				}
+				return true
+			})
+		}()
+	}
 	workers.Add(2)
 	go func() {
 		defer workers.Done()
 		defer func() { done <- struct{}{} }()
+		var cadence realtimeCadence
+		var repairs sync.WaitGroup
+		defer repairs.Wait()
+		if assist != nil {
+			defer assist.discard()
+		}
 		for {
 			typ, raw, e := down.ReadMessage()
 			if e != nil {
 				report("client_read", input.frames)
 				return
 			}
-			normalized, e := input.next(typ, raw, time.Now())
+			if heartbeat != nil {
+				lastSeen.Store(int64(time.Since(now)))
+			}
+			if assist != nil && typ == websocket.TextMessage && string(raw) == recoveryRequest {
+				if input.finished || !ready.Load() || input.frames >= liveMaxFrames || !input.frameRate.take(time.Now(), 1) {
+					report("recovery_frame", input.frames)
+					return
+				}
+				input.frames++
+				seq, pcm, work, stop := assist.take(ctx)
+				if seq != 0 {
+					repairs.Add(1)
+					go func() {
+						defer repairs.Done()
+						defer stop()
+						defer clear(pcm)
+						text := g.recoverSpeech(work, speechBearer(r), d, pcm)
+						if work.Err() != nil || ctx.Err() != nil {
+							return
+						}
+						msg, _ := json.Marshal(map[string]any{"type": "lumo.recovery", "turn": seq, "text": text})
+						if writeDown(msg) != nil {
+							cancel()
+						}
+					}()
+				}
+				continue
+			}
+			arrived, before := time.Now(), input.audioBytes
+			normalized, e := input.next(typ, raw, arrived)
 			if e != nil {
 				if errors.Is(e, errAudioAllowance) {
 					report("audio_rate", input.frames)
@@ -363,6 +479,30 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 					report("client_frame", input.frames)
 				}
 				return
+			}
+			if assist != nil {
+				assist.input(typ, raw)
+			}
+			if queue != nil {
+				audioBytes := input.audioBytes - before
+				packet := realtimeFrameWrite{
+					data: normalized, index: input.frames, arrived: arrived,
+					due: cadence.schedule(arrived, audioBytes), standard: audioBytes == realtimePCMBytes,
+					last: input.finished,
+				}
+				select {
+				case queue <- packet:
+				case <-ctx.Done():
+					return
+				}
+				if packet.last {
+					select {
+					case <-ctx.Done():
+						return
+					case <-closeWritten:
+					}
+				}
+				continue
 			}
 			_ = up.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			if up.WriteMessage(expectedType, normalized) != nil {
@@ -379,7 +519,6 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		// pending failure at session shutdown.
 		var lastSaved time.Time
 		var pending *speechDiagnostic
-		var sentBytes int
 		defer func() {
 			if pending != nil {
 				g.recordSpeechDiagnostic(*pending)
@@ -412,13 +551,10 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 				}
 			}
 			if len(normalized) > 0 {
-				// Count the actual payload, including any rebuilt error details.
-				sentBytes += len(normalized)
-				if sentBytes > liveMaxOutputBytes {
-					return
+				if assist != nil {
+					assist.output(normalized)
 				}
-				_ = down.SetWriteDeadline(time.Now().Add(15 * time.Second))
-				if down.WriteMessage(expectedType, normalized) != nil {
+				if writeDown(normalized) != nil {
 					report("client_write", output.frames)
 					return
 				}
@@ -440,6 +576,18 @@ wait:
 			break wait
 		case <-done:
 			break wait
+		case <-heartbeat:
+			idle := time.Since(now) - time.Duration(lastSeen.Load())
+			if idle >= 4*g.realtimePing {
+				report("client_unresponsive", 0)
+				break wait
+			}
+			if idle >= g.realtimePing {
+				if e := down.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); e != nil {
+					report("client_ping", 0)
+					break wait
+				}
+			}
 		case <-ticker.C:
 			check, cancel := context.WithTimeout(ctx, time.Second)
 			allowed := g.s.liveAllowed(check, d, cap)
@@ -450,6 +598,7 @@ wait:
 			}
 		}
 	}
+	cancel()
 	code := websocket.ClosePolicyViolation
 	if terminal.Load() {
 		code = websocket.CloseNormalClosure

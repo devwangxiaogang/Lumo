@@ -38,7 +38,7 @@ var providerRoutes = map[string]map[string]string{
 	"doubao":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
 	"openai":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
 	"custom":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
-	"free": {"models":http.MethodGet,"chat/completions":http.MethodPost},
+	"free":     {"models": http.MethodGet, "chat/completions": http.MethodPost},
 }
 
 func parseRoute(r *http.Request) (route, bool) {
@@ -229,17 +229,20 @@ func newHTTPClient() *http.Client {
 }
 
 type gateway struct {
-	s            *store
-	http         *http.Client
-	mu           sync.Mutex
-	active       map[string]int
-	total, slots int
-	speechActive bool
-	speechDial speechDialer
+	accounts      *accountService
+	s             *store
+	http          *http.Client
+	mu            sync.Mutex
+	active        map[string]int
+	total, slots  int
+	speechActive  bool
+	realtimeOwner *realtimeOwner
+	realtimePing  time.Duration
+	speechDial    speechDialer
 }
 
 func newGateway(s *store, c *http.Client, slots int) *gateway {
-	return &gateway{s: s, http: c, slots: slots, active: map[string]int{}, speechDial: defaultSpeechDial}
+	return &gateway{accounts: newAccounts(s, nil), s: s, http: c, slots: slots, active: map[string]int{}, speechDial: defaultSpeechDial, realtimePing: 5 * time.Second}
 }
 func (g *gateway) acquire(d device) bool {
 	g.mu.Lock()
@@ -281,13 +284,20 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"status":"ok"}`)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path,"/providers/speech/") { g.serveSpeech(w,r); return }
+	if strings.HasPrefix(r.URL.Path, accountBase) {
+		g.accounts.ServeHTTP(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/providers/speech/") {
+		g.serveSpeech(w, r)
+		return
+	}
 	route, ok := parseRoute(r)
 	if !ok {
 		respondError(w, http.StatusNotFound, "route not supported")
 		return
 	}
-	d, err := g.s.device(r.Context(), tokenFrom(r))
+	d, err := g.accounts.forInference(r.Context(), tokenFrom(r))
 	if err != nil {
 		authError(w, err)
 		return
@@ -341,7 +351,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		requestedModel = model
-		if p.id == "free" && !validFreeRequest(body) { respondError(w,http.StatusBadRequest,"free route accepts only single-model chat parameters"); return }
+		if p.id == "free" && !validFreeRequest(body) {
+			respondError(w, http.StatusBadRequest, "free route accepts only single-model chat parameters")
+			return
+		}
 		if !p.allowsModel(model) || !d.allowsModel(p.id, model) {
 			respondError(w, http.StatusForbidden, "model not allowed")
 			return
@@ -367,8 +380,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Verify current upstream zero pricing before inference; never trust a stale client catalog.
 	if p.id == "free" && route.operation == "chat/completions" {
 		ok, e := g.verifyFreeModel(r.Context(), p, d, requestedModel)
-		if e != nil { respondError(w,http.StatusBadGateway,"free model catalog unavailable"); return }
-		if !ok { respondError(w,http.StatusForbidden,"model is not currently in the authorized free catalog"); return }
+		if e != nil {
+			respondError(w, http.StatusBadGateway, "free model catalog unavailable")
+			return
+		}
+		if !ok {
+			respondError(w, http.StatusForbidden, "model is not currently in the authorized free catalog")
+			return
+		}
 	}
 	target, err := url.Parse(p.base + "/" + route.operation)
 	if err != nil {
@@ -593,7 +612,17 @@ func serve(s *store, listen string, slots int) error {
 	if slots < 1 || slots > 4 {
 		return errors.New("parallel slots must be 1..4")
 	}
-	server := &http.Server{Addr: listen, Handler: newGateway(s, newHTTPClient(), slots), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 40 * time.Second, IdleTimeout: 35 * time.Second, MaxHeaderBytes: 16 << 10,
+	publisher, err := configuredPublisher()
+	if err != nil {
+		log.Print("Play unavailable: check service account configuration")
+		publisher = nil
+	}
+	handler := newGateway(s, newHTTPClient(), slots)
+	handler.accounts.play = publisher
+	if err = handler.accounts.configureAccess(); err != nil {
+		return err
+	}
+	server := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 40 * time.Second, IdleTimeout: 35 * time.Second, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(io.Discard, "", 0)}
 	log.Printf("gateway listening on %s", listen)
 	return server.ListenAndServe()

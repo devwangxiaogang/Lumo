@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -49,12 +48,9 @@ class GeminiProvider @Inject constructor(
             .build()
 
         val call = http.newCall(httpRequest)
-        currentCoroutineContext().job.invokeOnCompletion { cause ->
-            if (cause != null) call.cancel()
-        }
 
         try {
-            call.execute().use { response ->
+            call.useCancellable { response ->
                 val payload = response.body
                 if (payload == null) {
                     emit(StreamEvent.Failed(context.getString(R.string.empty_server)))

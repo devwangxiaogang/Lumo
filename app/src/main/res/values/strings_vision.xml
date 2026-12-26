@@ -13,7 +13,6 @@
     <string name="voice_persona_interview">技术面试官</string>
     <string name="voice_persona_socratic">苏格拉底导师</string>
     <string name="voice_save_chat">存为对话</string>
-    <string name="voice_saved_banner">通话已沉淀为对话（%1$d 轮）· 查看</string>
     <string name="voice_saved_title">语音通话 · %1$s</string>
 
     <string name="photo_camera_shot">拍照翻译</string>

@@ -23,6 +23,13 @@ class ModelCatalogClient @Inject constructor(
     private val http: OkHttpClient,
     private val json: Json,
 ) {
+    // A slow catalog must not hold up chat, image or translation traffic.
+    private val catalogs = http.newBuilder()
+        .connectionPool(okhttp3.ConnectionPool(2, 15, java.util.concurrent.TimeUnit.SECONDS))
+        .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
     suspend fun fetch(
         provider: ProviderId, apiKey: String, baseUrl: String, strict: Boolean = false,
     ): List<ModelChoice> =
@@ -44,9 +51,9 @@ class ModelCatalogClient @Inject constructor(
                 .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
                 .get()
                 .build()
-            val modelHttp = if (provider == ProviderId.OPENAI) http.newBuilder()
-                .followRedirects(false).followSslRedirects(false).build() else http
-            val raw = modelHttp.newCall(request).execute().use { response ->
+            val modelHttp = if (provider == ProviderId.OPENAI) catalogs.newBuilder()
+                .followRedirects(false).followSslRedirects(false).build() else catalogs
+            val raw = modelHttp.newCall(request).useCancellable { response ->
                 if (!response.isSuccessful) {
                     if (verified) error("Model catalog HTTP ${response.code}")
                     return@withContext provider.modelChoices()
@@ -77,21 +84,21 @@ class ModelCatalogClient @Inject constructor(
     }.getOrDefault(false)
 
     /** 拉取 Google Gemini 原生模型列表并与内置推荐项融合（剔除已废弃的 1.5/2.0/2.5 与非对话模型）。 */
-    private fun fetchGemini(apiKey: String, baseUrl: String, strict: Boolean): List<ModelChoice> {
+    private suspend fun fetchGemini(apiKey: String, baseUrl: String, strict: Boolean): List<ModelChoice> {
         val request = Request.Builder()
             .url(EndpointUrls.models(baseUrl, ProviderId.GEMINI))
             .header("x-goog-api-key", apiKey.trim())
             .get()
             .build()
         val raw = runCatching {
-            http.newCall(request).execute().use { response ->
+            catalogs.newCall(request).useCancellable { response ->
                 if (!response.isSuccessful) {
                     if (strict) error("Gateway model catalog HTTP ${response.code}")
-                    return@use ""
+                    return@useCancellable ""
                 }
                 response.body?.string().orEmpty()
             }
-        }.getOrElse { if (strict) throw it else "" }
+        }.getOrElse { if (strict || it is kotlinx.coroutines.CancellationException) throw it else "" }
         if (raw.isBlank()) {
             if (strict) error("Empty gateway model catalog")
             return ProviderId.GEMINI.modelChoices()

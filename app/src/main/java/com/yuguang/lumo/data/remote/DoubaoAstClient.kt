@@ -80,8 +80,7 @@ class DoubaoAstClient @Inject constructor(
                 .also { DoubaoSpeechHeaders.applyAuth(it, apiKey, appId, accessToken) }
         check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
         val request = requestBuilder.build()
-        val client = if (gateway.enabled) http.newBuilder().followRedirects(false).followSslRedirects(false)
-            .retryOnConnectionFailure(false).build() else http
+        val client = if (gateway.enabled) speechGateway.speechHttp else http
         val trace = if (gateway.enabled) speechGateway.astTrace.begin(gateway.revision) else null
         val socket = client.newWebSocket(
             request,

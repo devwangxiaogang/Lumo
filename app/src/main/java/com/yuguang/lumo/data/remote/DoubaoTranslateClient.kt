@@ -30,6 +30,12 @@ class DoubaoTranslateClient @Inject constructor(
     private val http: OkHttpClient,
     private val json: Json,
 ) {
+    private val shortRequests = http.newBuilder()
+        .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(18, java.util.concurrent.TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
     suspend fun translate(
         apiKey: String,
         baseUrl: String,
@@ -77,7 +83,8 @@ class DoubaoTranslateClient @Inject constructor(
             .header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON))
             .build()
-        http.newCall(request).execute().use { response ->
+        val transport = if (text.length <= 256) shortRequests else http
+        transport.newCall(request).useCancellable { response ->
             val raw = response.body?.string().orEmpty()
             val root = runCatching { json.parseToJsonElement(raw) }.getOrNull()
             if (!response.isSuccessful) {

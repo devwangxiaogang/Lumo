@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -22,14 +24,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.TextButton
-import com.yuguang.lumo.domain.voice.VoicePersonaId
-import com.yuguang.lumo.ui.camera.CameraEyePreview
-import com.yuguang.lumo.ui.camera.rememberCameraEyeController
-import com.yuguang.lumo.ui.components.GlassChip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,11 +42,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,32 +62,41 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -96,22 +105,23 @@ import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.yuguang.lumo.R
 import com.yuguang.lumo.domain.model.VoiceChoice
-import com.yuguang.lumo.ui.backdrop.BackdropHost
+import com.yuguang.lumo.domain.voice.VoicePersonaId
+import com.yuguang.lumo.ui.camera.CameraEyePreview
+import com.yuguang.lumo.ui.camera.rememberCameraEyeController
 import com.yuguang.lumo.ui.chat.SpeechInput
 import com.yuguang.lumo.ui.chat.VoicePhase
 import com.yuguang.lumo.ui.components.glass
-import com.yuguang.lumo.ui.theme.LocalSkin
 import com.yuguang.lumo.ui.theme.AiColors
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
-import com.yuguang.lumo.ui.theme.LumoIcons
 import com.yuguang.lumo.ui.theme.LocalMotionEnabled
-import com.yuguang.lumo.ui.theme.Skin
+import com.yuguang.lumo.ui.theme.LocalSkin
+import com.yuguang.lumo.ui.theme.LumoIcons
 import com.yuguang.lumo.ui.theme.LumoType
-import com.yuguang.lumo.ui.theme.Scene
-import com.yuguang.lumo.ui.theme.SceneryCatalog
+import com.yuguang.lumo.ui.theme.Skin
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
+import kotlinx.coroutines.launch
 
 /** 语音页配色随主题切换：浅色暖白 + 靛紫光晕，深色深空蓝 + 靛紫光晕。 */
 private data class VoicePalette(
@@ -249,12 +259,20 @@ fun VoiceChatScreen(
     var voicePhase by remember { mutableStateOf(VoicePhase.Idle) }
     var localError by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var showRoles by remember { mutableStateOf(false) }
+    var reviewHidden by rememberSaveable { mutableStateOf(false) }
+    val reviewing = !state.connected && !state.connecting && !reviewHidden && state.turns.isNotEmpty()
+    val startCall = {
+        localError = null
+        reviewHidden = false
+        viewModel.startSession()
+    }
     var showTextInput by remember { mutableStateOf(false) }
     var heldStaged by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(gatewayMode, gatewayMicBlocked, speechCheck?.busy) {
         if (gatewayMode && gatewayMicBlocked && speechCheck?.busy != true) showTextInput = true
     }
-    val listState = rememberLazyListState()
+    var largeText by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -297,9 +315,24 @@ fun VoiceChatScreen(
         onDispose { viewModel.attachFrameCapturer(null) }
     }
     DisposableEffect(speech) {
-        onDispose { speech.destroy() }
+        onDispose {
+            viewModel.cancelHold()
+            speech.destroy()
+        }
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+        when (heldStaged) {
+            false -> viewModel.cancelHold()
+            true -> {
+                speech.destroy()
+                voicePhase = VoicePhase.Idle
+            }
+            null -> Unit
+        }
+        heldStaged = null
     }
     LaunchedEffect(gatewayRevision, gatewayMicBlocked, state.connected) {
+        if (!state.connected) localError = null
         if (gatewayMicBlocked || !state.connected || heldStaged != null) {
             speech.destroy()
             if (heldStaged == false) viewModel.cancelHold()
@@ -308,26 +341,21 @@ fun VoiceChatScreen(
         }
     }
     val speakingNow = state.holding || state.speaking || voicePhase == VoicePhase.Listening
+    val motion = LocalMotionEnabled.current
     val level by animateFloatAsState(
         targetValue = state.amplitude,
-        animationSpec = tween(120),
+        animationSpec = tween(if (motion) 120 else 0),
         label = "voiceLevel",
     )
     BackHandler {
         when {
             showTextInput -> showTextInput = false
-            state.connected || state.connecting -> viewModel.stopSession()
+            state.connected || state.connecting -> viewModel.hangUp()
+            reviewing -> reviewHidden = true
             else -> onBack()
         }
     }
-    LaunchedEffect(state.userText, state.assistantText, state.partialUserText, state.error) {
-        val last = listState.layoutInfo.totalItemsCount - 1
-        if (last >= 0) listState.animateScrollToItem(last)
-    }
-
-    // 语音页固定在「青绿」：八张里画面最完整的一张，绢纹不糊；再自己压一层薄墨，
-    // 让宣纸光球浮在山水之上，而不是和褐色绢纹糊在一起。
-    // 固定一幅最有沉浸感的景：山水用青绿，弧光用天文塔。路由取景另走 forRoute，互不影响。
+    // 保持待机、通话和回看时的背景与主控位置一致。
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
@@ -357,403 +385,185 @@ fun VoiceChatScreen(
                 .imePadding()
                 .padding(horizontal = 18.dp),
         ) {
-            // 顶栏：标题 + 状态 + 灵瞳 + 结束
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 标题垫一小片玻璃：山水换到青绿之后画面更满，字直接压上去会花。
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .glass(shape = RoundedCornerShape(12.dp), level = 0.9f)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.voice_chat_title),
-                            color = palette.text,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
-                StatusChip(connected = state.connected, connecting = state.connecting, palette = palette)
-                if (state.connected) {
-                    IconButton(onClick = toggleEye, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            LumoIcons.Camera,
-                            contentDescription = stringResource(
-                                if (state.visionEyeEnabled) R.string.vision_eye_on else R.string.vision_eye_off,
-                            ),
-                            tint = if (state.visionEyeEnabled) palette.gold else palette.textDim,
-                        )
-                    }
-                    IconButton(onClick = viewModel::stopSession, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            LumoIcons.Stop,
-                            contentDescription = stringResource(R.string.voice_stop),
-                            tint = palette.accent.copy(alpha = 0.85f),
-                        )
-                    }
-                }
-            }
-
-            // 通话结束后自动沉淀为对话的快捷横幅
-            if (state.savingTranscript) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(vertical = 8.dp),
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text(stringResource(R.string.voice_saving_transcript), color = palette.textDim, fontSize = 13.sp)
-                }
-            }
+            CompactCallHeader(
+                state = state, phase = voicePhase, palette = palette, active = speakingNow, level = level,
+                reviewing = reviewing, toggleCamera = toggleEye, settings = { showSettings = true },
+                save = { viewModel.saveTranscriptNow(openChat = false) },
+                openSaved = { state.savedConversationId?.let(onOpenChat) },
+                dismissReview = { reviewHidden = true; viewModel.clearSavedBanner() },
+                hangUp = viewModel::hangUp,
+            )
+            Spacer(Modifier.height(6.dp))
             if (state.transcriptSaveFailed && !state.savingTranscript) {
                 com.yuguang.lumo.ui.components.ErrorCard(
                     message = stringResource(R.string.voice_transcript_save_failed),
                     onRetry = { viewModel.saveTranscriptNow(openChat = false) },
                 )
             }
-            val savedId = state.savedConversationId
-            if (!state.connected && !state.savingTranscript && !state.transcriptSaveFailed && savedId != null) {
-                Row(
+            if (state.connected && state.visionEyeEnabled) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 10.dp)
-                        .glass(shape = RoundedCornerShape(14.dp), level = 0.92f)
-                        .border(1.dp, palette.gold.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                        .clickable {
-                            viewModel.clearSavedBanner()
-                            onOpenChat(savedId)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .height(if (showTextInput) 96.dp else 144.dp)
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.5.dp, palette.gold.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
                 ) {
-                    Text(
-                        stringResource(R.string.voice_saved_banner, state.savedTurnCount.coerceAtLeast(1)),
-                        color = palette.text,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
+                    CameraEyePreview(
+                        controller = cameraController,
+                        frontLens = state.lensFront,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    Icon(LumoIcons.ChevronRight, contentDescription = null, tint = palette.gold, modifier = Modifier.size(16.dp))
-                }
-            }
-
-            if (!state.connected) {
-                Spacer(Modifier.weight(1f))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    VoiceOrb(active = false, connected = false, size = 148.dp, amplitude = level, palette = palette)
-                    Spacer(Modifier.height(18.dp))
-                    // 两行说明放在宣纸玻璃上：淡背景被加强后，直接压山水读不清。
-                    Column(
+                    Row(
                         modifier = Modifier
-                            .glass(shape = RoundedCornerShape(20.dp), level = 0.9f)
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .glass(shape = CircleShape, level = 0.85f)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        Box(Modifier.size(7.dp).background(palette.accent, CircleShape))
                         Text(
-                            stringResource(R.string.voice_idle_title),
+                            stringResource(if (cameraController.frameReady) R.string.vision_eye_live else R.string.vision_preparing_camera),
                             color = palette.text,
-                            fontSize = 19.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            stringResource(R.string.voice_idle_subtitle),
-                            color = palette.textDim,
-                            fontSize = 12.sp,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        // 开始之前就把链路写清楚：这台机器是实时语音还是免费逐轮。
-                        VoiceEnginePill(state = state, palette = palette, onClick = { showSettings = true })
                     }
-                    Spacer(Modifier.height(12.dp))
-                    // 语音剧场角色预设条
-                    VoicePersonaRow(
-                        selected = state.persona,
-                        onSelect = viewModel::selectPersona,
-                    )
+                    IconButton(
+                        onClick = viewModel::flipLens,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .glass(shape = CircleShape, level = 0.85f)
+                            .size(34.dp),
+                    ) {
+                        Icon(
+                            LumoIcons.FlipCamera,
+                            contentDescription = stringResource(R.string.vision_eye_flip),
+                            tint = palette.text,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
-                (state.error ?: localError)?.let { error ->
-                    Spacer(Modifier.height(14.dp))
-                    com.yuguang.lumo.ui.components.ErrorCard(
-                        message = error,
-                        onRetry = {
-                            localError = null
-                            viewModel.startSession()
-                        },
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                StartButton(connecting = state.connecting, saving = state.savingTranscript, palette = palette) { viewModel.startSession() }
-                Spacer(Modifier.height(12.dp))
-                QuickChips(
-                    state = state,
-                    palette = palette,
-                    showTyping = false,
-                    onOpenSettings = { showSettings = true },
-                    onToggleText = { showTextInput = !showTextInput },
+                Text(
+                    stringResource(R.string.vision_frame_send_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textDim,
                 )
-            } else {
-                Spacer(Modifier.height(6.dp))
-                // 语光灵瞳：实时相机取景框
-                if (state.visionEyeEnabled) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(168.dp)
-                            .padding(bottom = 8.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .border(1.5.dp, palette.gold.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
-                    ) {
-                        CameraEyePreview(
-                            controller = cameraController,
-                            frontLens = state.lensFront,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
-                                .glass(shape = CircleShape, level = 0.85f)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(Modifier.size(7.dp).background(palette.accent, CircleShape))
-                            Text(
-                                stringResource(if (cameraController.frameReady) R.string.vision_eye_live else R.string.vision_preparing_camera),
-                                color = palette.text,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                        IconButton(
-                            onClick = viewModel::flipLens,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(6.dp)
-                                .glass(shape = CircleShape, level = 0.85f)
-                                .size(34.dp),
-                        ) {
-                            Icon(
-                                LumoIcons.FlipCamera,
-                                contentDescription = stringResource(R.string.vision_eye_flip),
-                                tint = palette.text,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        stringResource(R.string.vision_frame_send_notice),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textDim,
-                    )
-                }
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    VoiceOrb(
-                        active = speakingNow,
-                        connected = true,
-                        size = if (state.visionEyeEnabled) 64.dp else 96.dp,
-                        amplitude = level,
+            }
+            val error = state.error ?: localError
+            val displayMessages = (state.connected || reviewing) &&
+                (state.turns.isNotEmpty() || state.partialUserText.isNotBlank() || state.partialAnswer.isNotBlank())
+            Crossfade(
+                targetState = displayMessages,
+                animationSpec = tween(if (motion) 210 else 0),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "voice-content",
+            ) { reading ->
+                if (reading) {
+                    CallTranscript(
+                        modifier = Modifier.fillMaxSize(),
+                        state = state,
                         palette = palette,
+                        largeText = largeText,
+                        error = error,
+                        onRetry = if (error == noFrameText && state.visionEyeEnabled && input.isNotBlank()) {
+                            { if (viewModel.sendText(input)) { input = ""; localError = null } }
+                        } else null,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Column(
-                        modifier = Modifier
-                            .glass(shape = RoundedCornerShape(18.dp), level = 0.9f)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            statusText(state, voicePhase),
-                            color = palette.text,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                stringResource(R.string.voice_duration, formatDuration(state.durationSec)),
-                                color = palette.textDim,
-                                fontSize = 12.sp,
-                            )
-                            if (state.turnCount > 0) {
-                                TextButton(
-                                    onClick = { viewModel.saveTranscriptNow() },
-                                    enabled = !state.savingTranscript,
-                                    modifier = Modifier.heightIn(min = 28.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.voice_save_chat),
-                                        fontSize = 11.sp,
-                                        color = palette.gold,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                        VoiceEnginePill(
-                            state = state,
-                            palette = palette,
-                            onClick = { showSettings = true },
-                            compact = true,
-                        )
-                    }
-                }
-                if (state.freeTier) {
-                    // 免费档常驻一行说明：逐轮对话 + 无端到端实时，避免被误当成卡顿。
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .glass(shape = RoundedCornerShape(14.dp), level = 0.9f),
-                    ) {
-                        Text(
-                            stringResource(R.string.free_voice_hint),
-                            color = palette.celadon,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                } else if (state.fallback) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .glass(shape = RoundedCornerShape(14.dp), level = 0.9f),
-                    ) {
-                        Text(
-                            stringResource(R.string.voice_fallback_hint),
-                            color = palette.gold,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val blank = state.userText.isBlank() && state.assistantText.isBlank() &&
-                        state.partialUserText.isBlank() && !state.connecting && !state.holding &&
-                        !state.speaking && voicePhase == VoicePhase.Idle
-                    if (blank) {
-                        item {
-                            Text(
-                                stringResource(R.string.voice_hold_hint_short),
-                                color = palette.textDim,
-                                fontSize = 13.sp,
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            VoiceWelcome(
+                                state = state, phase = voicePhase, palette = palette, largeText = largeText, level = level,
+                                openRoles = { showRoles = true }, settings = { showSettings = true },
                             )
                         }
-                    }
-                    if (state.userText.isNotBlank()) {
-                        item { Bubble(stringResource(R.string.voice_you), state.userText, mine = true, palette = palette) }
-                    }
-                    if (state.partialUserText.isNotBlank()) {
-                        item {
-                            Bubble(
-                                stringResource(R.string.voice_you),
-                                state.partialUserText,
-                                mine = true,
-                                streaming = true,
-                                palette = palette,
-                            )
-                        }
-                    }
-                    if (state.assistantText.isNotBlank()) {
-                        item { Bubble(stringResource(R.string.voice_assistant), state.assistantText, mine = false, streaming = state.speaking, palette = palette) }
-                    }
-                    if (state.connecting) {
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.voice_connecting), color = palette.textDim, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                    val error = state.error ?: localError
-                    if (error != null) {
-                        item {
+                        if (error != null) {
                             com.yuguang.lumo.ui.components.ErrorCard(
                                 message = error,
-                                onRetry = if (error == noFrameText && state.visionEyeEnabled && input.isNotBlank()) {
-                                    { if (viewModel.sendText(input)) { input = ""; localError = null } }
-                                } else null,
+                                onRetry = when {
+                                    !state.connected -> startCall
+                                    error == noFrameText && state.visionEyeEnabled && input.isNotBlank() -> {
+                                        { if (viewModel.sendText(input)) { input = ""; localError = null } }
+                                    }
+                                    else -> null
+                                },
                             )
                         }
                     }
-                    item { Spacer(Modifier.height(2.dp)) }
                 }
-                Waveform(active = speakingNow, amplitude = level, palette = palette)
-                if (showTextInput) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = {
-                            Text(
-                                stringResource(if (state.fallback) R.string.voice_type_hint else R.string.voice_greeting_hint),
-                                color = palette.textDim,
-                                fontSize = 13.sp,
-                            )
-                        },
-                        maxLines = 2,
-                        shape = RoundedCornerShape(20.dp),
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                if (input.isNotBlank()) {
-                                    if (viewModel.sendText(input)) input = ""
-                                }
-                            },
-                        ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = palette.text,
-                            unfocusedTextColor = palette.text,
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = palette.border,
-                            cursorColor = palette.accent,
-                        ),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = {
-                                    if (viewModel.sendText(input)) input = ""
-                                },
-                                enabled = input.isNotBlank(),
-                            ) {
-                                Icon(LumoIcons.Send, contentDescription = stringResource(R.string.send), tint = palette.accent)
+            }
+            if (showTextInput) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            stringResource(when {
+                                !state.connected -> R.string.voice_draft_hint
+                                state.fallback -> R.string.voice_type_hint
+                                else -> R.string.voice_greeting_hint
+                            }),
+                            color = palette.textDim,
+                            fontSize = 13.sp,
+                        )
+                    },
+                    maxLines = 2,
+                    shape = RoundedCornerShape(20.dp),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (state.connected && input.isNotBlank()) {
+                                if (viewModel.sendText(input)) input = ""
                             }
                         },
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = palette.text,
+                        unfocusedTextColor = palette.text,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.border,
+                        cursorColor = palette.accent,
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                if (viewModel.sendText(input)) input = ""
+                            },
+                            enabled = state.connected && input.isNotBlank(),
+                        ) {
+                            Icon(LumoIcons.Send, contentDescription = stringResource(R.string.send), tint = palette.accent)
+                        }
+                    },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = { showTextInput = !showTextInput },
+                    modifier = Modifier.size(48.dp).background(palette.card, CircleShape),
+                ) {
+                    Icon(
+                        if (showTextInput) LumoIcons.Close else LumoIcons.Keyboard,
+                        contentDescription = stringResource(if (showTextInput) R.string.voice_hide_typing else R.string.voice_typing),
+                        tint = palette.text,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                HoldButton(
+                CallButton(
+                    modifier = Modifier.weight(1f),
+                    connected = state.connected,
+                    connecting = state.connecting,
+                    saving = state.savingTranscript,
+                    preparing = state.holding && !state.micReady,
+                    onStart = startCall,
                     listening = state.holding || voicePhase == VoicePhase.Listening,
                     recognizing = voicePhase == VoicePhase.Recognizing,
                     palette = palette,
@@ -761,66 +571,74 @@ fun VoiceChatScreen(
                         if (gatewayMicBlocked) {
                             if (speechCheck?.busy == false) speechCheck.retry()
                             localError = gatewaySpeechMessage
-                            if (speechCheck?.busy != true) showTextInput = true
+                            showTextInput = true
                             false
                         } else if (!state.connected || voicePhase == VoicePhase.Recognizing) {
                             false
                         } else {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (!granted) {
-                            permission.launch(Manifest.permission.RECORD_AUDIO)
-                            false
-                        } else {
-                            localError = null
-                            val staged = state.fallback || state.visionEyeEnabled
-                            val started = if (staged) { speech.start(""); true } else viewModel.pressStart()
-                            if (started) heldStaged = staged
-                            started
-                        }
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                permission.launch(Manifest.permission.RECORD_AUDIO)
+                                false
+                            } else {
+                                localError = null
+                                val staged = state.fallback || state.visionEyeEnabled
+                                val started = if (staged) { speech.start(""); true } else viewModel.pressStart()
+                                if (started) heldStaged = staged
+                                started
+                            }
                         }
                     },
-                    onRelease = {
+                    onRelease = { released ->
                         when (heldStaged) {
-                            true -> speech.stop()
-                            false -> viewModel.pressEnd()
+                            true -> if (released) speech.stop() else speech.destroy()
+                            false -> if (released) viewModel.pressEnd() else viewModel.cancelHold()
                             null -> Unit
                         }
                         heldStaged = null
                     },
                 )
-                Text(
-                    if (gatewayMicBlocked) gatewaySpeechMessage else stringResource(
-                        if (state.holding || voicePhase == VoicePhase.Listening) R.string.voice_hold_hint
-                        else R.string.voice_interrupt_hint,
-                    ),
-                    color = palette.textDim,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                Spacer(Modifier.height(10.dp))
-                QuickChips(
-                    state = state,
-                    palette = palette,
-                    showTyping = true,
-                    onOpenSettings = { showSettings = true },
-                    onToggleText = { showTextInput = !showTextInput },
-                )
+                val sizeAction = stringResource(if (largeText) R.string.voice_normal_text else R.string.voice_large_text)
+                IconButton(
+                    onClick = { largeText = !largeText },
+                    modifier = Modifier.size(48.dp)
+                        .background(if (largeText) palette.accentDeep else palette.card, CircleShape)
+                        .semantics { contentDescription = sizeAction },
+                ) {
+                    Text("Aa", fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                        color = if (largeText) Color.White else palette.text)
+                }
+            }
+            if (gatewayMicBlocked && state.connected) {
+                Text(gatewaySpeechMessage, color = palette.textDim, fontSize = 12.sp,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center)
             }
             Spacer(Modifier.height(12.dp))
         }
     }
 
+    if (showRoles && !state.connected && !state.connecting) {
+        VoiceRoleSheet(
+            state = state, palette = palette,
+            onSelect = { viewModel.selectPersona(it); showRoles = false },
+            onDismiss = { showRoles = false },
+        )
+    }
     if (showSettings) {
         VoiceSettingsSheet(
+            recoveryEnabled = state.recoveryEnabled,
+            showRecovery = gatewayMode && !state.freeTier,
+            onRecovery = viewModel::setRecovery,
             voice = state.voice,
             speed = state.speed,
             connected = state.connected,
+            engine = when {
+                state.freeTier -> R.string.voice_engine_free
+                state.fallback -> R.string.voice_engine_staged
+                else -> R.string.voice_engine_realtime
+            },
             palette = palette,
             onVoice = viewModel::setVoice,
             onSpeed = viewModel::setSpeed,
@@ -830,41 +648,6 @@ fun VoiceChatScreen(
     }
 }
 
-@Composable
-private fun StatusChip(connected: Boolean, connecting: Boolean, palette: VoicePalette) {
-    val dot = when {
-        connected -> palette.online
-        connecting -> palette.gold
-        else -> palette.textDim
-    }
-    val bg = when {
-        connected -> palette.online.copy(alpha = 0.14f)
-        connecting -> palette.gold.copy(alpha = 0.16f)
-        else -> palette.cardSoft
-    }
-    val label = when {
-        connected -> stringResource(R.string.voice_status_connected)
-        connecting -> stringResource(R.string.voice_status_connecting)
-        else -> stringResource(R.string.voice_status_offline)
-    }
-    Box(Modifier.glass(shape = CircleShape, level = 0.9f).background(bg, CircleShape)) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(6.dp).background(dot, CircleShape))
-            Spacer(Modifier.width(6.dp))
-            Text(label, color = dot, fontSize = 11.sp)
-        }
-    }
-}
-
-/**
- * 引擎行：这一页到底走哪条链路，一眼能看出来，点开是语音设置。
- *
- * 三档文案分开写，是因为它们的体验差得很远（实时 / 逐轮 / 分步），
- * 用「豆包」一个词盖住反而让人以为是卡了。
- */
 @Composable
 private fun VoiceEnginePill(
     state: VoiceChatUiState,
@@ -916,14 +699,14 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
         AppleLiquidOrb(active = active, connected = connected, size = size, amplitude = amplitude, motion = motion, palette = palette)
         return
     }
-    val transition = rememberInfiniteTransition(label = "orb")
-    val pulse by transition.animateFloat(
+    val transition = if (motion && connected) rememberInfiniteTransition(label = "orb") else null
+    val pulse = transition?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(animation = tween(1400), repeatMode = RepeatMode.Restart),
         label = "pulse",
     )
-    val barPhase by transition.animateFloat(
+    val barPhase = transition?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(animation = tween(1100, easing = LinearEasing), repeatMode = RepeatMode.Restart),
@@ -934,7 +717,7 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val r = this.size.minDimension / 2f
-            val drift = if (motion) pulse else 0.5f
+            val drift = pulse?.value ?: 0.5f
             // 外圈呼吸光晕：石青 12% 起，只在发声时更亮 —— 不抢宣纸盘的墨。
             val glow = if (active && connected) {
                 0.12f + 0.10f * (1f - drift) + 0.10f * amplitude
@@ -951,7 +734,7 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
             val bars = 9
             val centerY = this.size.height * 0.67f
             for (i in 0 until bars) {
-                val phase = if (motion) barPhase * 2f * PI.toFloat() + i * 0.9f else i * 0.9f
+                val phase = (barPhase?.value ?: 0f) * 2f * PI.toFloat() + i * 0.9f
                 val wave = abs(sin(phase))
                 val energy = if (active) (0.45f + amplitude * 1.8f) else 0.9f
                 val h = r * (0.07f + 0.19f * wave) * energy
@@ -964,7 +747,7 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
                 )
             }
         }
-        Text(
+        if (size >= 60.dp) Text(
             stringResource(R.string.voice_assistant),
             color = palette.discInk.copy(alpha = 0.92f),
             style = LumoType.poem.copy(fontSize = if (size > 120.dp) 21.sp else 15.sp),
@@ -988,8 +771,8 @@ half4 main(float2 fragCoord) {
     float wobble = sin(angle * 3.0 + uTime * 1.4) * 0.035 * uEnergy
                  + cos(angle * 2.0 - uTime * 1.1) * 0.025 * uEnergy;
     float r = 0.68 + wobble;
-    float sphere = smoothstep(r + 0.06, r - 0.04, d);
-    float halo = smoothstep(1.02, 0.42, d) * (0.28 + 0.22 * uEnergy);
+    float sphere = 1.0 - smoothstep(r - 0.04, r + 0.06, d);
+    float halo = (1.0 - smoothstep(0.42, 1.02, d)) * (0.28 + 0.22 * uEnergy);
 
     float w1 = 0.5 + 0.5 * sin(uv.x * 2.6 + uTime * 1.3 + cos(uv.y * 2.2 - uTime * 0.9));
     float w2 = 0.5 + 0.5 * cos(uv.y * 2.9 - uTime * 1.0 + sin(uv.x * 2.1 + uTime * 1.2));
@@ -997,7 +780,7 @@ half4 main(float2 fragCoord) {
     col = mix(col, uColorC.rgb, w2 * 0.72);
 
     // 顶部柔和镜面高光
-    float spec = smoothstep(0.65, 0.0, length(uv - float2(-0.18, -0.22))) * 0.48;
+    float spec = (1.0 - smoothstep(0.0, 0.65, length(uv - float2(-0.18, -0.22)))) * 0.48;
     col = col + spec;
 
     float alpha = clamp(sphere + halo * (1.0 - sphere), 0.0, 1.0);
@@ -1014,9 +797,8 @@ private fun AppleLiquidOrb(
     motion: Boolean,
     palette: VoicePalette,
 ) {
-    val transition = rememberInfiniteTransition(label = "appleOrb")
-    val phase = if (motion) {
-        transition.animateFloat(
+    val phase = if (motion && connected) {
+        rememberInfiniteTransition(label = "appleOrb").animateFloat(
             initialValue = 0f,
             targetValue = 6.2831855f,
             animationSpec = infiniteRepeatable(animation = tween(6400, easing = LinearEasing), repeatMode = RepeatMode.Restart),
@@ -1030,8 +812,10 @@ private fun AppleLiquidOrb(
         else -> 0.28f
     }
 
-    if (android.os.Build.VERSION.SDK_INT >= 33) {
-        val shader = remember { android.graphics.RuntimeShader(APPLE_ORB_AGSL) }
+    val shader = if (android.os.Build.VERSION.SDK_INT >= 33) {
+        remember { runCatching { android.graphics.RuntimeShader(APPLE_ORB_AGSL) }.getOrNull() }
+    } else null
+    if (android.os.Build.VERSION.SDK_INT >= 33 && shader != null) {
         val brush = remember(shader) { androidx.compose.ui.graphics.ShaderBrush(shader) }
         Box(
             modifier = Modifier
@@ -1086,32 +870,347 @@ private fun AppleLiquidOrb(
 }
 
 @Composable
-private fun Waveform(active: Boolean, amplitude: Float, palette: VoicePalette) {
-    val transition = rememberInfiniteTransition(label = "wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(animation = tween(1300, easing = LinearEasing), repeatMode = RepeatMode.Restart),
-        label = "phase",
-    )
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(38.dp),
+private fun CompactCallHeader(
+    state: VoiceChatUiState,
+    phase: VoicePhase,
+    palette: VoicePalette,
+    active: Boolean,
+    level: Float,
+    reviewing: Boolean,
+    toggleCamera: () -> Unit,
+    settings: () -> Unit,
+    save: () -> Unit,
+    openSaved: () -> Unit,
+    dismissReview: () -> Unit,
+    hangUp: () -> Unit,
+) {
+    val busy = active || state.waitingForAnswer || phase == VoicePhase.Recognizing
+    val saved = state.turns.isNotEmpty() && state.savedTurnCount == state.turns.size && !state.transcriptSaveFailed
+    val title = when {
+        reviewing -> stringResource(R.string.voice_last_call)
+        state.recovering -> stringResource(R.string.voice_recovering)
+        state.connected && busy && (state.turns.isNotEmpty() || state.partialUserText.isNotBlank() ||
+            state.partialAnswer.isNotBlank() || state.error != null) -> statusText(state, phase)
+        state.connected && state.freeTier -> stringResource(R.string.voice_mode_free)
+        state.connected && state.fallback -> stringResource(R.string.voice_mode_staged)
+        else -> stringResource(R.string.voice_chat_title)
+    }
+    val status = when {
+        state.connected -> R.string.voice_status_connected
+        state.connecting -> R.string.voice_status_connecting
+        reviewing -> R.string.voice_call_ended
+        else -> R.string.voice_status_offline
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        val count = 30
-        val gap = size.width / count
-        for (i in 0 until count) {
-            val wave = abs(sin(phase * 2f * PI.toFloat() + i * 0.55f))
-            val amp = if (active) (0.10f + 0.90f * wave) * (0.45f + amplitude * 1.6f) else 0.08f + 0.10f * wave
-            val h = size.height * amp
-            drawRoundRect(
-                // 波形改用墨线：不再是一种「品牌色」，而是画在宣纸上的一道笔痕。
-                color = palette.text.copy(alpha = if (active) 0.82f else 0.26f),
-                topLeft = Offset(i * gap + gap * 0.2f, (size.height - h) / 2f),
-                size = androidx.compose.ui.geometry.Size(gap * 0.6f, h),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(gap * 0.3f),
+        VoiceOrb(active, connected = state.connected, size = 44.dp, amplitude = level, palette = palette)
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f)) {
+            VoiceFadeText(title, palette.text, 16)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                val dot = when {
+                    state.connected -> palette.online
+                    state.connecting -> palette.gold
+                    else -> palette.textDim
+                }
+                Box(Modifier.size(6.dp).background(dot, CircleShape))
+                Text(stringResource(status), color = palette.textDim, fontSize = 12.sp, maxLines = 1)
+                if (state.connected) {
+                    Text(formatDuration(state.durationSec), color = palette.textDim, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+        }
+        if (state.connected && state.turns.isNotEmpty()) {
+            IconButton(onClick = save, enabled = !state.savingTranscript && !saved, modifier = Modifier.size(42.dp)) {
+                Icon(
+                    if (saved) LumoIcons.Check else LumoIcons.Archive,
+                    contentDescription = stringResource(if (saved) R.string.voice_saved_short else R.string.voice_save_chat),
+                    tint = if (saved) palette.online else palette.text,
+                )
+            }
+        }
+        if (reviewing && state.savedConversationId != null && !state.savingTranscript) {
+            TextButton(onClick = openSaved, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(stringResource(R.string.voice_view_saved), color = palette.accent, fontSize = 14.sp, maxLines = 1)
+            }
+        }
+        if (state.connected) {
+            IconButton(onClick = toggleCamera, modifier = Modifier.size(42.dp)) {
+                Icon(
+                    LumoIcons.Camera,
+                    contentDescription = stringResource(if (state.visionEyeEnabled) R.string.vision_eye_on else R.string.vision_eye_off),
+                    tint = if (state.visionEyeEnabled) palette.accent else palette.text,
+                )
+            }
+        }
+        IconButton(onClick = settings, modifier = Modifier.size(42.dp)) {
+            Icon(LumoIcons.Settings, contentDescription = stringResource(R.string.voice_settings_title), tint = palette.text)
+        }
+        when {
+            state.connected || state.connecting -> IconButton(
+                onClick = hangUp,
+                modifier = Modifier.size(42.dp).background(MaterialTheme.colorScheme.errorContainer, CircleShape),
+            ) {
+                Icon(LumoIcons.Stop, contentDescription = stringResource(R.string.voice_stop), tint = MaterialTheme.colorScheme.onErrorContainer)
+            }
+            reviewing -> IconButton(onClick = dismissReview, modifier = Modifier.size(42.dp)) {
+                Icon(LumoIcons.Close, contentDescription = stringResource(R.string.voice_close_review), tint = palette.text)
+            }
+            else -> Spacer(Modifier.width(42.dp))
+        }
+    }
+}
+
+@Composable
+private fun VoiceFadeText(value: String, color: Color, size: Int, centered: Boolean = false) {
+    val duration = if (LocalMotionEnabled.current) 155 else 0
+    Crossfade(targetState = value, animationSpec = tween(duration), label = "voice-phase",
+        modifier = Modifier.fillMaxWidth()) { label ->
+        Text(
+            label, color = color, fontSize = size.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+        )
+    }
+}
+
+private fun personaLabel(persona: VoicePersonaId): Int = when (persona) {
+    VoicePersonaId.DEFAULT -> R.string.voice_persona_default
+    VoicePersonaId.ENGLISH_COACH -> R.string.voice_persona_english
+    VoicePersonaId.TECH_INTERVIEWER -> R.string.voice_persona_interview
+    VoicePersonaId.SOCRATIC_MENTOR -> R.string.voice_persona_socratic
+}
+
+@Composable
+private fun VoiceWelcome(
+    state: VoiceChatUiState,
+    phase: VoicePhase,
+    palette: VoicePalette,
+    largeText: Boolean,
+    level: Float,
+    openRoles: () -> Unit,
+    settings: () -> Unit,
+) {
+    val hearing = state.holding || phase == VoicePhase.Listening
+    val preparing = state.holding && !state.micReady
+    val headline = when {
+        state.connecting -> R.string.voice_connecting
+        !state.connected -> R.string.voice_idle_title
+        preparing -> R.string.voice_mic_start
+        hearing -> R.string.voice_listening
+        state.recovering -> R.string.voice_recovering
+        state.waitingForAnswer -> R.string.voice_waiting_answer
+        state.speaking -> R.string.voice_speaking
+        phase == VoicePhase.Recognizing -> R.string.recognizing
+        else -> R.string.voice_call_ready
+    }
+    val detail = when {
+        state.connecting -> R.string.voice_lobby_connecting
+        !state.connected -> R.string.voice_idle_subtitle
+        preparing -> R.string.voice_mic_start_hint
+        hearing -> R.string.voice_ready_to_release
+        state.waitingForAnswer || state.speaking -> R.string.voice_interrupt_hint
+        else -> R.string.voice_hold_hint_short
+    }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val tight = maxHeight < 300.dp
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (!tight) {
+                VoiceRibbon(
+                    state = state, hearing = hearing, palette = palette, level = level,
+                    modifier = Modifier.fillMaxWidth().height(138.dp),
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+            VoiceFadeText(stringResource(headline), palette.text, if (largeText) 26 else 23, centered = true)
+            Spacer(Modifier.height(9.dp))
+            Text(
+                stringResource(detail),
+                color = palette.textDim, fontSize = if (largeText) 16.sp else 14.sp,
+                textAlign = TextAlign.Center, lineHeight = 22.sp,
+                modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 44.dp),
             )
+            if (!tight) {
+                Spacer(Modifier.height(13.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    val canSelect = !state.connected && !state.connecting
+                    Row(
+                        Modifier.glass(CircleShape, level = 0.9f).clip(CircleShape)
+                            .clickable(enabled = canSelect, onClick = openRoles)
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(LumoIcons.Person, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
+                        Text(stringResource(personaLabel(state.persona)), color = palette.text, fontSize = 14.sp)
+                        Icon(
+                            if (canSelect) LumoIcons.ChevronDown else LumoIcons.Check,
+                            contentDescription = null, tint = if (canSelect) palette.textDim else palette.online,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Row(
+                        Modifier.glass(CircleShape, level = 0.9f).clip(CircleShape)
+                            .clickable(onClick = settings)
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(LumoIcons.Voice, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
+                        Text(stringResource(state.voice.labelRes), color = palette.text, fontSize = 14.sp)
+                        Icon(LumoIcons.ChevronDown, contentDescription = null, tint = palette.textDim, modifier = Modifier.size(14.dp))
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                VoiceEnginePill(state = state, palette = palette, onClick = settings, compact = true)
+            }
+        }
+    }
+}
+
+/** Stays still at rest and responds to the real input/output level, not a second perpetual animation. */
+@Composable
+private fun VoiceRibbon(
+    state: VoiceChatUiState,
+    hearing: Boolean,
+    palette: VoicePalette,
+    level: Float,
+    modifier: Modifier = Modifier,
+) {
+    val motion = LocalMotionEnabled.current
+    val phase by animateFloatAsState(
+        when {
+            hearing -> 2.35f
+            state.waitingForAnswer || state.speaking -> 3.3f
+            state.connected -> 1.45f
+            state.connecting -> 0.78f
+            else -> 0f
+        },
+        tween(if (motion) 350 else 0), label = "ribbon-phase",
+    )
+    val apple = LocalSkin.current == Skin.Apple
+    val brush = remember(palette, apple) {
+        Brush.horizontalGradient(
+            if (apple) listOf(Color(0xFF00C5DF), Color(0xFF2681FF), Color(0xFF7254EE), Color(0xFFD868EC))
+            else listOf(palette.celadon, palette.glow, palette.accent, palette.gold),
+        )
+    }
+    val paths = remember { List(18) { Path() } }
+    Canvas(modifier) {
+        val strength = 0.76f + if (motion) level * 0.46f else 0f
+        val center = size.height * 0.5f
+        val width = size.width
+        val pi = PI.toFloat()
+        paths.forEachIndexed { layer, path ->
+            path.reset()
+            val weight = layer / (paths.size - 1f)
+            for (i in 0..96) {
+                val x = i / 96f
+                val taper = sin(pi * x)
+                val wave = 0.63f * sin(3.9f * pi * x + 1.45f * weight + phase) +
+                    0.37f * sin(6.6f * pi * x - 2.5f * weight - phase * 0.56f)
+                val y = center + center * strength * taper * (wave + (weight - 0.5f) * 0.54f)
+                if (i == 0) path.moveTo(0f, y) else path.lineTo(x * width, y)
+            }
+            drawPath(path, brush, alpha = 0.4f + weight * 0.4f, style = Stroke(width = 1.25.dp.toPx()))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceRoleSheet(
+    state: VoiceChatUiState,
+    palette: VoicePalette,
+    onSelect: (VoicePersonaId) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = palette.card) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 22.dp).padding(bottom = 24.dp)) {
+            Text(stringResource(R.string.voice_persona_label), fontSize = 19.sp, color = palette.text, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            for (id in VoicePersonaId.entries) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { onSelect(id) }.padding(vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(personaLabel(id)), fontSize = 17.sp, color = palette.text, modifier = Modifier.weight(1f))
+                    if (id == state.persona) Icon(LumoIcons.Check, contentDescription = stringResource(R.string.voice_selected), tint = palette.accent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallTranscript(
+    modifier: Modifier,
+    state: VoiceChatUiState,
+    palette: VoicePalette,
+    largeText: Boolean,
+    error: String?,
+    onRetry: (() -> Unit)?,
+) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val animate = LocalMotionEnabled.current
+    val showLatest by remember(list) { derivedStateOf { list.canScrollBackward } }
+    val lines = remember(state.turns, state.partialUserText, state.partialAnswer) {
+        voiceLines(state.turns, state.partialUserText, state.partialAnswer)
+    }
+    Box(modifier) {
+        // Index zero stays anchored at the end during streaming. Stable message keys keep a
+        // reader's place higher up, even as new speech arrives or the keyboard resizes the list.
+        LazyColumn(
+            state = list,
+            modifier = Modifier.fillMaxSize(),
+            reverseLayout = true,
+            contentPadding = PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
+        ) {
+            item(key = "latest") { Spacer(Modifier.height(1.dp)) }
+            if (error != null) {
+                item(key = "error") {
+                    com.yuguang.lumo.ui.components.ErrorCard(message = error, onRetry = onRetry)
+                }
+            }
+            items(
+                count = lines.size,
+                key = { index -> lines.lastIndex - index },
+            ) { index ->
+                val line = lines[lines.lastIndex - index]
+                Bubble(
+                    label = stringResource(if (line.mine) R.string.voice_you else R.string.voice_assistant),
+                    text = line.text, mine = line.mine, palette = palette, streaming = line.draft, largeText = largeText,
+                )
+            }
+        }
+        if (showLatest) {
+            Surface(
+                onClick = { scope.launch { if (animate) list.animateScrollToItem(0) else list.scrollToItem(0) } },
+                shape = CircleShape,
+                color = palette.disc,
+                shadowElevation = 4.dp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(LumoIcons.ChevronDown, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Text(stringResource(R.string.voice_back_to_latest), fontSize = 14.sp, color = palette.text, fontWeight = FontWeight.Medium)
+                }
+            }
         }
     }
 }
@@ -1122,200 +1221,137 @@ private fun Bubble(
     text: String,
     mine: Boolean,
     palette: VoicePalette,
-    streaming: Boolean = false,
+    streaming: Boolean,
+    largeText: Boolean,
 ) {
     val context = LocalContext.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
-    ) {
+    val currentText by rememberUpdatedState(text)
+    val currentLabel by rememberUpdatedState(label)
+    val copy: () -> Boolean = {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(currentLabel, currentText))
+        Toast.makeText(context, R.string.voice_copy_done, Toast.LENGTH_SHORT).show()
+        true
+    }
+    val copyAction = stringResource(R.string.voice_copy_message)
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.TopEnd else Alignment.TopStart) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(if (mine) 0.84f else 0.9f)
-                .pointerInput(label, text, mine) {
-                    detectTapGestures(
-                        onLongPress = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("voice-chat", text))
-                            Toast.makeText(context, R.string.voice_copy_done, Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                },
+                .fillMaxWidth(if (largeText) 0.96f else 0.91f)
+                .wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
+                .semantics {
+                    stateDescription = label
+                    onLongClick(label = copyAction, action = copy)
+                }
+                .pointerInput(mine) { detectTapGestures(onLongPress = { copy() }) },
             shape = RoundedCornerShape(
-                topStart = 20.dp,
-                topEnd = 20.dp,
-                bottomStart = if (mine) 20.dp else 6.dp,
-                bottomEnd = if (mine) 6.dp else 20.dp,
+                topStart = 18.dp, topEnd = 18.dp,
+                bottomStart = if (mine) 18.dp else 5.dp,
+                bottomEnd = if (mine) 5.dp else 18.dp,
             ),
             color = if (mine) palette.accentDeep else palette.card,
-            border = if (mine) null else androidx.compose.foundation.BorderStroke(1.dp, palette.border.copy(alpha = 0.6f)),
+            border = if (mine) null else androidx.compose.foundation.BorderStroke(1.dp, palette.border.copy(alpha = 0.55f)),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                    label,
-                    color = if (mine) Color.White.copy(alpha = 0.75f) else palette.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = if (streaming) "$text ▍" else text,
-                    color = if (mine) Color.White else palette.text,
-                    fontSize = 15.sp,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartButton(connecting: Boolean, saving: Boolean, palette: VoicePalette, onClick: () -> Unit) {
-    val busy = connecting || saving
-    // 墨押按钮：宣纸玻璃底 + 一圈朱砂边，不再是整宽实心色条。
-    val shape = RoundedCornerShape(999.dp)
-    val accent = palette.accent
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp)
-            .glass(shape = shape, level = if (busy) 0.55f else 0.95f)
-            .border(1.dp, accent.copy(alpha = if (busy) 0.32f else 0.78f), shape)
-            .clip(shape)
-            .clickable(enabled = !busy, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            if (busy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(15.dp),
-                    strokeWidth = 2.dp,
-                    color = accent.copy(alpha = 0.85f),
-                )
-                Spacer(Modifier.width(10.dp))
-            } else {
-                Box(Modifier.size(6.dp).background(accent, CircleShape))
-                Spacer(Modifier.width(10.dp))
-            }
             Text(
-                stringResource(when { saving -> R.string.voice_saving_transcript; connecting -> R.string.voice_connecting; else -> R.string.voice_start }),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = accent,
+                text = if (streaming) "$text ▍" else text,
+                color = if (mine) Color.White else palette.text,
+                fontSize = if (largeText) 21.sp else 17.sp,
+                lineHeight = if (largeText) 31.sp else 25.sp,
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
             )
         }
     }
 }
 
 @Composable
-private fun QuickChips(
-    state: VoiceChatUiState,
-    palette: VoicePalette,
-    showTyping: Boolean = true,
-    onOpenSettings: () -> Unit,
-    onToggleText: () -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 图标 + 短标签：一行能放下三个，长按说话时不用读长句。
-        Chip(
-            icon = LumoIcons.Voice,
-            label = stringResource(state.voice.labelRes),
-            palette = palette,
-            onClick = onOpenSettings,
-        )
-        Chip(
-            icon = LumoIcons.Play,
-            label = stringResource(R.string.voice_settings_speed, state.speed),
-            palette = palette,
-            onClick = onOpenSettings,
-        )
-        if (showTyping) {
-            Chip(
-                icon = LumoIcons.Chat,
-                label = stringResource(R.string.voice_typing),
-                palette = palette,
-                onClick = onToggleText,
-            )
-        }
-    }
-}
-
-@Composable
-private fun Chip(icon: ImageVector, label: String, palette: VoicePalette, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .glass(shape = CircleShape, level = 0.8f)
-            .clip(CircleShape)
-            .pointerInput(label) { detectTapGestures { onClick() } }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = palette.celadon, modifier = Modifier.size(14.dp))
-        Text(label, color = palette.celadon, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun HoldButton(
+private fun CallButton(
+    modifier: Modifier,
+    connected: Boolean,
+    connecting: Boolean,
+    saving: Boolean,
     listening: Boolean,
+    preparing: Boolean,
     recognizing: Boolean,
     palette: VoicePalette,
+    onStart: () -> Unit,
     onPress: () -> Boolean,
-    onRelease: () -> Unit,
+    onRelease: (Boolean) -> Unit,
 ) {
-    // 按住说话：待按是石青描边的宣纸玻璃，按住转朱砂实印（正在录音）。
     val currentOnPress by rememberUpdatedState(onPress)
     val currentOnRelease by rememberUpdatedState(onRelease)
-    val shape = RoundedCornerShape(999.dp)
-    val accent = if (listening) palette.accent else palette.celadon
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(60.dp)
-            .glass(shape = shape, level = if (listening) 0.35f else 0.95f)
-            .background(if (listening) palette.accent else Color.Transparent, shape)
-            .border(1.dp, accent.copy(alpha = if (listening) 1f else 0.55f), shape)
-            .clip(shape)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        if (!currentOnPress()) return@detectTapGestures
-                        tryAwaitRelease()
-                        currentOnRelease()
-                    },
-                )
-            },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            LumoIcons.Mic,
-            contentDescription = null,
-            tint = if (listening) palette.disc else palette.celadon,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            stringResource(
-                when {
-                    listening -> R.string.release_to_stop
-                    recognizing -> R.string.recognizing
-                    else -> R.string.hold_to_talk
+    val shape = CircleShape
+    val filled = !connected || listening
+    val duration = if (LocalMotionEnabled.current) 155 else 0
+    val background by animateColorAsState(
+        if (filled) palette.accentDeep else palette.card, tween(duration), label = "call-action-background",
+    )
+    val action = when {
+        connecting -> R.string.voice_connecting
+        !connected && saving -> R.string.voice_saving_transcript
+        !connected -> R.string.voice_start
+        preparing -> R.string.voice_mic_preparing
+        listening -> R.string.voice_release_send
+        recognizing -> R.string.recognizing
+        else -> R.string.hold_to_talk
+    }
+    // Only change the gesture when the session changes. Replacing it on
+    // "starting -> listening" would cancel a finger that's already down.
+    val input = if (connected) {
+        Modifier.pointerInput(Unit) {
+            detectTapGestures(
+                onPress = {
+                    if (!currentOnPress()) return@detectTapGestures
+                    var released = false
+                    try {
+                        released = tryAwaitRelease()
+                    } finally {
+                        currentOnRelease(released)
+                    }
                 },
-            ),
-            color = if (listening) palette.disc else palette.celadon,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-        )
+            )
+        }
+    } else {
+        Modifier.clickable(enabled = !connecting && !saving, onClick = onStart)
+    }
+    Box(
+        modifier.height(54.dp).background(background, shape)
+            .border(1.dp, if (filled) Color.Transparent else palette.border, shape)
+            .clip(shape).then(input),
+        contentAlignment = Alignment.Center,
+    ) {
+        Crossfade(targetState = action, animationSpec = tween(duration), label = "call-action") { label ->
+            val ink = if (label == R.string.hold_to_talk || label == R.string.recognizing) palette.text else Color.White
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (label == R.string.voice_connecting || label == R.string.voice_saving_transcript ||
+                    label == R.string.voice_mic_preparing || label == R.string.recognizing) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ink)
+                } else {
+                    Icon(LumoIcons.Mic, contentDescription = null, tint = ink, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    stringResource(label), color = ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceSettingsSheet(
+    recoveryEnabled: Boolean,
+    showRecovery: Boolean,
+    onRecovery: (Boolean) -> Unit,
     voice: VoiceChoice,
     speed: Int,
     connected: Boolean,
+    engine: Int,
     palette: VoicePalette,
     onVoice: (VoiceChoice) -> Unit,
     onSpeed: (Int) -> Unit,
@@ -1327,11 +1363,39 @@ private fun VoiceSettingsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(stringResource(R.string.voice_settings_title), color = palette.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            if (connected) {
+                Text(stringResource(engine), color = palette.textDim, fontSize = 14.sp)
+                if (engine != R.string.voice_engine_realtime) {
+                    Text(stringResource(if (engine == R.string.voice_engine_free) R.string.free_voice_hint
+                        else R.string.voice_fallback_hint), color = palette.textDim, fontSize = 13.sp)
+                }
+            }
+            if (showRecovery) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.voice_recovery_title), color = palette.text, fontSize = 16.sp)
+                        Text(
+                            stringResource(if (connected) R.string.voice_recovery_next_call else R.string.voice_recovery_detail),
+                            color = palette.textDim, fontSize = 13.sp, lineHeight = 18.sp,
+                        )
+                    }
+                    val label = stringResource(R.string.voice_recovery_title)
+                    androidx.compose.material3.Switch(
+                        checked = recoveryEnabled, enabled = !connected, onCheckedChange = onRecovery,
+                        modifier = Modifier.semantics { contentDescription = label },
+                    )
+                }
+            }
             Text(stringResource(R.string.voice_settings_tone), color = palette.textDim, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 VoiceChoice.entries.filter { it != VoiceChoice.CLONE }.forEach { choice ->
@@ -1398,8 +1462,12 @@ private fun VoiceSettingsSheet(
 @Composable
 private fun statusText(state: VoiceChatUiState, voicePhase: VoicePhase): String = when {
     state.connecting -> stringResource(R.string.voice_connecting)
+    voicePhase == VoicePhase.Recognizing -> stringResource(R.string.recognizing)
+    state.holding && !state.micReady -> stringResource(R.string.voice_mic_start)
     state.holding || voicePhase == VoicePhase.Listening -> stringResource(R.string.voice_listening)
     state.speaking -> stringResource(R.string.voice_speaking)
+    state.recovering -> stringResource(R.string.voice_recovering)
+    state.waitingForAnswer -> stringResource(R.string.voice_waiting_answer)
     state.fallback -> stringResource(R.string.voice_status_fallback)
     else -> stringResource(R.string.voice_status_connected_hint)
 }
@@ -1409,31 +1477,3 @@ private fun formatDuration(seconds: Int): String {
     val s = seconds % 60
     return "%02d:%02d".format(m, s)
 }
-
-@Composable
-private fun VoicePersonaRow(
-    selected: VoicePersonaId,
-    onSelect: (VoicePersonaId) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-    ) {
-        val items = listOf(
-            VoicePersonaId.DEFAULT to R.string.voice_persona_default,
-            VoicePersonaId.ENGLISH_COACH to R.string.voice_persona_english,
-            VoicePersonaId.TECH_INTERVIEWER to R.string.voice_persona_interview,
-            VoicePersonaId.SOCRATIC_MENTOR to R.string.voice_persona_socratic,
-        )
-        items.forEach { (id, labelRes) ->
-            GlassChip(
-                text = stringResource(labelRes),
-                selected = selected == id,
-                onClick = { onSelect(id) },
-            )
-        }
-    }
-}
-

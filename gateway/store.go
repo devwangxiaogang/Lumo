@@ -51,6 +51,8 @@ type provider struct {
 	models        []string
 }
 type device struct {
+	member                 string
+	exempt                 bool
 	id                     string
 	providers, modelScopes []string
 	rpm, daily, parallel   int
@@ -159,7 +161,7 @@ func openStore(dir string) (*store, error) {
  CREATE TABLE IF NOT EXISTS usage_provider_day (device TEXT NOT NULL REFERENCES devices(id), provider TEXT NOT NULL, day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,provider,day));
  CREATE TABLE IF NOT EXISTS speech_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, tts_chars INT NOT NULL DEFAULT 0, asr_seconds INT NOT NULL DEFAULT 0, tts_requests INT NOT NULL DEFAULT 0, asr_requests INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));
  CREATE TABLE IF NOT EXISTS speech_live_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, reserved_seconds INT NOT NULL DEFAULT 0, ast_requests INT NOT NULL DEFAULT 0, realtime_requests INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));
- CREATE TABLE IF NOT EXISTS speech_diagnostic (capability TEXT PRIMARY KEY, at INT NOT NULL, resource TEXT NOT NULL, auth_mode TEXT NOT NULL, http_status INT NOT NULL, provider_code INT NOT NULL, log_id TEXT NOT NULL);`)
+ CREATE TABLE IF NOT EXISTS speech_diagnostic (capability TEXT PRIMARY KEY, at INT NOT NULL, resource TEXT NOT NULL, auth_mode TEXT NOT NULL, http_status INT NOT NULL, provider_code INT NOT NULL, log_id TEXT NOT NULL);` + accountSchema)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -380,6 +382,18 @@ func (s *store) device(ctx context.Context, token string) (device, error) {
 	var d device
 	var providers, scopes string
 	err := s.db.QueryRowContext(ctx, `SELECT id,providers,model_scopes,rpm,daily,parallel FROM devices WHERE token_hash=? AND revoked=0`, digest[:]).Scan(&d.id, &providers, &scopes, &d.rpm, &d.daily, &d.parallel)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Subscription clients get a scoped session. A private device token can
+		// never be synthesized from an account session, even on the owner phone.
+		err = s.db.QueryRowContext(ctx, `SELECT d.id,d.providers,d.model_scopes,d.rpm,d.daily,d.parallel,m.member
+            FROM member_sessions m JOIN member_devices v ON m.member=v.member AND m.device=v.device
+            JOIN devices d ON v.device=d.id WHERE m.digest=? AND m.until>? AND d.revoked=0`,
+			sessionDigest(token[5:]), time.Now().Unix()).Scan(&d.id, &providers, &scopes, &d.rpm, &d.daily, &d.parallel, &d.member)
+	} else if err == nil {
+		var match int
+		err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM billing_exempt WHERE device=? AND digest=?)", d.id, digest[:]).Scan(&match)
+		d.exempt = match == 1
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, errMissing
 	}

@@ -49,7 +49,7 @@ class GeminiImageClient @Inject constructor(
             .header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON_MEDIA))
             .build()
-        http.newCall(request).execute().use { response ->
+        http.newCall(request).useCancellable { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val detail = GeminiInteractionsProtocol.parseErrorMessage(raw, json)

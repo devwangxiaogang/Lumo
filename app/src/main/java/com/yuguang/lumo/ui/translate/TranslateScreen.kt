@@ -522,12 +522,14 @@ private fun TranslateModeSwitcher(
         val isDark = com.yuguang.lumo.ui.theme.LocalIsDarkTheme.current
         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
         val selectedIndex = tabs.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+        val motion = LocalMotionEnabled.current
+        val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
         val slide by androidx.compose.animation.core.animateFloatAsState(
             targetValue = selectedIndex.toFloat(),
-            animationSpec = androidx.compose.animation.core.spring(
+            animationSpec = if (motion) androidx.compose.animation.core.spring(
                 dampingRatio = 0.85f,
                 stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-            ),
+            ) else androidx.compose.animation.core.snap(),
             label = "translateSegSlide",
         )
         val trackColor = if (isDark) Color(0xFF1C1C1E) else Color(0xFFE9E9EE)
@@ -546,7 +548,10 @@ private fun TranslateModeSwitcher(
                 modifier = Modifier
                     .fillMaxWidth(1f / tabs.size)
                     .fillMaxHeight()
-                    .graphicsLayer { translationX = size.width * slide }
+                    .graphicsLayer {
+                        val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
+                        translationX = direction * size.width * slide
+                    }
                     .clip(RoundedCornerShape(11.dp))
                     .background(thumbColor),
             )
@@ -1339,8 +1344,7 @@ private fun LiveStageIdle(
     val palette = LocalLumoPalette.current
     val motion = LocalMotionEnabled.current
     val ink = MaterialTheme.colorScheme.onSurface
-    val transition = rememberInfiniteTransition(label = "liveIdle")
-    val breath by transition.animateFloat(
+    val breath = if (motion) rememberInfiniteTransition(label = "liveIdle").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -1348,8 +1352,7 @@ private fun LiveStageIdle(
             repeatMode = RepeatMode.Reverse,
         ),
         label = "liveIdleBreath",
-    )
-    val wave = if (motion) breath else 0.5f
+    ) else null
     val ring = if (compact) 132.dp else 180.dp
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1359,6 +1362,7 @@ private fun LiveStageIdle(
         Box(modifier = Modifier.size(ring), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val r = size.minDimension / 2f
+                val wave = breath?.value ?: 0.5f
                 // 双层墨圈：外圈随呼吸开合，内圈定住不动，像水面上的两圈涟漪。
                 drawCircle(
                     color = ink.copy(alpha = 0.10f + 0.05f * wave),
@@ -2165,13 +2169,12 @@ private fun CaptionCard(title: String, committed: String, partial: String, compa
 @Composable
 private fun LiveWave() {
     val stroke = LocalLumoPalette.current.cinnabar
-    val transition = rememberInfiniteTransition(label = "liveWave")
-    val phase by transition.animateFloat(
+    val phase = if (LocalMotionEnabled.current) rememberInfiniteTransition(label = "liveWave").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), repeatMode = RepeatMode.Restart),
         label = "liveWavePhase",
-    )
+    ) else null
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -2181,7 +2184,7 @@ private fun LiveWave() {
         val count = 32
         val gap = size.width / count
         for (i in 0 until count) {
-            val wave = kotlin.math.abs(kotlin.math.sin(phase * 2f * Math.PI.toFloat() + i * 0.6f))
+            val wave = kotlin.math.abs(kotlin.math.sin((phase?.value ?: 0f) * 2f * Math.PI.toFloat() + i * 0.6f))
             val height = size.height * (0.2f + 0.8f * wave)
             drawRoundRect(
                 // 同传声波也回到朱砂：不再是那块「品牌蓝」。

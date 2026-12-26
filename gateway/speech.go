@@ -276,16 +276,63 @@ func prepareTTSFormat(body []byte, compact bool) ([]byte, int, error) {
 	data, e := json.Marshal(b)
 	return data, n, e
 }
-func (g *gateway) takeSpeech() bool {
+
+// A random ID lives for one app process. It only allows waiting for the
+// previous call to finish. It grants no access and cannot displace a caller.
+type realtimeOwner struct {
+	device, client string
+	released       chan struct{}
+	waiting        bool // protected by gateway.mu
+}
+
+func (g *gateway) takeSpeech(deviceID, clientID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.speechActive {
 		return false
 	}
 	g.speechActive = true
+	if clientID != "" {
+		g.realtimeOwner = &realtimeOwner{device: deviceID, client: clientID, released: make(chan struct{})}
+	}
 	return true
 }
-func (g *gateway) releaseSpeech() { g.mu.Lock(); g.speechActive = false; g.mu.Unlock() }
+
+func (g *gateway) releaseSpeech() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.speechActive = false
+	if owner := g.realtimeOwner; owner != nil {
+		g.realtimeOwner = nil
+		close(owner.released)
+	}
+}
+
+// One waiter per active socket, never holding mu over the wait. The regular
+// single-slot check still applies, including if another request wins the race.
+func (g *gateway) waitForRedial(ctx context.Context, deviceID, clientID string, grace time.Duration) bool {
+	g.mu.Lock()
+	owner := g.realtimeOwner
+	if owner == nil || owner.waiting || owner.device != deviceID || owner.client != clientID {
+		g.mu.Unlock()
+		return false
+	}
+	owner.waiting = true
+	g.mu.Unlock()
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-owner.released:
+	case <-timer.C:
+	}
+	g.mu.Lock()
+	owner.waiting = false
+	g.mu.Unlock()
+	return true
+}
+
 func (s *store) reserveSpeech(ctx context.Context, d device, cap string, n int, now time.Time) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -377,10 +424,27 @@ func (g *gateway) serveSpeech(w http.ResponseWriter, r *http.Request) {
 		respondError(w, 404, "speech route not supported")
 		return
 	}
-	d, e := g.s.device(r.Context(), speechBearer(r))
+	d, e := g.accounts.forInference(r.Context(), speechBearer(r))
 	if e != nil {
 		authError(w, e)
 		return
+	}
+	clientID := ""
+	if v := r.Header.Get("X-Lumo-Voice-Client"); cap == "realtime" && len(v) == 36 && nativeSpeechUpgrade(r) {
+		if parsed, err := uuid.Parse(v); err == nil && parsed != uuid.Nil {
+			clientID = parsed.String()
+		}
+	}
+	if clientID != "" && g.waitForRedial(r.Context(), d.id, clientID, 5*time.Second) {
+		if r.Context().Err() != nil {
+			return
+		}
+		// Authorization, membership and provider selection may have changed.
+		d, e = g.accounts.forInference(r.Context(), speechBearer(r))
+		if e != nil {
+			authError(w, e)
+			return
+		}
 	}
 	if !contains(d.providers, "speech") {
 		respondError(w, 403, "speech not authorized for this device")
@@ -406,7 +470,7 @@ func (g *gateway) serveSpeech(w http.ResponseWriter, r *http.Request) {
 		respondError(w, 403, "speech capability not authorized")
 		return
 	}
-	if !g.takeSpeech() {
+	if !g.takeSpeech(d.id, clientID) {
 		w.Header().Set("Retry-After", "3")
 		respondError(w, 429, "voice session limit")
 		return
@@ -419,6 +483,9 @@ func (g *gateway) serveSpeech(w http.ResponseWriter, r *http.Request) {
 	if cap == "asr" {
 		g.handleASR(w, r, d, c)
 		return
+	}
+	if cap != "realtime" || !allowed("asr") {
+		r.Header.Del(recoveryHeader)
 	}
 	g.handleLiveSpeech(w, r, d, c, cap)
 }

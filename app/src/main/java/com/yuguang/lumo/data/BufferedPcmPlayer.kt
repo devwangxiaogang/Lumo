@@ -8,8 +8,15 @@ import kotlinx.coroutines.delay
 import kotlin.math.min
 
 /** PCM 16 bit / mono, bounded buffering on the device. No audio or network logging. */
-internal class PcmBufferPolicy(private val rate: Int, private val capacityFrames: Int, private val legacyFullPrime: Boolean = false) {
-    private var targetMs = 850
+internal class PcmBufferPolicy(
+    private val rate: Int,
+    private val capacityFrames: Int,
+    private val legacyFullPrime: Boolean = false,
+    realtime: Boolean = false,
+) {
+    // The live provider's first chunk is often 8192 samples (341 ms at 24 kHz).
+    // Prime across that boundary, or start immediately on end of input.
+    private var targetMs = if (realtime) 360 else 850
     val targetFrames: Int
         get() = if (legacyFullPrime) capacityFrames.coerceAtLeast(1)
         else min(capacityFrames, (rate.toLong() * targetMs / 1000).toInt()).coerceAtLeast(1)
@@ -25,7 +32,11 @@ internal class PcmBufferPolicy(private val rate: Int, private val capacityFrames
         (pending(written, played) * 1000 / rate + 2500).coerceIn(2500, 6000)
 }
 
-internal class BufferedPcmPlayer(private val sampleRate: Int, private val clipBytes: Int = 0) {
+internal class BufferedPcmPlayer(
+    private val sampleRate: Int,
+    private val clipBytes: Int = 0,
+    realtime: Boolean = false,
+) {
     private val lock = Any()
     private var closed = false
     private var playing = false
@@ -48,11 +59,11 @@ internal class BufferedPcmPlayer(private val sampleRate: Int, private val clipBy
         )
         .setBufferSizeInBytes(
             if (clipBytes > 0) clipBytes else AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(sampleRate * 2 * 14 / 10),
+                AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(if (realtime) sampleRate * 6 / 5 else sampleRate * 2 * 14 / 10),
         )
         .setTransferMode(if (clipBytes > 0) AudioTrack.MODE_STATIC else AudioTrack.MODE_STREAM)
         .build()
-    private val policy = PcmBufferPolicy(sampleRate, track.bufferSizeInFrames.coerceAtLeast(1), Build.VERSION.SDK_INT < 31)
+    private val policy = PcmBufferPolicy(sampleRate, track.bufferSizeInFrames.coerceAtLeast(1), Build.VERSION.SDK_INT < 31, realtime)
 
     init {
         if (track.state == AudioTrack.STATE_UNINITIALIZED) {

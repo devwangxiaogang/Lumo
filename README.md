@@ -7,9 +7,17 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 `Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MITNC-1.0`
 
 - 包名：`com.yuguang.lumo`
-- 版本：`1.3 (versionCode 4)`
+- 版本：`1.4 (versionCode 5)`
 
 ---
+
+## 1.4 账户、会员与双语卡片
+
+- 入口在首页「我 → 账户与卡片」和「设置 → 账户与双语卡片」。启用账户服务的构建支持普通用户注册、登录、退出和密码确认删除账号。会员中心提供 Google Play 月度订阅、恢复购买、订阅管理。商品为 `lumo_plus`，基础方案为 `monthly`，实际售价由 Play 返回。发布前需配置商家支付资料、商品、服务端验单和许可测试。
+- 普通账号登录后使用独立短期会话。服务端按设备与订阅授权决定网关访问范围。免费用户可使用已开放的免费线路和本机学习卡；Plus 在服务器允许的范围内开放 DeepSeek、豆包及云语音，并可手动同步最多 100 张卡片。云语音开关仍需用户主动启用。运营方可在服务端固定一枚现有设备令牌免付费，服务端保留它原有的能力范围。详见[账号与授权机制](gateway/README.md#账户与-google-play-订阅)。
+- 本机练习卡来自已有翻译记录。可以先听再翻面、逐张练习，或手动选择「同步本张」。云卡片只发送选中的原文、译文和目标语言。账号退出后清空当前页面的云端状态。本机记录继续保留。
+- 通过 Gradle 属性 `-PLUMO_ACCOUNT_ORIGIN=https://你的服务域名` 指定公开账户服务根地址。只填写 HTTPS 根地址，设备令牌、服务账号文件和上传密钥均应在客户端源码外管理。留空时可在已配置的私有网关使用账户功能。
+- [Google Play 订阅与发布操作指南](docs/Google-Play-订阅与发布指南.md) · [1.4 变更与真机验收](docs/Lumo-1.4-变更与验收.md)
 
 ## 私有 API 网关（可选）
 
@@ -61,8 +69,8 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 |---|---|
 | <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-architecture.html"><img src="docs/diagrams/preview/lumo-architecture.png" width="900" alt="语光 Lumo Android 应用整体架构图"></a> | 整体架构：Compose 界面 → ViewModel → 档位路由（PAID 豆包 / FREE 全链路免费）→ 仓库 → Room v5 与两套云端，含设备内、系统能力与云端三个边界。 |
 | <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-chat-sse.html"><img src="docs/diagrams/preview/lumo-chat-sse.png" width="900" alt="语光 Lumo 一次 AI 对话请求的时序图"></a> | 对话时序：从输入到 SSE 增量回包、消息落库、思考折叠与生图工具回环的完整往返。 |
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-realtime-voice.html"><img src="docs/diagrams/preview/lumo-realtime-voice.png" width="900" alt="语光 Lumo 实时语音一次会话的时序图"></a> | 语音时序：从建连鉴权到音频上下行，再到超时与异常降级的完整往返。 |
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-voice-states.html"><img src="docs/diagrams/preview/lumo-voice-states.png" width="900" alt="语光 Lumo 实时语音会话状态机图"></a> | 语音状态机：会话各状态之间的迁移条件与异常分支。 |
+| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-realtime-voice.html"><img src="docs/diagrams/preview/lumo-realtime-voice.png" width="900" alt="语光 Lumo 实时语音一次会话的时序图"></a> | 此图为 `f3fa957` 的直连语音时序。当前网关行为与打断处理见 [1.4 实时语音时序](docs/Lumo-1.4-实时语音连续问答.md#一次问答的过程)。 |
+| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-voice-states.html"><img src="docs/diagrams/preview/lumo-voice-states.png" width="900" alt="语光 Lumo 实时语音会话状态机图"></a> | 历史状态图以 `f3fa957` 为准。当前版本的 [等待、打断与重拨](docs/Lumo-1.4-实时语音连续问答.md#等待打断与重拨) 包含网关模式。 |
 | <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-local-data.html"><img src="docs/diagrams/preview/lumo-local-data.png" width="900" alt="语光 Lumo 本地数据流图"></a> | 本地数据流：用户输入 → Room / 媒体文件 / 加密偏好 / 模型目录缓存 → 界面与备份。 |
 | <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-startup-keys.html"><img src="docs/diagrams/preview/lumo-startup-keys.png" width="900" alt="语光 Lumo 启动与密钥配置流程图"></a> | 启动与密钥：冷启动的初始化顺序、密钥读取与首次配置引导的分支。 |
 
@@ -160,14 +168,13 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 ### 实时语音对话（Seeduplex）
 
 - 接入豆包**端到端实时语音** `wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue`，豆包直接语音回答，无需先识别再合成。
-- **按住说话、松手发送**；播报中按住可直接打断当前回答。
-- 中央光球随麦克风 / 播放音量律动，光球里是这位助手的名字「语光」，不再借用服务商的名字。
-- **链路可见**：光球下方一行写清这次走的是「实时语音 · Seeduplex」「免费链路 · 逐轮对话」还是「分步对话 · 识别 → 回答 → 朗读」，点开即语音设置；连接后这行收进状态卡，随时可查。
-- 实时字幕：你说 / 语光两张卡片，最新一句高亮，长按复制。
-- 通话计时；右上角红色「结束」按钮。
+- **按住说话，松手听回答**。播报中再次按住可以打断。松手后显示等待状态，短回复收完即可播放，长回复分段播放。对方提前回答时等松手后再播，避免手机收进自己的声音。
+- **漏听补识别**。私有网关用户可在待机时打开语音设置启用，其他设备默认关闭。实时通话漏听后，网关复用最近一句录音转写一次，应用用已授权的豆包或 DeepSeek 生成回答，再由原通话播出。每句最长 12 秒，每通最多 6 次。补转写与文本问答可能额外计费，正常回答不触发补识别。
+- 如果这一句没有被听清，可以在原通话中再按一次。没有收到回答、长时间无进展、录音不可用和音频输出失败会给出不同提示。手势取消、切到后台或退出页面时停止这一轮录音。详见[实时语音连续问答与 OPPO 真机验收](docs/Lumo-1.4-实时语音连续问答.md)。
+- **边听边看**。待机时可以切换角色、音色或先写下问题。开始、收音和回看时主按钮留在同一位置。说话时波形随声音变化，文字出现后自动让出空间。通话中的光球、状态和计时收进顶部，存为对话、摄像头、语音设置和结束键留在同一行。声音、语速和当前线路的详情在语音设置中。存为对话不会打断当前通话。挂断后可继续回看文字，点“查看记录”打开已保存的聊天。
+- 问题和回答按时间交替显示。点底部 **Aa** 切换字号，长按气泡复制该条消息。向上翻看旧内容时，新回答不会抢走阅读位置。点“回到最新”继续跟读。左下角键盘按钮切换文字输入。
 - **音色 / 语速热切换**：会话中修改通过 `session.update` 立即生效，不重连。
-- **打字输入**：打招呼文字可直接让语光念出来；配合实时语音会话使用。
-- **自动降级**：未开通、403、网络异常或权限缺失时，自动切换为「识别 → 对话 → 朗读」链路，并在顶部显示黄色提示条。
+- **连接失败**。私有网关模式会显示原因并停在原入口，保留已有凭证。只有直连模式会在实时语音未开通、超时或断开时切到「识别 → 对话 → 朗读」，页面会显示当前链路。
 - 底部导航是 Tab 语义：无返回箭头；系统返回键在通话中先挂断，未通话时离开语音 Tab。
 
 ### 朗读
@@ -176,14 +183,16 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 - 同声翻译的音色单独设置，不走全局朗读设置。
 - 豆包朗读失败时，可对这一次改用本机朗读。
 
+- 短句在当前应用进程按网关配置版本、音色和文字匹配最近完整音频，最多 8 条或 2 MiB，90 秒内可复用。实际云合成由点击触发，自动翻译仅预查能力。对端支持时，60 字符以内可协商单个 MP3 响应；完整短句优先一次装入播放器，长文按流式路径播放。
+- 文字翻译在本页短时复用近期成功结果。缓存按原文、语言方向、模型、档位和网关版本隔离。切换输入时取消过期请求；模型目录按服务商独立排队，网关模式同时最多加载两份。断网或权限变更后的检查可以重新发起。
+
 ### 主题与外观
 
-- 跟随系统 / 浅色 / 深色，设置内即时生效，所有页面同步。
-- 统一设计令牌（颜色、圆角、字体、间距、动效时长），两套皮肤共用一套组件与一套对比度守门测试。
-- **两套皮肤可切换**（外观 → 皮肤，存本地），并同步切换桌面图标：
-  - **山水（Lumos）**：宣纸与古画。8 幅公版宋元山水，朱砂方印与墨线，动效是云雾与墨滴。
-  - **弧光学院（Arcanum）**：星穹与烛火。8 幅程序化生成的魔法场景（城堡、烛火长厅、禁林、镜湖、天文塔、魔药间、浮空书阁、星云），午夜蓝与古金，动效是星尘、星火迸散与符文环。
-- 八个页面各挂一幅底图做底（柔焦 + 极慢推近 + 气氛层），可在「外观」里指定某幅常驻或每天轮换；切皮肤时有一层 600ms 的星尘扫过。
+从「我 → 设置 → 主题」选择跟随系统、浅色或深色。切换后立即应用，退出重进保留选择。三套皮肤共用同一份导航结构和明暗设置。
+
+- **纯净苹果**使用纯色背景、分组卡片与胶囊导航。主题预览用颜色样本，隐藏没有效果的背景选择与每日换景。
+- **山水**提供八幅古画，**弧光学院**提供八幅幻境。可以选常驻场景或随页面变化，开启每日换景。
+- 关闭「行云流水」减少切页、波形和光球动画。语音待机时停止持续驱动光球。图标按启动器的缓存策略刷新，纯净苹果和山水沿用同一桌面入口。
 
 ### 数据、备份与隐私
 
@@ -200,7 +209,7 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 
 ---
 
-## 免费链路（全链路无需密钥）
+## 免费链路（直连模式）
 
 设置 → 语音与朗读 → **免费链路** 一档，是 1.1 新增的第二套完整实现：对话、翻译、朗读、识别、同传全部走公开免费接口，不需要任何 Key。收费档（豆包 / 方舟）行为与 1.0 完全一致，两套用档位卡 + 顶栏「免费」胶囊明确区分。
 
@@ -287,7 +296,7 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 
 - 豆包语音支持新版 `X-Api-Key`，也兼容旧版 **AppID + Access Token** 鉴权（朗读 / 同传 / 识别）。
 - 实时语音对话（Seeduplex）优先用 `X-Api-Key`；只有没填 API Key 时才走旧版 AppID + Access Token（`X-Api-App-ID` / `X-Api-Access-Key` / `X-Api-Resource-Id: volc.speech.dialog`）。
-- 实时语音需要账号开通 Seeduplex；未开通或 10 秒内建连失败时，应用会给出提示并自动降级为「按住说话」。
+- 端到端语音需要开通 Seeduplex。直连等待建连最多 10 秒，私有网关最多 20 秒。直连失败可进入分步对话，网关失败会提示检查原线路。
 - 免费模型与自定义端点不校验 Key；没有任何密钥时，新建对话默认用 `FREE/kilo-auto/free`。
 
 ---
@@ -357,7 +366,7 @@ app/src/main/java/com/yuguang/lumo/
 ### 关键链路
 
 - **对话**：`/chat/completions` SSE 流式返回，增量渲染；支持思考过程折叠。
-- **实时语音**：WebSocket JSON 事件（`session.create` / `session.update` / `input_audio_buffer.append` / `commit` / `mute` / `unmute` / `speech_text_buffer.commit` / `response.cancel`），下行 base64 PCM 24k 播放，上行 16k 单声道 20ms 帧。
+- **实时语音**：WebSocket JSON 事件（`session.create` / `session.update` / `input_audio_buffer.append` / `commit` / `mute` / `unmute` / `speech_text_buffer.commit` / `response.cancel`），下行 base64 PCM 24k 播放，上行 16k 单声道每帧 20 毫秒。手机和私有网关双方协商成功后，每帧直接传输 640 字节原始 PCM。网关校验后还原供应商要求的 JSON。
 - **语音识别 / 同传 / 朗读**：豆包语音 HTTP / WebSocket 接口。
 - **生图**：Seedream `/images/generations`。
 
@@ -395,7 +404,7 @@ app/src/main/java/com/yuguang/lumo/
 
 ## 已知限制
 
-- 方舟与豆包语音的模型 / 接口能力取决于账号开通情况；未开通时实时语音会降级，对话与翻译会给出中文错误提示。
+- 方舟与豆包语音能力取决于账号和设备授权。私有网关只使用已启用的线路。没有相应权限时，应用会给出提示。
 - 同传与复刻原声的语言组合有限制：源语言或目标语言需包含中文或英文；复刻原声支持中、英、德、法、西、印尼、日、葡；粤语和上海话只能作为源语言。
 - 同声翻译进行中不能切换页面或语种。
 - 纯生图（Seedream）模型不会出现在对话模型选择列表中。

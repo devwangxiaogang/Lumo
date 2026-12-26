@@ -19,8 +19,12 @@ android {
         applicationId = "com.yuguang.lumo"
         minSdk = 24
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
+        // Public endpoint only. Never bundle a device token or server credential.
+        val accounts = providers.gradleProperty("LUMO_ACCOUNT_ORIGIN").orNull.orEmpty().trimEnd('/')
+        require(accounts.isEmpty() || accounts.matches(Regex("https://[A-Za-z0-9.-]+(:[0-9]{1,5})?")))
+        buildConfigField("String", "ACCOUNT_ORIGIN", "\"$accounts\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -87,6 +91,7 @@ android {
 }
 
 dependencies {
+    implementation("com.android.billingclient:billing:9.2.1")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

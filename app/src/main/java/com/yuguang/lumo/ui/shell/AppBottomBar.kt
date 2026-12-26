@@ -3,6 +3,8 @@ package com.yuguang.lumo.ui.shell
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -70,6 +72,7 @@ fun AppBottomBar(
     val scheme = MaterialTheme.colorScheme
     val apple = LocalSkin.current == Skin.Apple
     val isDark = dark || LocalIsDarkTheme.current
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     val motion = LocalMotionEnabled.current
     val haptic = LocalHapticFeedback.current
 
@@ -91,7 +94,7 @@ fun AppBottomBar(
         animationSpec = if (motion) {
             spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
         } else {
-            spring(stiffness = 10_000f)
+            snap()
         },
         label = "navPillSlide",
     )
@@ -126,7 +129,7 @@ fun AppBottomBar(
                     .height(50.dp)
                     .graphicsLayer {
                         val slotWidth = size.width
-                        translationX = slotWidth * indicatorOffset
+                        translationX = slotWidth * indicatorOffset * if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
                     }
                     .clip(RoundedCornerShape(26.dp))
                     .background(capsuleColor),
@@ -163,7 +166,7 @@ fun AppBottomBar(
             val pressed by interaction.collectIsPressedAsState()
             val scale by animateFloatAsState(
                 targetValue = if (pressed) 0.90f else 1f,
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                animationSpec = if (motion) spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium) else snap(),
                 label = "fabScale",
             )
             val newChatLabel = stringResource(R.string.nav_new_chat)
@@ -244,7 +247,7 @@ private fun NavPill(
         animationSpec = if (motion) {
             spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
         } else {
-            spring(stiffness = 10_000f)
+            snap()
         },
         label = "navScale",
     )

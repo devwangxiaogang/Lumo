@@ -58,7 +58,7 @@ class SeedreamClient @Inject constructor(
             .header("Authorization", "Bearer $apiKey")
             .post(body.toString().toRequestBody(JSON_MEDIA))
             .build()
-        http.newCall(request).execute().use { response ->
+        http.newCall(request).useCancellable { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val parsed = runCatching {
@@ -85,11 +85,11 @@ class SeedreamClient @Inject constructor(
         }
     }
 
-    private fun download(url: String): ByteArray {
+    private suspend fun download(url: String): ByteArray {
         val request = Request.Builder()
             .tag(GatewayExternalRequest::class.java, GatewayExternalRequest.IMAGE_DOWNLOAD)
             .url(url).get().build()
-        http.newCall(request).execute().use { response ->
+        http.newCall(request).useCancellable { response ->
             if (!response.isSuccessful) {
                 error(context.getString(R.string.request_failed_code, response.code))
             }

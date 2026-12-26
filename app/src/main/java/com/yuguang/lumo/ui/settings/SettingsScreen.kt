@@ -71,6 +71,7 @@ fun SettingsHomeScreen(
     onOpenAbout: () -> Unit,
     // 统计页路由由 lead 在 AiApp 接线；默认空实现让参数保持向后兼容。
     onOpenUsageStats: () -> Unit = {},
+    onOpenAccount: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
     onOpenKnowledge: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
@@ -89,10 +90,13 @@ fun SettingsHomeScreen(
     val speech = viewModel.speech
     val themeMode by appearance.mode.collectAsStateWithLifecycle()
     val sceneId by appearance.scene.collectAsStateWithLifecycle()
-    // 场景名空 = 随页面，跟着聊天页的画册轮换。
-    val sceneName = SceneryCatalog.byId(sceneId, LocalSkin.current)
-        ?.let { stringResource(it.titleRes) }
-        ?: stringResource(R.string.scene_follow_page)
+    val skin = LocalSkin.current
+    val sceneName = SceneryCatalog.byId(sceneId, skin)?.let { stringResource(it.titleRes) }
+    val appearanceLabel = listOfNotNull(
+        stringResource(skin.labelRes),
+        stringResource(themeMode.labelRes),
+        sceneName,
+    ).joinToString(" · ")
     val freeCount = catalogs[ProviderId.FREE]?.size ?: 0
     // 引擎 · 音色：免费链路没有音色可选，只报链路名，不露出一项不生效的设置。
     val voiceValue = when {
@@ -137,6 +141,9 @@ fun SettingsHomeScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             AnimatedEntrance(index = 0) {
+                MemberEntry(onClick = onOpenAccount)
+            }
+            AnimatedEntrance(index = 1) {
                 SettingsGroup(
                     title = stringResource(R.string.settings_section_account),
                     mark = "设",
@@ -263,7 +270,7 @@ fun SettingsHomeScreen(
                     // 主题 + 当前场景：两个设置同一页，用 · 拼一行。
                     SettingsRow(
                         title = stringResource(R.string.settings_theme),
-                        value = "${stringResource(themeMode.labelRes)} · $sceneName",
+                        value = appearanceLabel,
                         onClick = onOpenAppearance,
                     )
                 }

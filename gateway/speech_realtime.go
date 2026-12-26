@@ -43,6 +43,19 @@ type rtSession struct {
 	Instructions string  `json:"instructions,omitempty"`
 	Audio        rtAudio `json:"audio"`
 }
+
+const (
+	realtimeWireHeader = "X-Lumo-Voice-Frames"
+	realtimeWirePCM    = "pcm16-v1"
+)
+
+func realtimePCMAppend(raw []byte) ([]byte, error) {
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	return json.Marshal(rtEvent{
+		Type: "input_audio_buffer.append", EventID: uuid.NewString(), Audio: &encoded,
+	})
+}
+
 type rtEvent struct {
 	Type    string     `json:"type"`
 	EventID string     `json:"event_id,omitempty"`

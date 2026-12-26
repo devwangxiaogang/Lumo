@@ -1,6 +1,7 @@
 package com.yuguang.lumo.data.remote.free
 
 import android.content.Context
+import com.yuguang.lumo.data.remote.useCancellable
 import com.yuguang.lumo.R
 import com.yuguang.lumo.data.audio.Mp3Decoder
 import com.yuguang.lumo.domain.model.FreeTtsBackend
@@ -64,7 +65,7 @@ class FreeTtsClient @Inject constructor(
         if (bytes.isEmpty()) null else Speech(bytes, sampleRate)
     }
 
-    private fun fetchWithFallback(
+    private suspend fun fetchWithFallback(
         text: String,
         lang: String,
         speed: Int,
@@ -72,13 +73,17 @@ class FreeTtsClient @Inject constructor(
         order: List<Source>,
     ): ByteArray? {
         for (source in order) {
-            val bytes = runCatching { fetch(source, text, lang, speed, voice) }.getOrNull()
+            val bytes = try {
+                fetch(source, text, lang, speed, voice)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
             if (bytes != null && bytes.isNotEmpty()) return bytes
         }
         return null
     }
 
-    private fun fetch(
+    private suspend fun fetch(
         source: Source,
         text: String,
         lang: String,
@@ -110,7 +115,7 @@ class FreeTtsClient @Inject constructor(
             .header("User-Agent", USER_AGENT)
             .get()
             .build()
-        http.newCall(request).execute().use { response ->
+        http.newCall(request).useCancellable { response ->
             if (!response.isSuccessful) {
                 error(context.getString(R.string.free_tts_failed))
             }

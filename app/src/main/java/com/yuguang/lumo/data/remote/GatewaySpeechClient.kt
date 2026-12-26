@@ -142,11 +142,11 @@ class GatewaySpeechClient @Inject constructor(
         // Frequent streaming TTS chunks reuse the authorized snapshot longer; each actual
         // speech request is still independently authorized by the gateway.
         val ttl = if (feature == ManagedSpeechFeature.TTS) TTS_CACHE_NANOS else CACHE_NANOS
-        // A background refresh must not queue playback behind a slow GET.
+        // A background refresh must not queue a live session or playback behind a slow GET.
         // Use only an unexpired grant for this exact configuration. The server
         // still authorizes synthesis and explicit denials invalidate replay.
-        val cached = if (feature == ManagedSpeechFeature.TTS && checking.value) {
-            snapshot.value?.fresh(config, System.nanoTime(), ttl)?.takeIf { it.tts }
+        val cached = if (checking.value) {
+            snapshot.value?.fresh(config, System.nanoTime(), ttl)?.takeIf { it.allows(feature) }
         } else null
         val status = cached ?: recentStatus(config, if (currentStatus(config)?.allows(feature) == false) CACHE_NANOS else ttl)
         check(isCurrent(config) && status.allows(feature)) { context.getString(R.string.gateway_speech_not_available) }
@@ -196,7 +196,7 @@ class GatewaySpeechClient @Inject constructor(
     }
 
     private companion object {
-        const val CACHE_NANOS = 5_000_000_000L
+        const val CACHE_NANOS = 30_000_000_000L
         const val TTS_CACHE_NANOS = 90_000_000_000L
     }
 }

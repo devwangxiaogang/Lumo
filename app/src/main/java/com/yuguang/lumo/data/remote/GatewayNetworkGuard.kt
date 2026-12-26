@@ -10,11 +10,42 @@ import java.io.IOException
 /** Non-inference requests are deliberately tagged; never attach a gateway token to these. */
 enum class GatewayExternalRequest { MCP, TOOL_FETCH, IMAGE_DOWNLOAD }
 
+internal class AccountRoute(val gateway: GatewayConfig, val operation: String) {
+    companion object {
+        val unauthenticated = setOf("register", "login", "access")
+        val authenticated = setOf("me", "logout", "delete-account", "verify", "cards", "save", "remove")
+    }
+}
+
 object GatewayRequestPolicy {
     fun allows(config: GatewayConfig, request: Request): Boolean {
         val gatewayCredential = request.headers.values("Authorization").any {
             GatewayConfig.validToken(it.removePrefix("Bearer "))
         } || request.headers.values("x-goog-api-key").any { GatewayConfig.validToken(it) }
+        val account = request.tag(AccountRoute::class.java)
+        if (account != null || request.header("X-Lumo-Session") != null) {
+            if (account == null || account.gateway != config) return false
+            if (!config.enabled) {
+                val origin = GatewayConfig.normalizedOrigin(com.yuguang.lumo.BuildConfig.ACCOUNT_ORIGIN) ?: return false
+                return account.operation in setOf("register", "login") && request.method == "POST" &&
+                    request.url.toString() == "$origin/providers/account/v1/${account.operation}" &&
+                    request.header("Authorization") == null && request.header("X-Lumo-Session") == null &&
+                    request.header("x-goog-api-key") == null && request.tag(GatewayExternalRequest::class.java) == null
+            }
+            if (!config.ready) return false
+            val expected = GatewayConfig.normalizedOrigin(config.origin) ?: return false
+            val op = account.operation
+            if (request.method != "POST" || request.url.toString() != "$expected/providers/account/v1/$op" ||
+                request.headers.values("Authorization") != listOf("Bearer ${config.token}") ||
+                request.header("x-goog-api-key") != null || request.tag(GatewayExternalRequest::class.java) != null
+            ) return false
+            val sessions = request.headers.values("X-Lumo-Session")
+            return when (op) {
+                in AccountRoute.unauthenticated -> sessions.isEmpty()
+                in AccountRoute.authenticated -> sessions.size == 1 && sessions.first().matches(Regex("[A-Za-z0-9_-]{43}"))
+                else -> false
+            }
+        }
         // Old in-flight work must not use/redirect a gateway token after mode is disabled.
         if (!config.enabled) return !gatewayCredential && request.tag(GatewaySpeechRoute::class.java) == null
         val external = request.tag(GatewayExternalRequest::class.java)

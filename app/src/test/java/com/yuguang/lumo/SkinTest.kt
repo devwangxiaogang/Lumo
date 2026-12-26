@@ -136,4 +136,12 @@ class SkinTest {
             assertEquals(Skin.Arcane, a.skin)
         }
     }
+
+    @Test
+    fun solidSkinHasNoPreviewAndPaintedSkinsUseTheirOwnArt() {
+        assertNull(SceneryCatalog.preview(Skin.Apple))
+        for (skin in listOf(Skin.Lumos, Skin.Arcane)) {
+            assertEquals(skin, SceneryCatalog.preview(skin)?.skin)
+        }
+    }
 }

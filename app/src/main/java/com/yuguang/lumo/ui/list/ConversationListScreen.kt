@@ -145,6 +145,7 @@ fun ConversationListScreen(
     onOpenChat: (Long) -> Unit,
     onNavigate: (AppSection) -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenAccount: () -> Unit = {},
     onOpenArena: () -> Unit = {},
     onOpenWorkshop: () -> Unit = {},
     onOpenMemoryMap: () -> Unit = {},
@@ -226,6 +227,7 @@ fun ConversationListScreen(
                             }
                         },
                         onOpenSettings = { onNavigate(AppSection.Settings) },
+                        onOpenAccount = onOpenAccount,
                         onOpenBackup = onOpenBackup,
                         onOpenWorkshop = onOpenWorkshop,
                         onOpenMemoryMap = onOpenMemoryMap,
@@ -477,6 +479,7 @@ private fun HomeHeader(
     searchOpen: Boolean,
     onToggleSearch: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAccount: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenWorkshop: () -> Unit,
     onOpenMemoryMap: () -> Unit,
@@ -556,6 +559,11 @@ private fun HomeHeader(
                                     .glass(shape = RoundedCornerShape(18.dp), tone = GlassTone.Paper, level = 1f)
                                     .padding(vertical = 6.dp),
                             ) {
+                                ProfileMenuRow(LumoIcons.Translate, stringResource(R.string.member_menu)) {
+                                    menuOpen = false
+                                    onOpenAccount()
+                                }
+                                InkDivider(Modifier.padding(horizontal = 14.dp))
                                 ProfileMenuRow(LumoIcons.Craft, stringResource(R.string.workshop_title)) {
                                     menuOpen = false; onOpenWorkshop()
                                 }
@@ -649,6 +657,11 @@ private fun HomeHeader(
                                 .glass(shape = RoundedCornerShape(18.dp), tone = GlassTone.Paper, level = 1f)
                                 .padding(vertical = 6.dp),
                         ) {
+                            ProfileMenuRow(LumoIcons.Translate, stringResource(R.string.member_menu)) {
+                                menuOpen = false
+                                onOpenAccount()
+                            }
+                            InkDivider(Modifier.padding(horizontal = 14.dp))
                             ProfileMenuRow(
                                 icon = LumoIcons.Craft,
                                 label = stringResource(R.string.workshop_title),

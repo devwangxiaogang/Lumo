@@ -1,6 +1,7 @@
 package com.yuguang.lumo.data.remote.free
 
 import android.content.Context
+import com.yuguang.lumo.data.remote.useCancellable
 import com.yuguang.lumo.R
 import com.yuguang.lumo.data.FreeModelHealth
 import com.yuguang.lumo.data.remote.EndpointUrls
@@ -105,12 +106,12 @@ class FreeTranslateClient @Inject constructor(
     }
 
     /** MyMemory 匿名接口：`langpair=zh-CN|en`，失败返回 null。 */
-    private fun myMemory(text: String, source: String, target: String): String? {
+    private suspend fun myMemory(text: String, source: String, target: String): String? {
         val pair = "${myMemoryCode(source)}|${myMemoryCode(target)}"
         val url = "https://api.mymemory.translated.net/get?q=${encode(text)}&langpair=${encode(pair)}"
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).get().build()
         return runCatching {
-            http.newCall(request).execute().use { response ->
+            http.newCall(request).useCancellable { response ->
                 if (!response.isSuccessful) return null
                 val raw = response.body?.string().orEmpty()
                 val root = json.parseToJsonElement(raw) as? JsonObject ?: return null
@@ -121,7 +122,10 @@ class FreeTranslateClient @Inject constructor(
                 if (status != null && status != "200") return null
                 translated.trim().takeIf { it.isNotBlank() && !looksLikeRefusal(it) }
             }
-        }.getOrNull()
+        }.getOrElse {
+            if (it is CancellationException) throw it
+            null
+        }
     }
 
     /** 模型偶尔会回「我无法翻译…」，这类结果不算成功。 */

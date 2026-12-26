@@ -46,3 +46,33 @@ class TranslationGeneration {
         current += 1
     }
 }
+
+/** A translation in this screen can only be reused for the same language pair and route. */
+internal data class TranslationKey(
+    val text: String,
+    val source: String,
+    val target: String,
+    val model: String,
+    val tier: com.yuguang.lumo.domain.model.SpeechTier,
+    val revision: Long,
+)
+
+internal class TranslationPreviewCache {
+    private data class Preview(val value: String, val created: Long)
+    private val previews = LinkedHashMap<TranslationKey, Preview>(16, 0.75f, true)
+
+    fun get(key: TranslationKey, now: Long): String? {
+        val result = previews[key] ?: return null
+        if (now - result.created in 0..90_000L) return result.value
+        previews.remove(key)
+        return null
+    }
+
+    fun put(key: TranslationKey, value: String, now: Long) {
+        if (key.text.length !in 1..256 || value.isBlank() || value.length > 2048) return
+        previews[key] = Preview(value, now)
+        if (previews.size > 16) previews.remove(previews.keys.first())
+    }
+
+    fun clear() = previews.clear()
+}

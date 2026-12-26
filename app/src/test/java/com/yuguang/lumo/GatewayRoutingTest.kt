@@ -1,5 +1,6 @@
 package com.yuguang.lumo
 
+import com.yuguang.lumo.data.remote.AccountRoute
 import com.yuguang.lumo.data.remote.EndpointUrls
 import com.yuguang.lumo.data.remote.GatewayExternalRequest
 import com.yuguang.lumo.data.remote.GatewayNetworkGuard
@@ -208,5 +209,20 @@ class GatewayRoutingTest {
         override fun withConnectTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
         override fun withReadTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
         override fun withWriteTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+    }
+
+    @Test fun playReceiptsCannotLeaveTheActiveAccountRoute() {
+        val url = "https://vps.example:8443/providers/account/v1/verify"
+        val request = Request.Builder().url(url).post(body)
+            .tag(AccountRoute::class.java, AccountRoute(active, "verify"))
+            .header("Authorization", "Bearer $token")
+            .header("X-Lumo-Session", "a".repeat(43))
+            .build()
+        assertTrue(GatewayRequestPolicy.allows(active, request))
+        assertFalse(GatewayRequestPolicy.allows(active, request.newBuilder().removeHeader("X-Lumo-Session").build()))
+        assertFalse(GatewayRequestPolicy.allows(active.copy(revision = 2L), request))
+        assertFalse(GatewayRequestPolicy.allows(direct, request))
+        assertFalse(GatewayRequestPolicy.allows(active, request.newBuilder().url("$url?next=external").build()))
+        assertFalse(GatewayRequestPolicy.allows(active, request.newBuilder().url("https://other.example/providers/account/v1/verify").build()))
     }
 }

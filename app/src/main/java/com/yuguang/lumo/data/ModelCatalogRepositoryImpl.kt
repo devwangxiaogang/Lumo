@@ -20,6 +20,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -35,7 +40,18 @@ class ModelCatalogRepositoryImpl @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val json: Json,
 ) : ModelCatalogRepository {
-    private val mutex = Mutex()
+    private val directLock = Mutex()
+    private val providerLocks = ProviderId.entries.associateWith { Mutex() }
+    private val catalogSlots = Semaphore(2)
+
+    private suspend fun serialized(provider: ProviderId, block: suspend () -> String?): String? {
+        val route = settingsRepository.observeGateway().value
+        suspend fun runCurrent(): String? = if (route == settingsRepository.observeGateway().value) block()
+            else context.getString(R.string.gateway_request_blocked)
+        return if (route.enabled) {
+            providerLocks.getValue(provider).withLock { catalogSlots.withPermit { runCurrent() } }
+        } else directLock.withLock { runCurrent() }
+    }
     private val prefs = context.getSharedPreferences("model_catalog", Context.MODE_PRIVATE)
     private val cache = MutableStateFlow(loadCache())
     // Gateway catalogs are scoped to the live credential and never persisted with a token.
@@ -77,38 +93,46 @@ class ModelCatalogRepositoryImpl @Inject constructor(
         return fromRemote ?: ProviderId.DOUBAO.defaultImageGenModel()
     }
 
-    override suspend fun refresh(provider: ProviderId): String? = mutex.withLock {
+    override suspend fun refresh(provider: ProviderId): String? = serialized(provider) {
         refreshLocked(provider)
     }
 
     override suspend fun refreshAll(): String? {
-        var lastError: String? = null
-        var succeeded = 0
-        var failed = 0
         val mode = settingsRepository.observeGateway().value
-        ProviderId.entries.forEach { provider ->
-            val gateway = settingsRepository.observeGateway().value
-            if (!gateway.enabled && provider == ProviderId.CUSTOM) return@forEach
-            val config = settingsRepository.get(provider)
-            // 免密钥车道（免费池）没有 Key 也要拉目录；其余车道缺 Key 时跳过。
-            if (config.apiKey.isBlank() && provider.requiresKey) return@forEach
-            val error = refresh(provider)
-            if (error != null) {
-                lastError = error
-                failed++
-            } else succeeded++
+        val providers = ProviderId.entries.filter { provider ->
+            (mode.enabled || provider != ProviderId.CUSTOM) &&
+                (!provider.requiresKey || settingsRepository.get(provider).apiKey.isNotBlank())
         }
+        val results = if (mode.enabled) coroutineScope {
+            val initial = settingsRepository.startingModel().provider
+            providers.sortedBy { it != initial }.map { provider ->
+                async {
+                    if (settingsRepository.observeGateway().value != mode) context.getString(R.string.gateway_request_blocked)
+                    else refresh(provider)
+                }
+            }.awaitAll()
+        } else providers.map { refresh(it) }
+        val failed = results.count { it != null }
+        val succeeded = results.size - failed
         return if (mode.enabled && mode == settingsRepository.observeGateway().value && succeeded > 0 && failed > 0) {
             context.getString(R.string.gateway_catalog_partial, succeeded, failed)
-        } else lastError
+        } else results.filterNotNull().lastOrNull()
+    }
+
+    private fun updateCatalog(gateway: GatewayConfig, provider: ProviderId, models: List<ModelChoice>?) {
+        gatewayCatalog.update { snapshot ->
+            if (settingsRepository.observeGateway().value != gateway) return@update snapshot
+            val current = snapshot?.takeIf { it.first == gateway }?.second.orEmpty()
+            gateway to if (models == null) current - provider else current + (provider to models)
+        }
     }
 
     /** 若缓存仍有效则跳过网络；force 时强制拉取。 */
-    override suspend fun refreshIfStale(provider: ProviderId, force: Boolean): String? = mutex.withLock {
+    override suspend fun refreshIfStale(provider: ProviderId, force: Boolean): String? = serialized(provider) {
         val gateway = activeGatewayModels()
         if (!force && (if (gateway != null) gateway.containsKey(provider)
                 else cache.value[provider].orEmpty().isNotEmpty() && !isExpired())) {
-            return null
+            return@serialized null
         }
         refreshLocked(provider)
     }
@@ -132,8 +156,7 @@ class ModelCatalogRepositoryImpl @Inject constructor(
                 return context.getString(R.string.gateway_request_blocked)
             }
             if (gateway.enabled) {
-                val current = gatewayCatalog.value?.takeIf { it.first == gateway }?.second.orEmpty()
-                gatewayCatalog.value = gateway to (current + (provider to models))
+                updateCatalog(gateway, provider, models)
             } else {
                 cache.update { it + (provider to models) }
                 persist(cache.value)
@@ -145,8 +168,7 @@ class ModelCatalogRepositoryImpl @Inject constructor(
             if (!gateway.enabled && provider == ProviderId.OPENAI &&
                 gateway == settingsRepository.observeGateway().value) clearOpenAiCatalog()
             if (gateway.enabled && provider == ProviderId.FREE && gateway == settingsRepository.observeGateway().value) {
-                val current = gatewayCatalog.value?.takeIf { it.first == gateway }?.second.orEmpty()
-                gatewayCatalog.value = gateway to (current - provider)
+                updateCatalog(gateway, provider, null)
             }
             error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.model_refresh_failed)
         }

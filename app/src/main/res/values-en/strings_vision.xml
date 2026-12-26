@@ -13,7 +13,6 @@
     <string name="voice_persona_interview">Tech Interviewer</string>
     <string name="voice_persona_socratic">Socratic Mentor</string>
     <string name="voice_save_chat">Save Chat</string>
-    <string name="voice_saved_banner">Call saved to chat (%1$d turns) · View</string>
     <string name="voice_saved_title">Voice Call · %1$s</string>
 
     <string name="photo_camera_shot">Capture &amp; translate</string>

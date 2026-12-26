@@ -77,6 +77,7 @@ object Routes {
     const val Settings = "settings"
     const val Provider = "settings/provider/{provider}"
     const val VoicePrefs = "settings/voice"
+    const val Account = "settings/account"
     const val Appearance = "settings/appearance"
     const val Data = "settings/data"
     const val Memory = "settings/memory"
@@ -263,6 +264,7 @@ fun AiApp(
                         },
                         onNavigate = { section -> nav.openSection(section) },
                         onOpenBackup = { nav.navigate(Routes.Data) { launchSingleTop = true } },
+                        onOpenAccount = { nav.navigate(Routes.Account) { launchSingleTop = true } },
                         onOpenArena = { nav.navigate(Routes.Arena) { launchSingleTop = true } },
                         onOpenWorkshop = { nav.navigate(Routes.Workshop) { launchSingleTop = true } },
                         onOpenMemoryMap = { nav.navigate(Routes.MemoryMap) { launchSingleTop = true } },
@@ -302,11 +304,15 @@ fun AiApp(
                         onOpenChat = { id -> nav.navigate(Routes.chat(id)) },
                     )
                 }
+                composable(Routes.Account) {
+                    com.yuguang.lumo.ui.settings.AccountScreen(onBack = { nav.popBackStack() })
+                }
                 composable(Routes.Settings) {
                     SettingsHomeScreen(
                         onBack = { nav.popBackStack() },
                         onOpenProvider = { id -> nav.navigate(Routes.provider(id.name)) },
                         onOpenVoicePrefs = { nav.navigate(Routes.VoicePrefs) },
+                        onOpenAccount = { nav.navigate(Routes.Account) { launchSingleTop = true } },
                         onOpenAppearance = { nav.navigate(Routes.Appearance) },
                         onOpenData = { nav.navigate(Routes.Data) },
                         onOpenMemory = { nav.navigate(Routes.Memory) },

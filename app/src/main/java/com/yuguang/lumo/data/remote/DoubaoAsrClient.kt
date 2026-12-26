@@ -145,7 +145,7 @@ class DoubaoAsrClient @Inject constructor(
         check(speechGateway.isCurrent(openingConfig)) { context.getString(R.string.gateway_request_blocked) }
         if (gateway == null) check(!openingConfig.enabled) { context.getString(R.string.gateway_request_blocked) }
         val request = requestBuilder.build()
-        val client = if (gateway != null) http.newBuilder().followRedirects(false).followSslRedirects(false).build() else http
+        val client = if (gateway != null) speechGateway.speechHttp else http
         val socket = client.newWebSocket(
             request,
             object : SpeechWebSocketListener() {

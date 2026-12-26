@@ -141,7 +141,11 @@ class TranslateViewModel @Inject constructor(
     /** 在飞的文字翻译；换输入/清空时取消，结果回写前还要比一次代次。 */
     private var textJob: Job? = null
     private val generation = TranslationGeneration()
-    private var lastTranslatedInput: String? = null
+    private var lastTranslation: TranslationKey? = null
+    private val previews = TranslationPreviewCache()
+    private fun key(text: String) = TranslationKey(
+        text, state.textSource, state.textTarget, state.model, state.tier, speechRouteRevision(),
+    )
     private val photoRequests = LatestPhotoRequest()
     private val photoFiles = TranslationPhotoFiles(context)
     private var photoPreparation: Job? = null
@@ -159,6 +163,7 @@ class TranslateViewModel @Inject constructor(
         viewModelScope.launch { photoFiles.sweepExpired() }
         viewModelScope.launch {
             settingsRepository.observeGateway().collect { gateway ->
+                previews.clear()
                 if (liveGateway?.let { it != gateway } == true) {
                     stopLive()
                     state = state.copy(message = context.getString(R.string.gateway_speech_changed))
@@ -341,7 +346,11 @@ class TranslateViewModel @Inject constructor(
     }
 
     fun updateInput(value: String) {
-        state = state.copy(input = value)
+        if (state.input.trim() != value.trim()) {
+            textJob?.cancel()
+            generation.invalidate()
+            state = state.copy(input = value, translating = false, output = "", message = null)
+        } else state = state.copy(input = value)
         scheduleAutoTranslate(value)
     }
 
@@ -350,7 +359,7 @@ class TranslateViewModel @Inject constructor(
         // 作废在飞的请求：清空输入后旧译文不该再回来。
         textJob?.cancel()
         generation.invalidate()
-        lastTranslatedInput = null
+        lastTranslation = null
         state = state.copy(input = "", output = "", message = null, offerLocalFor = null)
     }
 
@@ -371,7 +380,7 @@ class TranslateViewModel @Inject constructor(
         val text = spoken.trim()
         if (text.isEmpty()) return
         autoTranslateJob?.cancel()
-        lastTranslatedInput = null
+        lastTranslation = null
         state = state.copy(
             input = text,
             message = null,
@@ -460,11 +469,14 @@ class TranslateViewModel @Inject constructor(
 
     fun swapTextLanguages() {
         if (state.textSource.isEmpty()) return
+        textJob?.cancel()
+        generation.invalidate()
+        state = state.copy(translating = false)
         val source = state.textSource
         val target = state.textTarget
         val hasOutput = state.output.isNotBlank()
         autoTranslateJob?.cancel()
-        lastTranslatedInput = null
+        lastTranslation = null
         state = state.copy(
             input = if (hasOutput) state.output else state.input,
             output = if (hasOutput) state.input else state.output,
@@ -510,8 +522,11 @@ class TranslateViewModel @Inject constructor(
             state = state.copy(message = context.getString(R.string.choose_different_target))
             return
         }
-        if (save && text == lastTranslatedInput && state.output.isNotBlank()) {
-            viewModelScope.launch { saveTextRecord(text, state.output) }
+        if (save) autoTranslateJob?.cancel()
+        val currentKey = key(text)
+        if (save && currentKey == lastTranslation && state.output.isNotBlank()) {
+            val output = state.output
+            viewModelScope.launch { saveTextRecord(currentKey, output) }
             return
         }
         startTranslation(
@@ -526,13 +541,6 @@ class TranslateViewModel @Inject constructor(
         )
     }
 
-    /**
-     * 发起一次翻译并接管「结果何时允许回写」。
-     *
-     * 关键点是先 `cancel()` 上一个请求：之前的实现用 `translating` 布尔拦住并发，
-     * 结果是在飞期间的新请求被丢掉、旧结果又照常写回。改成「新请求顶掉旧请求 +
-     * 回写前比代次」后，输入框里永远只会显示当前这段文字对应的译文。
-     */
     /** Overlap a throttled, text-free permission GET with translation, including
      * auto-translation. Synthesis still requires a tap and a current grant. */
     private suspend fun warmReadAloud(route: GatewayConfig) {
@@ -549,6 +557,7 @@ class TranslateViewModel @Inject constructor(
         }
     }
 
+    // Cancel the previous network request and reject any late result.
     private fun startTranslation(request: TranslationRequest) {
         textJob?.cancel()
         state = state.copy(
@@ -556,9 +565,10 @@ class TranslateViewModel @Inject constructor(
             message = null,
             output = if (request.save) "" else state.output,
         )
+        val requested = key(request.text)
+        val route = settingsRepository.observeGateway().value
         textJob = viewModelScope.launch {
             try {
-                val route = settingsRepository.observeGateway().value
                 if (route.speechReady && request.text.isNotBlank() && request.text.length <= 60 &&
                     speechGateway.currentStatus(route)?.tts != false) {
                     launch { warmReadAloud(route) }
@@ -584,9 +594,14 @@ class TranslateViewModel @Inject constructor(
                 }
                 // 过期结果直接丢弃：这段时间用户可能已经改了输入或切了语种。
                 if (!generation.isCurrent(request.generation)) return@launch
-                lastTranslatedInput = request.text
-                if (request.save) saveTextRecord(request.text, translated)
+                if (route != settingsRepository.observeGateway().value || key(state.input.trim()) != requested) {
+                    state = state.copy(translating = false)
+                    return@launch
+                }
+                lastTranslation = requested
+                if (route.enabled && route.ready) previews.put(requested, translated, android.os.SystemClock.elapsedRealtime())
                 state = state.copy(output = translated, translating = false)
+                if (request.save) saveTextRecord(requested, translated)
             } catch (cancelled: CancellationException) {
                 // 被新请求顶掉时不要动 translating：新请求已经把它置为 true。
                 throw cancelled
@@ -604,13 +619,23 @@ class TranslateViewModel @Inject constructor(
         autoTranslateJob?.cancel()
         val trimmed = value.trim()
         if (trimmed.isEmpty()) {
-            lastTranslatedInput = null
+            lastTranslation = null
             textJob?.cancel()
             generation.invalidate()
             state = state.copy(output = "", translating = false)
             return
         }
-        if (trimmed == lastTranslatedInput && state.output.isNotBlank()) return
+        val route = settingsRepository.observeGateway().value
+        val current = key(trimmed)
+        if (current == lastTranslation && state.output.isNotBlank()) return
+        if (route.enabled && route.ready) {
+            previews.get(current, android.os.SystemClock.elapsedRealtime())?.let { cached ->
+                lastTranslation = current
+                state = state.copy(output = cached, translating = false, message = null)
+                if (com.yuguang.lumo.BuildConfig.DEBUG) android.util.Log.d("LumoPerf", "translation=reused")
+                return
+            }
+        }
         autoTranslateJob = viewModelScope.launch {
             delay(AUTO_TRANSLATE_DELAY_MS)
             if (state.input.trim() != trimmed) return@launch
@@ -620,15 +645,15 @@ class TranslateViewModel @Inject constructor(
         }
     }
 
-    private suspend fun saveTextRecord(text: String, translated: String) {
+    private suspend fun saveTextRecord(request: TranslationKey, translated: String) {
         translations.insert(
             TranslationEntity(
                 kind = "TEXT",
-                sourceLang = state.textSource,
-                targetLang = state.textTarget,
-                sourceText = text,
+                sourceLang = request.source,
+                targetLang = request.target,
+                sourceText = request.text,
                 targetText = translated,
-                option = state.model,
+                option = request.model,
                 createdAt = System.currentTimeMillis(),
             ),
         )
@@ -1080,7 +1105,7 @@ class TranslateViewModel @Inject constructor(
         autoTranslateJob?.cancel()
         textJob?.cancel()
         generation.invalidate()
-        lastTranslatedInput = record.sourceText.trim()
+        lastTranslation = null
         state = state.copy(
             tab = TranslateTab.Text,
             input = record.sourceText,
