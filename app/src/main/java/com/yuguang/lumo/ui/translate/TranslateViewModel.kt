@@ -533,6 +533,22 @@ class TranslateViewModel @Inject constructor(
      * 结果是在飞期间的新请求被丢掉、旧结果又照常写回。改成「新请求顶掉旧请求 +
      * 回写前比代次」后，输入框里永远只会显示当前这段文字对应的译文。
      */
+    /** Overlap a throttled, text-free permission GET with translation, including
+     * auto-translation. Synthesis still requires a tap and a current grant. */
+    private suspend fun warmReadAloud(route: GatewayConfig) {
+        try {
+            val prefs = settingsRepository.speech()
+            if (SpeechRouter.playbackRoute(prefs, route, settingsRepository.observeGateway().value, false)
+                == SpeechRouter.TtsRoute.DOUBAO) {
+                speechGateway.recentStatus(route, 12_000_000_000L, backgroundWarm = true)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A foreground action can recheck. Do not fail a valid translation.
+        }
+    }
+
     private fun startTranslation(request: TranslationRequest) {
         textJob?.cancel()
         state = state.copy(
@@ -542,6 +558,11 @@ class TranslateViewModel @Inject constructor(
         )
         textJob = viewModelScope.launch {
             try {
+                val route = settingsRepository.observeGateway().value
+                if (route.speechReady && request.text.isNotBlank() && request.text.length <= 60 &&
+                    speechGateway.currentStatus(route)?.tts != false) {
+                    launch { warmReadAloud(route) }
+                }
                 val translated = when (SpeechRouter.translate(settingsRepository.speech())) {
                     SpeechRouter.TranslateRoute.FREE -> freeTranslator.translate(
                         text = request.text,

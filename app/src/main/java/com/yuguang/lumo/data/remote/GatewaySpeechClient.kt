@@ -96,9 +96,9 @@ class GatewaySpeechClient @Inject constructor(
     // Retain the shared client guards, TLS policy, proxy selector and dispatcher.
     internal val speechHttp by lazy {
         http.newBuilder().connectionPool(
-            okhttp3.ConnectionPool(2, 5, java.util.concurrent.TimeUnit.SECONDS)
+            okhttp3.ConnectionPool(2, 15, java.util.concurrent.TimeUnit.SECONDS)
         )
-            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
             .followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).build()
     }
@@ -142,7 +142,13 @@ class GatewaySpeechClient @Inject constructor(
         // Frequent streaming TTS chunks reuse the authorized snapshot longer; each actual
         // speech request is still independently authorized by the gateway.
         val ttl = if (feature == ManagedSpeechFeature.TTS) TTS_CACHE_NANOS else CACHE_NANOS
-        val status = recentStatus(config, if (currentStatus(config)?.allows(feature) == false) CACHE_NANOS else ttl)
+        // A background refresh must not queue playback behind a slow GET.
+        // Use only an unexpired grant for this exact configuration. The server
+        // still authorizes synthesis and explicit denials invalidate replay.
+        val cached = if (feature == ManagedSpeechFeature.TTS && checking.value) {
+            snapshot.value?.fresh(config, System.nanoTime(), ttl)?.takeIf { it.tts }
+        } else null
+        val status = cached ?: recentStatus(config, if (currentStatus(config)?.allows(feature) == false) CACHE_NANOS else ttl)
         check(isCurrent(config) && status.allows(feature)) { context.getString(R.string.gateway_speech_not_available) }
         return status
     }

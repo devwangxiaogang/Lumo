@@ -110,6 +110,10 @@ class DoubaoTtsClient @Inject constructor(
                 .also { check(DoubaoSpeechHeaders.applyAuth(it, apiKey, appId, accessToken)) {
                     context.getString(R.string.need_speech_key_or_local)
                 } }
+        if (short) {
+            requestBuilder.header("X-Lumo-Clip", "mp3")
+            requestBuilder.header("X-Lumo-Transport", "clip-v1")
+        }
         val request = requestBuilder
             .post(body.toString().toRequestBody(JSON))
             .build()
@@ -118,7 +122,20 @@ class DoubaoTtsClient @Inject constructor(
             gateway.enabled -> speechGateway.speechHttp
             else -> http
         }
-        val call = client.newCall(request)
+        val measured = if (short && com.yuguang.lumo.BuildConfig.DEBUG) {
+            client.newBuilder().eventListener(object : okhttp3.EventListener() {
+                override fun connectionAcquired(call: okhttp3.Call, connection: okhttp3.Connection) {
+                    trace("connected_" + connection.protocol())
+                }
+                override fun requestBodyEnd(call: okhttp3.Call, byteCount: Long) {
+                    trace("sent")
+                }
+                override fun secureConnectStart(call: okhttp3.Call) {
+                    trace("tls")
+                }
+            }).build()
+        } else client
+        val call = measured.newCall(request)
         coroutineScope {
         val cancelling = launch(start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { call.cancel() }
@@ -138,36 +155,78 @@ class DoubaoTtsClient @Inject constructor(
                     payload.string().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
                 error(context.getString(R.string.tts_failed_detail, detail.ifBlank { "HTTP ${response.code}" }))
             }
-            var heard = false
-            var finished = false
+            val compact = short && response.header("X-Lumo-Clip") == "mp3"
+            val encoded = if (compact) java.io.ByteArrayOutputStream() else null
             val source = payload.source()
-            while (!source.exhausted()) {
-                currentCoroutineContext().ensureActive()
-                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-                val line = source.readUtf8Line() ?: break
-                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-                if (line.isBlank()) continue
-                val obj = runCatching { json.parseToJsonElement(line.removePrefix("data:").trim()).jsonObject }.getOrNull() ?: continue
-                val code = obj["code"]?.jsonPrimitive?.intOrNull ?: 0
-                if (code != 0 && code != SUCCESS) {
-                    val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    error(context.getString(R.string.tts_failed_detail, message.ifBlank { code.toString() }))
+            var finished = false
+            if (encoded != null && response.header("X-Lumo-Transport") == "clip-v1") {
+                val size = payload.contentLength()
+                check(size in 1L..LastSpeechClip.MAX_BYTES.toLong() && payload.contentType()?.toString() == "audio/mpeg") {
+                    context.getString(R.string.response_incomplete)
                 }
-                if (code == SUCCESS) finished = true
-                val audio = obj["data"]?.jsonPrimitive?.contentOrNull
-                if (!audio.isNullOrBlank()) {
-                    val pcm = Base64.decode(audio, Base64.DEFAULT)
-                    if (pcm.isNotEmpty()) {
-                        if (!heard) trace("first")
-                        saved?.let { if (pcm.size <= LastSpeechClip.MAX_BYTES - it.size()) it.write(pcm) else saved = null }
-                        onPcm(pcm)
-                        heard = true
+                if (com.yuguang.lumo.BuildConfig.DEBUG) {
+                    response.header("X-Lumo-Upstream-Ms")?.toLongOrNull()?.let {
+                        android.util.Log.d("LumoPcm", "relayMs=$it")
                     }
                 }
+                check(!source.exhausted()) { context.getString(R.string.tts_no_audio) }
+                trace("first")
+                encoded.write(source.readByteArray(size))
+                finished = true
+                check(source.exhausted()) { context.getString(R.string.response_incomplete) }
+            } else {
+                var heard = false
+                while (!source.exhausted()) {
+                    currentCoroutineContext().ensureActive()
+                    check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
+                    val line = source.readUtf8Line() ?: break
+                    check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
+                    if (line.isBlank()) continue
+                    val obj = runCatching { json.parseToJsonElement(line.removePrefix("data:").trim()).jsonObject }.getOrNull() ?: continue
+                    val code = obj["code"]?.jsonPrimitive?.intOrNull ?: 0
+                    if (code != 0 && code != SUCCESS) {
+                        val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        error(context.getString(R.string.tts_failed_detail, message.ifBlank { code.toString() }))
+                    }
+                    if (code == SUCCESS) finished = true
+                    val audio = obj["data"]?.jsonPrimitive?.contentOrNull
+                    if (!audio.isNullOrBlank()) {
+                        val pcm = Base64.decode(audio, Base64.DEFAULT)
+                        if (pcm.isNotEmpty()) {
+                            if (!heard) trace("first")
+                            if (encoded != null) {
+                                check(pcm.size <= LastSpeechClip.MAX_BYTES - encoded.size()) {
+                                    context.getString(R.string.response_incomplete)
+                                }
+                                encoded.write(pcm)
+                                heard = true
+                                continue
+                            }
+                            saved?.let { if (pcm.size <= LastSpeechClip.MAX_BYTES - it.size()) it.write(pcm) else saved = null }
+                            onPcm(pcm)
+                            heard = true
+                        }
+                    }
+                }
+                if (!heard) error(context.getString(R.string.tts_no_audio))
+                if (gateway.enabled && !finished) error(context.getString(R.string.response_incomplete))
             }
-            if (!heard) error(context.getString(R.string.tts_no_audio))
-            if (gateway.enabled && !finished) error(context.getString(R.string.response_incomplete))
             trace("complete")
+            if (encoded != null) {
+                val decoded = com.yuguang.lumo.data.audio.Mp3Decoder.decode(encoded.toByteArray())
+                check(decoded != null && decoded.sampleRate == SAMPLE_RATE && decoded.bytes.isNotEmpty()) {
+                    context.getString(R.string.tts_no_audio)
+                }
+                currentCoroutineContext().ensureActive()
+                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
+                trace("decoded")
+                if (com.yuguang.lumo.BuildConfig.DEBUG) android.util.Log.d("LumoPcm", "encodedBytes="+encoded.size())
+                onPcm(decoded.bytes)
+                saved = null
+                if (speechGateway.isCurrent(gateway)) {
+                    replay.store(gateway.revision, speaker, text, decoded.bytes, System.nanoTime())
+                }
+            }
             currentCoroutineContext().ensureActive()
             if (finished && speechGateway.isCurrent(gateway)) saved?.let {
                 replay.store(gateway.revision, speaker, text, it.toByteArray(), System.nanoTime())

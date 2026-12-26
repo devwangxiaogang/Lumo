@@ -10,9 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -238,6 +241,10 @@ type speechTTSBody struct {
 }
 
 func prepareTTS(body []byte) ([]byte, int, error) {
+	return prepareTTSFormat(body, false)
+}
+
+func prepareTTSFormat(body []byte, compact bool) ([]byte, int, error) {
 	var b speechTTSBody
 	if !decodeStrict(body, &b) || !utf8.Valid(body) || strings.TrimSpace(b.Req.Text) == "" ||
 		b.Req.Audio.Format != "pcm" || b.Req.Audio.SampleRate != 24000 || !ttsSpeakers[b.Req.Speaker] {
@@ -248,6 +255,24 @@ func prepareTTS(body []byte) ([]byte, int, error) {
 		return nil, 0, errors.New("speech text limit")
 	}
 	b.User.UID = "lumo"
+	// Only negotiated short reads are assembled and decoded locally.
+	if compact && n <= 60 {
+		b.Req.Audio.Format = "mp3"
+	}
+	// A trusted short-clip request can use 32 kbps. Keep the extra knobs
+	// out of the strictly validated client schema.
+	if b.Req.Audio.Format == "mp3" {
+		audio := map[string]any{"format": "mp3", "sample_rate": 24000, "bit_rate": 32000}
+		out, err := json.Marshal(map[string]any{
+			"user": b.User,
+			"req_params": map[string]any{
+				"text": b.Req.Text, "speaker": b.Req.Speaker,
+				"audio_params": audio,
+				"additions":    `{"disable_default_bit_rate":true}`,
+			},
+		})
+		return out, n, err
+	}
 	data, e := json.Marshal(b)
 	return data, n, e
 }
@@ -398,6 +423,7 @@ func (g *gateway) serveSpeech(w http.ResponseWriter, r *http.Request) {
 	g.handleLiveSpeech(w, r, d, c, cap)
 }
 func (g *gateway) handleTTS(w http.ResponseWriter, r *http.Request, d device, c speechCredentials) {
+	started := time.Now()
 	ct, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if e != nil || ct != "application/json" || r.Header.Get("Content-Encoding") != "" {
 		respondError(w, 415, "speech JSON required")
@@ -408,7 +434,8 @@ func (g *gateway) handleTTS(w http.ResponseWriter, r *http.Request, d device, c 
 		respondError(w, 413, "speech request too large")
 		return
 	}
-	payload, n, e := prepareTTS(body)
+	compact := r.Header.Get("X-Lumo-Clip") == "mp3"
+	payload, n, e := prepareTTSFormat(body, compact)
 	if e != nil {
 		respondError(w, 400, "invalid speech text, speaker or audio format")
 		return
@@ -428,7 +455,24 @@ func (g *gateway) handleTTS(w http.ResponseWriter, r *http.Request, d device, c 
 	req.Header = c.headers("tts")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	var reused atomic.Bool
+	var connected, sent atomic.Int64
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			reused.Store(info.Reused)
+			connected.Store(time.Since(started).Milliseconds())
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			sent.Store(time.Since(started).Milliseconds())
+		},
+	}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	resp, e := g.http.Do(req)
+	headers := time.Since(started).Milliseconds()
+	var first, forwarded int64
+	defer func() {
+		log.Printf("tts_time utc_ms=%d reused=%t connected_ms=%d sent_ms=%d headers_ms=%d first_ms=%d flushed_ms=%d total_ms=%d", started.UnixMilli(), reused.Load(), connected.Load(), sent.Load(), headers, first, forwarded, time.Since(started).Milliseconds())
+	}()
 	if e != nil {
 		respondError(w, 502, "speech upstream unavailable")
 		return
@@ -446,12 +490,21 @@ func (g *gateway) handleTTS(w http.ResponseWriter, r *http.Request, d device, c 
 	}
 	// Normalize upstream chunks into bounded newline-delimited JSON, stripping
 	// untrusted error messages and metadata that could echo credentials.
+	// The client decodes only complete clips. Coalesce bounded MP3 frames
+	// into one response to avoid extra flushes and base64 on the long hop.
+	binaryClip := compact && n <= 60 && r.Header.Get("X-Lumo-Transport") == "clip-v1"
+	var audio bytes.Buffer
+	if compact && n <= 60 {
+		w.Header().Set("X-Lumo-Clip", "mp3")
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(200)
 	controller := http.NewResponseController(w)
-	if e = controller.Flush(); e != nil {
-		return
+	if !binaryClip {
+		w.WriteHeader(200)
+		if e = controller.Flush(); e != nil {
+			return
+		}
 	}
 	scanner := bufio.NewScanner(io.LimitReader(resp.Body, speechMaxResponse+1))
 	scanner.Buffer(make([]byte, 4096), 1<<20)
@@ -478,19 +531,54 @@ func (g *gateway) handleTTS(w http.ResponseWriter, r *http.Request, d device, c 
 		if code == 0 || code == 20000000 {
 			data = event.Data
 			if data != nil {
-				if _, e = base64.StdEncoding.DecodeString(*data); e != nil {
+				pcm, decodeErr := base64.StdEncoding.DecodeString(*data)
+				if decodeErr != nil {
 					panic(http.ErrAbortHandler)
 				}
+				if binaryClip {
+					if len(pcm) > 576000-audio.Len() {
+						respondError(w, 502, "speech clip too large")
+						return
+					}
+					audio.Write(pcm)
+				}
 			}
+		}
+		if data != nil && len(*data) > 0 && first == 0 {
+			first = time.Since(started).Milliseconds()
 		}
 		sanitized := map[string]any{"code": code, "data": data}
 		if code != 0 && code != 20000000 {
 			g.speechFailure("tts", c, resp, code)
 			sanitized["message"] = "speech upstream failed"
 		}
+		if binaryClip && code == 0 {
+			continue
+		}
+		if binaryClip && code == 20000000 {
+			if audio.Len() == 0 {
+				respondError(w, 502, "empty speech clip")
+				return
+			}
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Lumo-Transport", "clip-v1")
+			w.Header().Set("X-Lumo-Upstream-Ms", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
+			w.Header().Set("Content-Length", strconv.Itoa(audio.Len()))
+			_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			defer controller.SetWriteDeadline(time.Time{})
+			if _, err := w.Write(audio.Bytes()); err != nil || controller.Flush() != nil {
+				panic(http.ErrAbortHandler)
+			}
+			forwarded = time.Since(started).Milliseconds()
+			return
+		}
 		_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		if e = json.NewEncoder(w).Encode(sanitized); e != nil || controller.Flush() != nil {
 			panic(http.ErrAbortHandler)
+		}
+		if first > 0 && forwarded == 0 {
+			forwarded = time.Since(started).Milliseconds()
 		}
 		_ = controller.SetWriteDeadline(time.Time{})
 		if code == 20000000 || code != 0 {
