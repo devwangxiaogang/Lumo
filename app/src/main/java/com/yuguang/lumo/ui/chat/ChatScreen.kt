@@ -181,6 +181,7 @@ fun ChatScreen(
     // 切换后继续用旧语言，而且这些键本来就不会在回调期间变化。
     val micForChatText = stringResource(R.string.mic_for_chat)
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
+    val gatewaySpeechBlocked = gatewayMode && !com.yuguang.lumo.ui.model.LocalManagedSpeech.current
     val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
     val useLocalOnceText = stringResource(R.string.use_local_once)
     val scope = rememberCoroutineScope()
@@ -226,7 +227,7 @@ fun ChatScreen(
     val recordPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (gatewayMode) {
+        if (gatewaySpeechBlocked) {
             scope.launch { snackbar.showSnackbar(gatewaySpeechMessage) }
         } else if (granted) {
             voiceMode = true
@@ -249,8 +250,8 @@ fun ChatScreen(
     DisposableEffect(speech) {
         onDispose { speech.destroy() }
     }
-    LaunchedEffect(gatewayMode) {
-        if (gatewayMode && voiceMode) {
+    LaunchedEffect(gatewaySpeechBlocked) {
+        if (gatewaySpeechBlocked && voiceMode) {
             speech.destroy()
             voicePhase = VoicePhase.Idle
             voiceMode = false
@@ -526,7 +527,7 @@ fun ChatScreen(
                     },
                     onRemoveImage = viewModel::removeImage,
                     onToggleVoiceMode = {
-                        if (gatewayMode) {
+                        if (gatewaySpeechBlocked) {
                             scope.launch { snackbar.showSnackbar(gatewaySpeechMessage) }
                         } else if (voiceMode) {
                             if (voicePhase != VoicePhase.Idle) speech.destroy()
@@ -542,7 +543,7 @@ fun ChatScreen(
                         }
                     },
                     onHoldStart = {
-                        if (!gatewayMode) speech.start(viewModel.state.value.input)
+                        if (!gatewaySpeechBlocked) speech.start(viewModel.state.value.input)
                     },
                     onHoldEnd = { speech.stop() },
                     expanded = composerExpanded,

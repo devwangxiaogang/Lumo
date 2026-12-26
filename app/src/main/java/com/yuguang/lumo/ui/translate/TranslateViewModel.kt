@@ -387,7 +387,8 @@ class TranslateViewModel @Inject constructor(
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {
         viewModelScope.launch {
             try {
-                if (settingsRepository.observeGateway().value.enabled) {
+                val gateway = settingsRepository.observeGateway().value
+                if (gateway.enabled && !gateway.speechReady) {
                     onFailure(context.getString(R.string.gateway_speech_unavailable))
                     return@launch
                 }
@@ -405,7 +406,9 @@ class TranslateViewModel @Inject constructor(
                     onFailure(context.getString(R.string.asr_key_missing))
                 } else {
                     // 优先自动语种；服务端若要求明确语种，再回退中文识别。
-                    val spoken = runCatching {
+                    val spoken = if (gateway.enabled) speechRecognizer.transcribe(
+                        apiKey = apiKey, wav = wav, language = "", appId = appId, accessToken = accessToken,
+                    ) else runCatching {
                         speechRecognizer.transcribe(
                             apiKey = apiKey,
                             wav = wav,

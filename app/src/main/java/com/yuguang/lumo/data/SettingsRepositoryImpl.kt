@@ -55,6 +55,7 @@ class SettingsRepositoryImpl @Inject constructor(
             .putString(GATEWAY_ORIGIN, safe.origin)
             .putString(GATEWAY_TOKEN, safe.token)
             .putBoolean(GATEWAY_ENABLED, safe.enabled)
+            .putBoolean(GATEWAY_SPEECH_ENABLED, safe.speechEnabled)
             .commit())
         if (!safe.enabled) {
             // Only explicit successful disable may clear the fail-closed marker.
@@ -81,6 +82,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 prefs.getBoolean(GATEWAY_ENABLED, false),
             origin = prefs.getString(GATEWAY_ORIGIN, "").orEmpty(),
             token = prefs.getString(GATEWAY_TOKEN, "").orEmpty(),
+            speechEnabled = prefs.getBoolean(GATEWAY_SPEECH_ENABLED, false),
         )
     }.getOrElse { GatewayConfig(enabled = true) }
 
@@ -102,7 +104,7 @@ class SettingsRepositoryImpl @Inject constructor(
             return@withLock
         }
         // A stale effective config captured before explicit disable must not enter direct storage.
-        require(!GatewayConfig.validToken(config.apiKey))
+        require(!GatewayConfig.validToken(config.apiKey) && !GatewayConfig.validToken(config.speechApiKey))
         prefs.edit()
             .putString(key(config.provider, "apiKey"), config.apiKey.trim())
             .putString(key(config.provider, "baseUrl"),
@@ -153,8 +155,9 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun speech(): SpeechPreferences = effectiveSpeech(speechState.value, gatewayState.value)
 
     private fun effectiveSpeech(speech: SpeechPreferences, gateway: GatewayConfig): SpeechPreferences =
-        // Phase 1 has text translation but no cloud speech. Read aloud uses local engine only.
-        if (gateway.enabled) speech.copy(tier = SpeechTier.PAID, engine = TtsEngine.LOCAL) else speech
+        // Managed speech is opt-in. Free direct speech and silent cloud fallback remain blocked.
+        if (gateway.enabled) speech.copy(tier = SpeechTier.PAID,
+            engine = if (gateway.speechReady) speech.engine else TtsEngine.LOCAL) else speech
 
     override suspend fun saveSpeech(preferences: SpeechPreferences) = speechEdit.withLock {
         writeSpeech(preferences)
@@ -190,7 +193,7 @@ class SettingsRepositoryImpl @Inject constructor(
 
     private fun writeSpeech(preferences: SpeechPreferences) {
         val previous = speechState.value
-        val raw = if (gatewayState.value.enabled) preferences.copy(tier = previous.tier, engine = previous.engine)
+        val raw = if (gatewayState.value.enabled) preferences.copy(tier = previous.tier, engine = if (gatewayState.value.speechReady) preferences.engine else previous.engine)
             else preferences
         val saved = raw.copy(translationModel = raw.translationModel.trim())
         speechState.value = saved
@@ -297,6 +300,7 @@ class SettingsRepositoryImpl @Inject constructor(
         const val RAG_ENABLED = "ragEnabled"
         const val RECENT_MANAGED_FREE = "recentManagedFree"
         const val GATEWAY_ENABLED = "gatewayEnabled"
+        const val GATEWAY_SPEECH_ENABLED = "gatewaySpeechEnabled"
         const val GATEWAY_ORIGIN = "gatewayOrigin"
         const val GATEWAY_TOKEN = "gatewayToken"
     }

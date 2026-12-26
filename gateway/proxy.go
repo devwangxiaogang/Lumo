@@ -234,10 +234,12 @@ type gateway struct {
 	mu           sync.Mutex
 	active       map[string]int
 	total, slots int
+	speechActive bool
+	speechDial speechDialer
 }
 
 func newGateway(s *store, c *http.Client, slots int) *gateway {
-	return &gateway{s: s, http: c, slots: slots, active: map[string]int{}}
+	return &gateway{s: s, http: c, slots: slots, active: map[string]int{}, speechDial: defaultSpeechDial}
 }
 func (g *gateway) acquire(d device) bool {
 	g.mu.Lock()
@@ -279,6 +281,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"status":"ok"}`)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path,"/providers/speech/") { g.serveSpeech(w,r); return }
 	route, ok := parseRoute(r)
 	if !ok {
 		respondError(w, http.StatusNotFound, "route not supported")

@@ -24,10 +24,11 @@ import (
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 var modelID = regexp.MustCompile(`^[A-Za-z0-9~][A-Za-z0-9_./:@~-]{0,179}$`)
-var providerIDs = map[string]bool{"deepseek": true, "gemini": true, "doubao": true, "openai": true, "custom": true, "free": true}
+var providerIDs = map[string]bool{"deepseek": true, "gemini": true, "doubao": true, "openai": true, "custom": true, "free": true, "speech": true}
 
 const allProviderModels = "*"
 const freeProviderRoot = "https://ai-gateway.kilo.ai/api/v1"
+const speechRoot = "https://openspeech.bytedance.com"
 
 var officialProviderRoots = map[string]string{
 	"deepseek": "https://api.deepseek.com/v1",
@@ -35,6 +36,7 @@ var officialProviderRoots = map[string]string{
 	"doubao":   "https://ark.cn-beijing.volces.com/api/v3",
 	"openai":   "https://api.openai.com/v1",
 	"free": freeProviderRoot,
+	"speech": speechRoot,
 }
 var errQuota = errors.New("request allowance exceeded")
 var errMissing = errors.New("not configured or revoked")
@@ -136,7 +138,8 @@ func openStore(dir string) (*store, error) {
  CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, providers TEXT NOT NULL, model_scopes TEXT NOT NULL DEFAULT '', rpm INT NOT NULL, daily INT NOT NULL, parallel INT NOT NULL, revoked INT NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS quota (device TEXT PRIMARY KEY REFERENCES devices(id), minute INT NOT NULL, minute_calls INT NOT NULL);
  CREATE TABLE IF NOT EXISTS usage_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));
- CREATE TABLE IF NOT EXISTS usage_provider_day (device TEXT NOT NULL REFERENCES devices(id), provider TEXT NOT NULL, day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,provider,day));`)
+ CREATE TABLE IF NOT EXISTS usage_provider_day (device TEXT NOT NULL REFERENCES devices(id), provider TEXT NOT NULL, day INT NOT NULL, requests INT NOT NULL, bytes INT NOT NULL DEFAULT 0, successes INT NOT NULL DEFAULT 0, PRIMARY KEY(device,provider,day));
+ CREATE TABLE IF NOT EXISTS speech_day (device TEXT NOT NULL REFERENCES devices(id), day INT NOT NULL, tts_chars INT NOT NULL DEFAULT 0, asr_seconds INT NOT NULL DEFAULT 0, tts_requests INT NOT NULL DEFAULT 0, asr_requests INT NOT NULL DEFAULT 0, PRIMARY KEY(device,day));`)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -262,6 +265,7 @@ func (s *store) setProvider(ctx context.Context, id, base, key string, models []
 	if err != nil {
 		return err
 	}
+	if id == "speech" && (base != speechRoot || !validSpeechEncoded(key) || !validSpeechModels(models)) { return errors.New("invalid speech credential, root or capabilities") }
 	if id == "free" && base != freeProviderRoot { return errors.New("free provider requires the official anonymous Kilo root") }
 	nonce := make([]byte, s.aead.NonceSize())
 	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
@@ -293,6 +297,7 @@ func (s *store) provider(ctx context.Context, id string) (provider, error) {
 	}
 	defer clear(plain)
 	p.key = string(plain)
+	if id == "speech" && (p.base != speechRoot || !validSpeechEncoded(p.key)) { return provider{id: id}, errors.New("invalid speech provider") }
 	if id == "free" && (p.key != "" || p.base != freeProviderRoot) { return provider{id: id}, errors.New("invalid anonymous free provider configuration") }
 	p.models = strings.Split(models, ",")
 	if err = validateProviderModels(p.models); err != nil {
@@ -370,7 +375,9 @@ func (s *store) revoke(ctx context.Context, id string) error {
 }
 // Grant only free access, retaining the device token and all its existing quotas.
 // A scoped device must be recreated explicitly rather than accidentally widened.
-func (s *store) grantFree(ctx context.Context, id string) error {
+func (s *store) grantFree(ctx context.Context, id string) error { return s.grantUnscoped(ctx,id,"free") }
+func (s *store) grantSpeech(ctx context.Context, id string) error { return s.grantUnscoped(ctx,id,"speech") }
+func (s *store) grantUnscoped(ctx context.Context, id, route string) error {
 	if !identifier.MatchString(id) { return errors.New("invalid device name") }
 	tx, err := s.db.BeginTx(ctx,nil)
 	if err != nil { return err }
@@ -379,9 +386,9 @@ func (s *store) grantFree(ctx context.Context, id string) error {
 	err = tx.QueryRowContext(ctx, "SELECT providers,model_scopes FROM devices WHERE id=? AND revoked=0",id).Scan(&providers,&scopes)
 	if errors.Is(err,sql.ErrNoRows) { return errMissing }
 	if err != nil { return err }
-	if contains(strings.Split(providers,","),"free") { return tx.Commit() }
-	if scopes != "" { return errors.New("explicit model-scoped device requires explicit free model scopes") }
-	_, err=tx.ExecContext(ctx,"UPDATE devices SET providers=? WHERE id=? AND revoked=0",providers+",free",id)
+	if contains(strings.Split(providers,","),route) { return tx.Commit() }
+	if scopes != "" { return errors.New("explicit model-scoped device requires explicit capability scopes") }
+	_, err=tx.ExecContext(ctx,"UPDATE devices SET providers=? WHERE id=? AND revoked=0",providers+","+route,id)
 	if err != nil { return err }
 	return tx.Commit()
 }

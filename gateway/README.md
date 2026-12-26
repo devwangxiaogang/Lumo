@@ -8,7 +8,7 @@
 - 服务仅监听 `127.0.0.1:8787`，要求独立 HTTPS 反向代理（或受信任私网 HTTPS 入口）；不抢占现有手机代理端口，不直接绑定公网。
 - 支持独立 OpenAI 官方供应商及 OpenAI 兼容文本、视觉、图片生成、Responses，以及 Gemini 原生 Interactions（含 SSE 原样流式传输、模型目录过滤）。Gemini 的客户端 `/v1` 和 `/v1beta` 均映射到管理员配置的实际 API 根地址，不擅自更改 Google API 版本。
 - **免费模型也可独立纳入私有网关。** 免费线路固定使用官方 Kilo 匿名地址，不配置任何上游密钥；目录仅返回明确标为免费且所有已知价格为零的条目，实际推理前重查价格，禁止客户端指定备用模型、付费插件或路由。IP 免费额度受上游限制，部分试用模型可能记录内容，请勿提交机密信息。详见 [Kilo 鉴权](https://kilo.ai/docs/gateway/authentication) 与 [用量计费](https://kilo.ai/docs/gateway/usage-and-billing)。私有部署不改变上游规则，不绕过额度。
-- **豆包实时 WebSocket ASR / TTS / 实时语音 / 同传不在第一阶段。** 现有 App 的免费、直连、语音能力按客户端实际模式保留。私有网关模式不应自动回退直连，以免意外泄露客户端厂家密钥。
+- **语音分阶段迁移。** 目前独立豆包语音 TTS/ASR 已实现，实时语音对话与同传仍不开放。 现有 App 的免费、直连、语音能力按客户端实际模式保留。私有网关模式不应自动回退直连，以免意外泄露客户端厂家密钥。
 - 默认每个设备每 UTC 分钟 12 次、每天 120 次、并发 2 次；服务整体默认并发 2。新供应商默认允许全部有效模型（`*`），可按需指定英文逗号分隔的白名单；管理员可再限制设备模型（`provider:model`）。已有显式模型限制和自定义根地址不会在升级、或省略参数轮换密钥时自动放宽。上游账号自身仍可能否决模型。
 - **计量不是美元、Token 或精确费用预算**：SQLite 持久化最近约 31 天请求计数、成功完成数、响应字节数；远端失败也计数。分钟计数按固定时间窗，边界可能出现突发。上游厂商可能单次请求产生较高费用，请同时在上游设置账单上限、低余额告警和服务端专用 key（如支持，限制模型、IP 与项目）。
 - 上游 HTTP 只允许管理员设定 HTTPS 根地址、443 端口、公网 DNS 目标、固定路径及少量固定查询值。禁止 HTTP 重定向和私有/保留地址。客户端不能提交任意上游地址或头部。
@@ -88,6 +88,13 @@ sudo -u lumo-gateway /usr/local/bin/lumo-gateway provider-set --id free --models
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-grant-free --id phone-1
 # 新设备在 --providers 中显式加入 free；仅免费设备可只填 free。
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway provider-usage
+# 豆包语音使用单独 API Key 或旧版 App ID + Access Token。
+# 推荐临时管理网页配置；不把语音 Key 放入 shell 参数或手机。
+# CLI 可从可信输入提供 JSON（api_key 或 app_id+access_token，asr_resource 可选）。
+# speech-set --capabilities tts,asr
+# 为已有未按模型细分权限的设备授予语音，不旋转令牌：
+sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-grant-speech --id phone-1
+sudo -u lumo-gateway /usr/local/bin/lumo-gateway speech-usage
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway provider-list
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-list
 sudo -u lumo-gateway /usr/local/bin/lumo-gateway usage
@@ -106,6 +113,7 @@ sudo -u lumo-gateway /usr/local/bin/lumo-gateway device-revoke --id phone-1
 | openai | /providers/openai/v1 | GET /models, POST /chat/completions, /responses, /images/generations（后端路由，App 支持以当前版本为准） |
 | custom | /providers/custom/v1 | GET /models, POST /chat/completions, /images/generations, /responses |
 | free | /providers/free/v1 | GET /models（实时免费过滤）, POST /chat/completions（独立匿名、无付费回退） |
+| speech | /providers/speech/v1 | GET /status（授权状态，不调用上游）, POST /tts（HTTP 音频流），GET /asr（WebSocket 语音输入） |
 | health | /healthz | GET，仅返回最小存活状态，不检查上游 |
 
 ## 运行与验收
@@ -128,3 +136,27 @@ chmod +x lumo-gateway-selftest-linux-amd64
 ```
 
 合成测试不是实际公网 HTTPS 入口的验收。部署前后分别记录现有手机代理的可达性和相同请求延迟，确认保持稳定；在网关真实回环端口与最终 HTTPS 入口都重测首个 SSE 事件提前到达、终止顺序与取消行为，检查网关 MemoryPeak 及剩余内存。必要时停止网关单独排查，不要重启或替换手机代理。真实 API 的单次调用可能计费，应明确区分无消耗的合成测试与带真实供应商的测试。
+
+## 豆包语音迁移阶段 A（TTS / ASR）
+
+- App 启用私有网关后，在语音设置中检查服务端授权并显式启用；仍可选择本机朗读。语音密钥不得进入手机。TTS 固定 PCM 24 kHz 和现有两个音色；ASR 固定 WAV 16 kHz、单声道、16 bit。ASR 资源 ID 由管理员明确选择，不自动尝试其他计费资源。真实语音授权需要火山引擎控制台另行开通。
+- 单个服务全局仅 1 路语音会话，文字原有 2 路并发不受语音槽位占用影响。每设备每天最多 5000 TTS 字符、600 ASR 秒和 120 次语音请求；每次 TTS 最多 1000 字符，每次 ASR 最长 60 秒（按 PCM 字节核算并预留后结算）。会话总时限 90 秒、帧及解压限额、读写超时。计量仅本地安全限额，不代表上游精确计费；进程异常退出保守保留 ASR 预留额度。
+- 语音访问固定官方 openspeech.bytedance.com，设备令牌绝不转发；请求内容及音频不落盘，TTS 错误信息过滤。客户端退出会取消 HTTP 或关闭双向 WebSocket。不允许客户端传入任意上游资源/密钥、自定义语音参数或付费回退。
+- Nginx 仅对精确的 /providers/speech/v1/asr 开启 WebSocket Upgrade，复用现有 9443 HTTPS，不改其他代理和已有文本路由。升级前备份 Nginx 配置并执行 nginx -t，仅在通过后 reload。示例（放入已存在的 Lumo HTTPS server block，复用同样的 TLS/访问日志政策）：
+
+```nginx
+location = /providers/speech/v1/asr {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_buffering off;
+    proxy_read_timeout 100s;
+    proxy_send_timeout 100s;
+    access_log off;
+}
+```
+
+阶段 A 的合成自测验证授权、限额、帧协议、拒绝不支持参数和终止响应。实际云端 TTS/ASR 必须在用户保存语音凭证后使用短句合成及独立测试音频按最小额度实测。真机文字/免费功能与原代理稳定性先验收，不要自动回退直连或打开同传/全双工路由。

@@ -41,6 +41,7 @@ import com.yuguang.lumo.domain.model.modelChoices
  * 优先展示远程目录；没有时回退内置目录。「其他模型」可手填。
  */
 val LocalGatewayMode = staticCompositionLocalOf { false }
+val LocalManagedSpeech = staticCompositionLocalOf { false }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

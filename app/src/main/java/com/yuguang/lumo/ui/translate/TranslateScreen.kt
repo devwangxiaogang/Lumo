@@ -163,6 +163,7 @@ fun TranslateScreen(
 ) {
     val state = viewModel.state
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
+    val managedSpeech = com.yuguang.lumo.ui.model.LocalManagedSpeech.current
     val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
     val sampleSentence = stringResource(R.string.translate_sample_sentence)
     val clipboard = LocalClipboard.current
@@ -237,7 +238,7 @@ fun TranslateScreen(
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         when {
-            gatewayMode -> {
+            gatewayMode && !(pendingTextMic && managedSpeech) -> {
                 pendingTextMic = false
                 pendingFaceMic = false
                 viewModel.reportVoiceError(gatewaySpeechMessage)
@@ -843,7 +844,7 @@ private fun TextStage(
             )
         }
         // 「按住说话」贴底：和同传的主按钮同一条基线，navigationBarsPadding 让手势条不压按钮。
-        if (com.yuguang.lumo.ui.model.LocalGatewayMode.current) {
+        if (com.yuguang.lumo.ui.model.LocalGatewayMode.current && !com.yuguang.lumo.ui.model.LocalManagedSpeech.current) {
             Text(stringResource(R.string.gateway_speech_unavailable), style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(12.dp).navigationBarsPadding())
         } else HoldToTalkButton(
