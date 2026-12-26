@@ -16,6 +16,7 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 如果希望真实供应商 API 密钥只留在自己的服务器，可在现有 VPS 上运行轻量 Go 网关（SQLite，不需要独立数据库服务）。详见 [网关部署与管理说明](gateway/README.md)。
 
 - **服务端**：新供应商自动填官方 HTTPS API 地址、默认全部模型，可改为明确白名单；密钥在本地加密存储，按设备发放、轮换和撤销访问令牌。配置请求频率、单日请求量和并发限制；精确的金额限额仍需在上游供应商处设置。
+- **免费模型**：私有网关模式下，新增独立 FREE 线路，VPS 通过官方 Kilo 匿名目录动态管理明确免费且全项目价格为零的模型；每次推理前重新检查，不携带上游密钥、不自动切换付费模型。设备须有 free 权限，原设备可授权而无需更换令牌。用量按供应商统计，免费额度仍按 VPS 出口 IP 受上游限制；部分免费或试用模型可能记录请求，勿提交敏感内容。
 - **Android**：在设置中启用私有网关模式，填写网关 HTTPS 地址和设备令牌；原有直连模式仍可显式切换。网关模式不会在连接失败后自动使用其他公共 AI 服务；确认配置可用后，可选择清除手机已保存的旧直连密钥。
 - **第一阶段**：DeepSeek、Gemini 原生 Interactions（含 SSE、工具调用及生图）、豆包文字与生图、OpenAI 官方原生 Responses（文字、视觉、流式与函数工具，默认不保存供应商侧响应状态）及选定的 OpenAI 兼容服务。OpenAI 官方仍可独立直连，使用 API 密钥与账户实际授权的模型；独立 OpenAI 生图和实时音频未接入。实时云端语音、ASR、TTS 和同传协议暂未迁移；独立 MCP 工具等经授权的访问不属于推理网关。
 - **隐私**：聊天、记忆等本机数据库不会因启用网关而搬迁，但发送给模型的内容会经 VPS 到上游；网关不持久化对话正文/图片，统计请求次数和数据量。上游提供商仍有各自的数据和计费政策。
@@ -212,7 +213,7 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 | 语音对话 | 逐轮「按住说话 → 识别 → 对话 → 朗读」 | 无 Seeduplex 级实时 |
 | 生图 / 复刻原声 | 不支持 | 界面置灰并说明 |
 
-**注意**：免费车道全部是公开网页/公共网关接口，按 IP 限流（约 200 次/小时），请求可能被上游记录用于改进服务，请勿发送敏感内容。默认档位仍是收费档，升级后老用户体验不变。
+**注意**：上表是显式直连模式下的免费语音和对话实现，匿名免费额度由上游按 IP 限制，请求可能被记录，请勿发送敏感内容。启用私有网关后，免费对话从 VPS 读取授权目录，不使用手机端静态目录或自动付费回退；云语音迁移尚未完成。
 
 ### 一键自检
 
@@ -472,7 +473,7 @@ A **speech tier** switch keeps the two implementations apart. `PAID` is the 1.0 
 | Realtime voice | Turn-by-turn hold-to-talk instead of Seeduplex | No true realtime |
 | Image generation / voice cloning | Not available | Disabled with an inline explanation |
 
-The free tier uses public endpoints: it may be rate-limited and content may be logged upstream. The default tier stays `PAID`, so upgrading users see no change.
+The table describes the explicit direct mode. Public endpoints may rate-limit anonymous use by IP and may log content; do not send confidential information. In optional [private gateway mode](gateway/README.md), the VPS manages a separate FREE route via the official anonymous Kilo catalog, verifies zero prices before each inference, and never forwards to a paid model or attaches upstream account credentials. The phone shows only models authorized by the server, and an existing eligible device can receive FREE access without rotating its token. Usage is reported by provider; free upstream quotas and data policies still apply. Cloud speech migration is not included in this stage.
 
 ### Chat
 
