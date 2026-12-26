@@ -1,15 +1,20 @@
 package com.yuguang.lumo.di
 
 import com.yuguang.lumo.data.ArenaRepositoryImpl
+import com.yuguang.lumo.data.ArtifactRepositoryImpl
 import com.yuguang.lumo.data.ChatRepositoryImpl
+import com.yuguang.lumo.data.CouncilRepositoryImpl
 import com.yuguang.lumo.data.ModelCatalogRepositoryImpl
 import com.yuguang.lumo.data.SettingsRepositoryImpl
 import com.yuguang.lumo.data.remote.CustomProvider
 import com.yuguang.lumo.data.remote.DeepSeekProvider
 import com.yuguang.lumo.data.remote.DoubaoProvider
 import com.yuguang.lumo.data.remote.FreeProvider
+import com.yuguang.lumo.data.remote.GeminiProvider
 import com.yuguang.lumo.domain.ArenaRepository
+import com.yuguang.lumo.domain.ArtifactRepository
 import com.yuguang.lumo.domain.ChatRepository
+import com.yuguang.lumo.domain.CouncilRepository
 import com.yuguang.lumo.domain.LlmProvider
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
@@ -42,6 +47,22 @@ abstract class BindingModule {
     abstract fun bindArenaRepository(impl: ArenaRepositoryImpl): ArenaRepository
 
     @Binds
+    @Singleton
+    abstract fun bindArtifactRepository(impl: ArtifactRepositoryImpl): ArtifactRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindCouncilRepository(impl: CouncilRepositoryImpl): CouncilRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindMcpRepository(impl: com.yuguang.lumo.data.mcp.McpRepositoryImpl): com.yuguang.lumo.domain.McpRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindKnowledgeRepository(impl: com.yuguang.lumo.data.rag.KnowledgeRepositoryImpl): com.yuguang.lumo.domain.KnowledgeRepository
+
+    @Binds
     @IntoMap
     @ProviderKey(ProviderId.DEEPSEEK)
     @Singleton
@@ -52,6 +73,12 @@ abstract class BindingModule {
     @ProviderKey(ProviderId.DOUBAO)
     @Singleton
     abstract fun bindDoubao(impl: DoubaoProvider): LlmProvider
+
+    @Binds
+    @IntoMap
+    @ProviderKey(ProviderId.GEMINI)
+    @Singleton
+    abstract fun bindGemini(impl: GeminiProvider): LlmProvider
 
     @Binds
     @IntoMap

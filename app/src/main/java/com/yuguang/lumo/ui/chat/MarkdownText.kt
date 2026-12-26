@@ -39,14 +39,25 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuguang.lumo.R
+import com.yuguang.lumo.domain.artifact.ArtifactExtractor
+import com.yuguang.lumo.domain.artifact.ArtifactKind
+import com.yuguang.lumo.domain.artifact.ExtractedArtifact
+import com.yuguang.lumo.ui.components.InkDots
+import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import kotlinx.coroutines.launch
 import com.yuguang.lumo.ui.theme.LumoIcons
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
 
-/** 轻量 Markdown：粗体、行内代码、链接、列表，以及围栏代码块。 */
+/** 轻量 Markdown：粗体、行内代码、链接、列表，以及围栏代码块（支持造物卡片）。 */
 @Composable
 fun MarkdownText(
     text: String,
@@ -55,14 +66,18 @@ fun MarkdownText(
     style: TextStyle = MaterialTheme.typography.bodyLarge,
     /** 流式生成中：块级结果按增量复用，避免每个 token 都重切整段。 */
     streaming: Boolean = false,
+    onRunArtifact: ((ExtractedArtifact) -> Unit)? = null,
+    onSaveArtifact: ((ExtractedArtifact) -> Unit)? = null,
 ) {
     val blocks = rememberMarkdownBlocks(text, streaming)
     if (blocks.none { it is MarkdownBlock.Code }) {
         InlineMarkdown(text = text.trim(), modifier = modifier, color = color, style = style)
         return
     }
+    var artifactIdx = 0
+    val defaultArtifactTitle = stringResource(R.string.artifact_default_title)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { blockIndex, block ->
             when (block) {
                 is MarkdownBlock.Paragraph -> {
                     if (block.text.isNotBlank()) {
@@ -74,7 +89,33 @@ fun MarkdownText(
                         )
                     }
                 }
-                is MarkdownBlock.Code -> CodeBlock(block = block, color = color)
+                is MarkdownBlock.Code -> {
+                    val detectedKind = if (onRunArtifact != null) {
+                        ArtifactExtractor.detectKind(block.language, block.code)
+                    } else {
+                        null
+                    }
+                    val extracted = if (detectedKind != null) {
+                        ExtractedArtifact(
+                            index = artifactIdx++,
+                            kind = detectedKind,
+                            language = block.language,
+                            title = ArtifactExtractor.inferTitle(detectedKind, block.code, defaultArtifactTitle),
+                            code = block.code,
+                        )
+                    } else {
+                        null
+                    }
+                    val weaving = streaming && blockIndex == blocks.lastIndex && detectedKind != null
+                    CodeBlock(
+                        block = block,
+                        color = color,
+                        artifact = extracted,
+                        weaving = weaving,
+                        onRunArtifact = onRunArtifact,
+                        onSaveArtifact = onSaveArtifact,
+                    )
+                }
             }
         }
     }
@@ -131,18 +172,135 @@ private fun InlineMarkdown(
     )
 }
 
-/** 代码块单独渲染，等宽字体、可横向滚动、一键复制。 */
+/** 代码块单独渲染，等宽字体、可横向滚动、一键复制；可运行造物额外呈现「运行 / 收藏」控制条。 */
 @Composable
-private fun CodeBlock(block: MarkdownBlock.Code, color: Color) {
+private fun CodeBlock(
+    block: MarkdownBlock.Code,
+    color: Color,
+    artifact: ExtractedArtifact? = null,
+    weaving: Boolean = false,
+    onRunArtifact: ((ExtractedArtifact) -> Unit)? = null,
+    onSaveArtifact: ((ExtractedArtifact) -> Unit)? = null,
+) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val copyLabel = stringResource(R.string.copy_code)
+    val palette = LocalLumoPalette.current
+    var expanded by remember(artifact == null) { mutableStateOf(artifact == null) }
+    val lineCount = remember(block.code) { block.code.lineSequence().count() }
+    val canCollapse = artifact != null && !weaving && lineCount > 8
+    val displayCode = remember(block.code, expanded, canCollapse) {
+        if (canCollapse && !expanded) {
+            block.code.lineSequence().take(8).joinToString("\n") + "\n…"
+        } else {
+            block.code
+        }
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
+            if (artifact != null && onRunArtifact != null) {
+                val kindLabelRes = when (artifact.kind) {
+                    ArtifactKind.HTML -> R.string.artifact_kind_html
+                    ArtifactKind.SVG -> R.string.artifact_kind_svg
+                    ArtifactKind.MERMAID -> R.string.artifact_kind_mermaid
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.cinnabar.copy(alpha = 0.10f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        LumoIcons.Craft,
+                        contentDescription = null,
+                        tint = palette.cinnabar,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = artifact.title,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = stringResource(kindLabelRes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.cinnabar,
+                            maxLines = 1,
+                        )
+                    }
+                    if (weaving) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            InkDots()
+                            Text(
+                                text = stringResource(R.string.artifact_weaving),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        if (onSaveArtifact != null) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                                    .clickable { onSaveArtifact(artifact) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    LumoIcons.Craft,
+                                    contentDescription = stringResource(R.string.artifact_save),
+                                    tint = palette.cinnabar,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = stringResource(R.string.artifact_save),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.cinnabar,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.cinnabar)
+                                .clickable { onRunArtifact(artifact) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                LumoIcons.Play,
+                                contentDescription = stringResource(R.string.artifact_run),
+                                tint = palette.sealInk,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = stringResource(R.string.artifact_run),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.sealInk,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -155,6 +313,19 @@ private fun CodeBlock(block: MarkdownBlock.Code, color: Color) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
+                if (canCollapse) {
+                    Text(
+                        text = stringResource(
+                            if (expanded) R.string.artifact_hide_code else R.string.artifact_show_code,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
                 IconButton(
                     onClick = {
                         scope.launch {
@@ -172,7 +343,7 @@ private fun CodeBlock(block: MarkdownBlock.Code, color: Color) {
                 }
             }
             Text(
-                text = block.code,
+                text = displayCode,
                 modifier = Modifier
                     .horizontalScroll(rememberScrollState())
                     .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),

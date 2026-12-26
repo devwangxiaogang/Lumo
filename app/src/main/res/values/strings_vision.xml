@@ -1,0 +1,30 @@
+<resources>
+    <string name="vision_eye_on">灵瞳已开</string>
+    <string name="vision_eye_off">开启灵瞳</string>
+    <string name="vision_eye_live">实时识图</string>
+    <string name="vision_eye_flip">翻转镜头</string>
+    <string name="vision_need_camera">需要相机权限以开启灵瞳取景或拍照直译</string>
+    <string name="vision_frame_failed">画面尚未就绪，提问已保留；等取景成功后重试。</string>
+    <string name="vision_no_model">当前未找到可用视觉模型</string>
+
+    <string name="voice_persona_label">剧场角色</string>
+    <string name="voice_persona_default">语光助手</string>
+    <string name="voice_persona_english">口语教练</string>
+    <string name="voice_persona_interview">技术面试官</string>
+    <string name="voice_persona_socratic">苏格拉底导师</string>
+    <string name="voice_save_chat">存为对话</string>
+    <string name="voice_saved_banner">通话已沉淀为对话（%1$d 轮）· 查看</string>
+    <string name="voice_saved_title">语音通话 · %1$s</string>
+
+    <string name="photo_camera_shot">拍照翻译</string>
+    <string name="photo_album_pick">相册选图</string>
+    <string name="photo_mode_overlay">原位叠译</string>
+    <string name="photo_mode_list">列表对照</string>
+    <string name="photo_overlay_tap_hint">点击任意译文贴片可复制，长按朗读</string>
+    <string name="photo_copied">译文已复制</string>
+    <string name="photo_camera_unavailable">无法启动系统相机</string>
+    <string name="vision_preparing_camera">正在准备相机…</string>
+    <string name="vision_frame_send_notice">摄像头仅本地取景；每次提问时才将当前画面随问题发送给视觉模型。</string>
+    <string name="voice_saving_transcript">正在保存通话…</string>
+    <string name="voice_transcript_save_failed">未能保存通话，请在新建通话前重试。</string>
+</resources>

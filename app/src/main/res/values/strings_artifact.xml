@@ -1,0 +1,64 @@
+<resources>
+    <!-- 造物工坊 / 活体画卷 -->
+    <string name="workshop_title">造物阁</string>
+    <string name="workshop_subtitle">断网沙盒 · 可交互离线微应用</string>
+    <string name="workshop_filter_all">全部</string>
+    <string name="workshop_filter_html">HTML</string>
+    <string name="workshop_filter_svg">SVG</string>
+    <string name="workshop_filter_mermaid">图示</string>
+    <string name="workshop_search_hint">搜索造物标题或内容…</string>
+    <string name="workshop_empty_title">尚未收藏造物</string>
+    <string name="workshop_empty_body">在对话中输入 /app 描述你的想法，或点击任意 AI 生成的 HTML / SVG / Mermaid 卡片上的「运行」并收藏至此。</string>
+    <string name="workshop_try_templates">灵感起手式</string>
+    <string name="workshop_tpl_mortgage">房贷计算器</string>
+    <string name="workshop_tpl_mortgage_prompt">带等额本息/等额本金对比、提前还款滑块与实时图表分析的交互式房贷计算器</string>
+    <string name="workshop_tpl_pomodoro">禅意番茄钟</string>
+    <string name="workshop_tpl_pomodoro_prompt">带圆形倒计时动效、专注/休息切换、自定义时长与本地完成记录统计的番茄钟微应用</string>
+    <string name="workshop_tpl_2048">雅致 2048</string>
+    <string name="workshop_tpl_2048_prompt">支持手指滑动与方向按钮、实时得分、最高分本地记录与撤回一步的 2048 小游戏</string>
+
+    <string name="artifact_default_title">未命名造物</string>
+    <string name="artifact_kind_html">微应用</string>
+    <string name="artifact_kind_svg">矢量画</string>
+    <string name="artifact_kind_mermaid">图示</string>
+    <string name="artifact_run">运行</string>
+    <string name="artifact_save">收藏</string>
+    <string name="artifact_saved">已收藏</string>
+    <string name="artifact_saved_toast">已收进造物阁</string>
+    <string name="artifact_weaving">编织造物中…</string>
+    <string name="artifact_show_code">展开源码</string>
+    <string name="artifact_hide_code">收起源码</string>
+    <string name="artifact_stage_title">活体画卷</string>
+    <string name="artifact_stage_empty">暂无正在运行的造物</string>
+    <string name="artifact_offline_badge">断网沙盒 · 零外链</string>
+    <string name="artifact_mode_preview">预览</string>
+    <string name="artifact_mode_source">源码</string>
+    <string name="artifact_reload">重载</string>
+    <string name="artifact_pin_shortcut">钉到桌面</string>
+    <string name="artifact_shortcut_requested">已请求添加到桌面</string>
+    <string name="artifact_shortcut_unsupported">当前桌面不支持快捷方式</string>
+    <string name="artifact_shortcut_save_first">请先收藏造物后再钉到桌面</string>
+    <string name="artifact_export_html">导出 HTML</string>
+    <string name="artifact_export_done">已导出造物 HTML</string>
+    <string name="artifact_export_failed">导出失败</string>
+    <string name="artifact_copy_code">复制源码</string>
+    <string name="artifact_copied_code">源码已复制</string>
+    <string name="artifact_open_chat">打开源对话</string>
+    <string name="artifact_pin_top">置顶</string>
+    <string name="artifact_unpin_top">取消置顶</string>
+    <string name="artifact_rename">重命名</string>
+    <string name="artifact_rename_title">重命名造物</string>
+    <string name="artifact_delete_title">删除造物</string>
+    <string name="artifact_delete_body">确认将「%1$s」从造物阁移除吗？此操作无法撤销。</string>
+    <string name="artifact_console_errors">沙盒控制台提示（%1$d）</string>
+    <string name="artifact_iterate_hint">一句话继续微调这个造物…</string>
+    <string name="artifact_iterate_send">微调</string>
+
+    <string name="cmd_app">造物工坊</string>
+    <string name="cmd_app_detail">生成可交互离线微应用，空参打开造物阁</string>
+
+    <string name="artifact_build_prompt">请为我制作一个可直接在手机端离线运行的完整交互式微应用：%1$s\n\n要求：\n1. 只输出一个完整的 ```html 代码块（可内联 CSS 与原生 JS），不要引用任何外部 CDN、字体、图片或网络接口；\n2. 优先使用语光双皮肤 CSS 变量（含兜底色）：var(--lumo-bg, #F2EADA)、var(--lumo-surface, #FAF5EA)、var(--lumo-surface-variant, #EDE6D6)、var(--lumo-ink, #232A26)、var(--lumo-sub, #4C574F)、var(--lumo-primary, #35626E)、var(--lumo-cinnabar, #B23A2E)、var(--lumo-gold, #B08A4A)、var(--lumo-outline, #D9D2C0)；\n3. 提供清晰的 &lt;title&gt;、移动端自适应触控布局，以及流畅优雅的交互反馈。</string>
+    <string name="artifact_iterate_prompt">请基于下面的现有造物「%1$s」进行修改：%2$s\n\n请只输出修改后的完整自包含 ```html 代码块（禁止外链/CDN，继续使用 var(--lumo-*) CSS 变量并保留原有可用功能）。\n\n当前源码：\n```html\n%3$s\n```</string>
+    <string name="artifact_iterate_svg_prompt">请基于下面的现有 SVG 矢量画「%1$s」进行修改：%2$s\n\n请输出修改后的完整自包含 ```svg 代码块。\n\n当前源码：\n```svg\n%3$s\n```</string>
+    <string name="artifact_iterate_mermaid_prompt">请基于下面的现有图示「%1$s」进行修改：%2$s\n\n请输出修改后的完整 ```mermaid 代码块。\n\n当前源码：\n```mermaid\n%3$s\n```</string>
+</resources>

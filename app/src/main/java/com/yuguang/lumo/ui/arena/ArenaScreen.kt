@@ -84,6 +84,7 @@ import java.util.Locale
 @Composable
 fun ArenaScreen(
     onBack: () -> Unit,
+    onOpenCouncil: () -> Unit = {},
     viewModel: ArenaViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -114,6 +115,15 @@ fun ArenaScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = LocalLumoPalette.current.gold,
                         )
+                    }
+                    TextButton(onClick = onOpenCouncil) {
+                        Icon(
+                            LumoIcons.Council,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(stringResource(R.string.council_entry_short), fontSize = 12.sp)
                     }
                 },
             )

@@ -3,6 +3,7 @@ package com.yuguang.lumo.data
 import android.content.Context
 import android.os.Build
 import com.yuguang.lumo.R
+import com.yuguang.lumo.domain.KnowledgeRepository
 import com.yuguang.lumo.domain.ToolSpec
 import com.yuguang.lumo.domain.emptyToolSchema
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -29,7 +30,7 @@ import javax.inject.Singleton
 /**
  * 本地工具注册表。
  *
- * 目前注册四个不依赖第三方服务的工具：时间、四则运算、取网页正文、检索自己的历史消息。
+ * 目前注册五个不依赖第三方服务的工具：时间、四则运算、取网页正文、检索自己的历史消息、检索本地知识库。
  * `generate_image` 仍在豆包侧单独处理（要 Seedream Key），不放进这里。
  *
  * 设计原则：
@@ -41,6 +42,7 @@ class ToolRegistry @Inject constructor(
     @ApplicationContext private val context: Context,
     private val http: OkHttpClient,
     private val search: ChatSearch,
+    private val knowledgeRepository: KnowledgeRepository,
     private val json: Json,
 ) {
     fun specs(): List<ToolSpec> = listOf(
@@ -91,6 +93,20 @@ class ToolRegistry @Inject constructor(
                 putJsonArray("required") { add(kotlinx.serialization.json.JsonPrimitive("query")) }
             },
         ) { args -> searchHistory(args.stringArg("query")) },
+        ToolSpec(
+            name = KB_SEARCH_TOOL,
+            description = "Search the user's imported offline local documents in the knowledge base and return the most relevant excerpts.",
+            parameters = buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("query") {
+                        put("type", "string")
+                        put("description", "Keywords or question to search in the local knowledge base")
+                    }
+                }
+                putJsonArray("required") { add(kotlinx.serialization.json.JsonPrimitive("query")) }
+            },
+        ) { args -> searchKnowledgeBase(args.stringArg("query")) },
     )
 
     fun spec(name: String): ToolSpec? = specs().firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -186,6 +202,17 @@ class ToolRegistry @Inject constructor(
         if (rows.isEmpty()) return "No matching messages"
         return rows.take(MAX_HITS).joinToString("\n") { row ->
             "${row.title.ifBlank { "(untitled)" }}: ${row.snippet.replace('\n', ' ').take(160)}"
+        }
+    }
+
+    private suspend fun searchKnowledgeBase(query: String?): String {
+        val keyword = query?.trim().orEmpty()
+        if (keyword.isEmpty()) return "Empty query"
+        val hits = runCatching { knowledgeRepository.search(keyword, MAX_HITS) }.getOrNull()
+            ?: return "Knowledge base search failed"
+        if (hits.isEmpty()) return "No matching knowledge base excerpts"
+        return hits.joinToString("\n") { hit ->
+            "[${hit.chunk.docTitle}] ${hit.chunk.content.replace('\n', ' ').take(300)}"
         }
     }
 
@@ -318,6 +345,7 @@ class ToolRegistry @Inject constructor(
         const val CALC_TOOL = "calculate"
         const val FETCH_TOOL = "fetch_url"
         const val SEARCH_TOOL = "search_my_chats"
+        const val KB_SEARCH_TOOL = "search_knowledge_base"
         const val MAX_EXPRESSION = 200
         const val MAX_BODY_BYTES = 8 * 1024
         const val MAX_HITS = 5

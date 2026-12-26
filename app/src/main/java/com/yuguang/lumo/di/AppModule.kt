@@ -6,6 +6,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.yuguang.lumo.data.local.AppDatabase
 import com.yuguang.lumo.data.local.ArenaDao
+import com.yuguang.lumo.data.local.ArtifactDao
 import com.yuguang.lumo.data.local.AttachmentDao
 import com.yuguang.lumo.data.local.ConversationDao
 import com.yuguang.lumo.data.local.DATABASE_VERSION
@@ -62,7 +63,8 @@ object AppModule {
                     message.contains("Bearer ", ignoreCase = true) ||
                     message.contains("X-Api-Key", ignoreCase = true) ||
                     message.contains("X-Api-Access-Key", ignoreCase = true) ||
-                    message.contains("X-Api-App-Key", ignoreCase = true)
+                    message.contains("X-Api-App-Key", ignoreCase = true) ||
+                    message.contains("x-goog-api-key", ignoreCase = true)
                 if (!secret) android.util.Log.d("AiHttp", message)
             }.apply { level = HttpLoggingInterceptor.Level.BASIC }
             builder.addInterceptor(logging)
@@ -100,6 +102,18 @@ object AppModule {
 
     @Provides
     fun provideStatsDao(database: AppDatabase): StatsDao = database.statsDao()
+
+    @Provides
+    fun provideArtifactDao(database: AppDatabase): ArtifactDao = database.artifactDao()
+
+    @Provides
+    fun provideCouncilDao(database: AppDatabase): com.yuguang.lumo.data.local.CouncilDao = database.councilDao()
+
+    @Provides
+    fun provideMcpDao(database: AppDatabase): com.yuguang.lumo.data.local.McpDao = database.mcpDao()
+
+    @Provides
+    fun provideKnowledgeDao(database: AppDatabase): com.yuguang.lumo.data.local.KnowledgeDao = database.knowledgeDao()
 
     @Provides
     @Singleton

@@ -701,6 +701,233 @@ object LumoIcons {
         }
     }
 
+    /** 造物：菱晶与工作台底座，代表「造物阁」与离线微应用。 */
+    val Craft: ImageVector = inkIcon("Lumo.Craft") {
+        stroke(1.8f) {
+            moveTo(12.0f, 3.8f)
+            lineTo(19.0f, 8.0f)
+            lineTo(19.0f, 16.0f)
+            lineTo(12.0f, 20.2f)
+            lineTo(5.0f, 16.0f)
+            lineTo(5.0f, 8.0f)
+            close()
+        }
+        stroke(1.6f) {
+            moveTo(5.0f, 8.0f)
+            lineTo(12.0f, 12.2f)
+            lineTo(19.0f, 8.0f)
+            moveTo(12.0f, 12.2f)
+            lineTo(12.0f, 20.2f)
+        }
+    }
+
+    /** 思绪画卷 / 分支树：根结点向双枝展开。 */
+    val MindMap: ImageVector = inkIcon("Lumo.MindMap") {
+        stroke(1.8f) {
+            moveTo(12.0f, 4.2f)
+            arcTo(2.1f, 2.1f, 0f, true, true, 12.0f, 8.4f)
+            arcTo(2.1f, 2.1f, 0f, true, true, 12.0f, 4.2f)
+            close()
+        }
+        stroke(1.7f) {
+            moveTo(12.0f, 8.4f)
+            quadTo(12.0f, 12.6f, 6.8f, 13.4f)
+            lineTo(6.8f, 15.6f)
+            moveTo(12.0f, 8.4f)
+            quadTo(12.0f, 12.6f, 17.2f, 13.4f)
+            lineTo(17.2f, 15.6f)
+        }
+        stroke(1.8f) {
+            moveTo(6.8f, 15.6f)
+            arcTo(2.0f, 2.0f, 0f, true, true, 6.8f, 19.6f)
+            arcTo(2.0f, 2.0f, 0f, true, true, 6.8f, 15.6f)
+            close()
+            moveTo(17.2f, 15.6f)
+            arcTo(2.0f, 2.0f, 0f, true, true, 17.2f, 19.6f)
+            arcTo(2.0f, 2.0f, 0f, true, true, 17.2f, 15.6f)
+            close()
+        }
+    }
+
+    /** 合流：两条平行弧线向上汇成一脉。 */
+    val Merge: ImageVector = inkIcon("Lumo.Merge") {
+        stroke(1.8f) {
+            moveTo(6.5f, 19.0f)
+            quadTo(6.5f, 12.2f, 12.0f, 10.6f)
+            moveTo(17.5f, 19.0f)
+            quadTo(17.5f, 12.2f, 12.0f, 10.6f)
+            moveTo(12.0f, 10.6f)
+            lineTo(12.0f, 4.6f)
+        }
+        stroke(1.8f) {
+            moveTo(8.8f, 7.6f)
+            lineTo(12.0f, 4.4f)
+            lineTo(15.2f, 7.6f)
+        }
+    }
+
+    /** 图钉：置顶造物或钉到桌面快捷方式。 */
+    val Pin: ImageVector = inkIcon("Lumo.Pin") {
+        stroke(1.8f) {
+            moveTo(8.4f, 4.8f)
+            lineTo(15.6f, 4.8f)
+            lineTo(14.6f, 10.6f)
+            lineTo(17.4f, 13.6f)
+            lineTo(6.6f, 13.6f)
+            lineTo(9.4f, 10.6f)
+            close()
+        }
+        stroke(1.8f) {
+            moveTo(12.0f, 13.6f)
+            lineTo(12.0f, 19.6f)
+        }
+    }
+
+    /** 星辉：四芒星与伴星，用于「记忆星图」。 */
+    val Sparkles: ImageVector = inkIcon("Lumo.Sparkles") {
+        stroke(1.7f) {
+            moveTo(11.0f, 4.4f)
+            quadTo(11.4f, 10.6f, 17.6f, 11.0f)
+            quadTo(11.4f, 11.4f, 11.0f, 17.6f)
+            quadTo(10.6f, 11.4f, 4.4f, 11.0f)
+            quadTo(10.6f, 10.6f, 11.0f, 4.4f)
+            close()
+        }
+        stroke(1.6f) {
+            moveTo(17.8f, 15.8f)
+            lineTo(17.8f, 19.6f)
+            moveTo(15.9f, 17.7f)
+            lineTo(19.7f, 17.7f)
+        }
+    }
+
+    /** 相机灵瞳：圆角机身 + 镜头圈。 */
+    val Camera: ImageVector = inkIcon("Lumo.Camera") {
+        stroke(1.8f) {
+            moveTo(5.0f, 8.2f)
+            lineTo(8.2f, 8.2f)
+            lineTo(9.8f, 5.6f)
+            lineTo(14.2f, 5.6f)
+            lineTo(15.8f, 8.2f)
+            lineTo(19.0f, 8.2f)
+            quadTo(20.4f, 8.2f, 20.4f, 9.6f)
+            lineTo(20.4f, 17.6f)
+            quadTo(20.4f, 19.0f, 19.0f, 19.0f)
+            lineTo(5.0f, 19.0f)
+            quadTo(3.6f, 19.0f, 3.6f, 17.6f)
+            lineTo(3.6f, 9.6f)
+            quadTo(3.6f, 8.2f, 5.0f, 8.2f)
+            close()
+        }
+        stroke(1.7f) {
+            moveTo(12.0f, 10.2f)
+            arcTo(3.2f, 3.2f, 0f, true, true, 12.0f, 16.6f)
+            arcTo(3.2f, 3.2f, 0f, true, true, 12.0f, 10.2f)
+            close()
+        }
+    }
+
+    /** 翻转镜头：双弧循环箭头。 */
+    val FlipCamera: ImageVector = inkIcon("Lumo.FlipCamera") {
+        stroke(1.8f) {
+            moveTo(5.6f, 10.8f)
+            quadTo(7.4f, 5.6f, 12.4f, 5.6f)
+            quadTo(16.6f, 5.6f, 18.4f, 9.4f)
+            moveTo(18.6f, 6.2f)
+            lineTo(18.6f, 9.6f)
+            lineTo(15.2f, 9.6f)
+        }
+        stroke(1.8f) {
+            moveTo(18.4f, 13.2f)
+            quadTo(16.6f, 18.4f, 11.6f, 18.4f)
+            quadTo(7.4f, 18.4f, 5.6f, 14.6f)
+            moveTo(5.4f, 17.8f)
+            lineTo(5.4f, 14.4f)
+            lineTo(8.8f, 14.4f)
+        }
+    }
+
+    /** 原位叠译：错叠透视图层。 */
+    val Overlay: ImageVector = inkIcon("Lumo.Overlay") {
+        stroke(1.7f) {
+            moveTo(12.0f, 4.4f)
+            lineTo(20.0f, 8.8f)
+            lineTo(12.0f, 13.2f)
+            lineTo(4.0f, 8.8f)
+            close()
+        }
+        stroke(1.7f) {
+            moveTo(4.4f, 13.2f)
+            lineTo(12.0f, 17.4f)
+            lineTo(19.6f, 13.2f)
+            moveTo(4.4f, 16.4f)
+            lineTo(12.0f, 20.4f)
+            lineTo(19.6f, 16.4f)
+        }
+    }
+
+    /** 诸神圆桌：中央圆案与四方席位。 */
+    val Council: ImageVector = inkIcon("Lumo.Council") {
+        stroke(1.8f) {
+            moveTo(12.0f, 7.6f)
+            arcTo(4.4f, 4.4f, 0f, true, true, 12.0f, 16.4f)
+            arcTo(4.4f, 4.4f, 0f, true, true, 12.0f, 7.6f)
+            close()
+        }
+        stroke(1.7f) {
+            moveTo(12.0f, 3.6f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 12.0f, 6.0f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 12.0f, 3.6f)
+            moveTo(12.0f, 18.0f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 12.0f, 20.4f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 12.0f, 18.0f)
+            moveTo(4.6f, 10.8f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 4.6f, 13.2f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 4.6f, 10.8f)
+            moveTo(19.4f, 10.8f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 19.4f, 13.2f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 19.4f, 10.8f)
+        }
+    }
+
+    /** MCP 灵枢插口：双节点连接榫卯。 */
+    val Mcp: ImageVector = inkIcon("Lumo.Mcp") {
+        stroke(1.8f) {
+            moveTo(9.0f, 15.0f)
+            lineTo(15.0f, 9.0f)
+            moveTo(7.4f, 12.2f)
+            lineTo(5.0f, 14.6f)
+            quadTo(3.6f, 16.0f, 5.0f, 17.4f)
+            lineTo(6.6f, 19.0f)
+            quadTo(8.0f, 20.4f, 9.4f, 19.0f)
+            lineTo(11.8f, 16.6f)
+            moveTo(16.6f, 11.8f)
+            lineTo(19.0f, 9.4f)
+            quadTo(20.4f, 8.0f, 19.0f, 6.6f)
+            lineTo(17.4f, 5.0f)
+            quadTo(16.0f, 3.6f, 14.6f, 5.0f)
+            lineTo(12.2f, 7.4f)
+        }
+    }
+
+    /** 本地知识库：展开书卷。 */
+    val Knowledge: ImageVector = inkIcon("Lumo.Knowledge") {
+        stroke(1.8f) {
+            moveTo(12.0f, 6.6f)
+            quadTo(8.6f, 4.8f, 4.2f, 5.6f)
+            lineTo(4.2f, 18.2f)
+            quadTo(8.6f, 17.4f, 12.0f, 19.2f)
+            quadTo(15.4f, 17.4f, 19.8f, 18.2f)
+            lineTo(19.8f, 5.6f)
+            quadTo(15.4f, 4.8f, 12.0f, 6.6f)
+            close()
+        }
+        stroke(1.6f) {
+            moveTo(12.0f, 6.6f)
+            lineTo(12.0f, 19.2f)
+        }
+    }
+
     // ---- 构件 ----
 
     private fun inkIcon(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =

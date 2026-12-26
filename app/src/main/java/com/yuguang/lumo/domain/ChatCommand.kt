@@ -12,6 +12,12 @@ import com.yuguang.lumo.R
 sealed interface ChatCommand {
     data class Draw(val prompt: String) : ChatCommand
 
+    data class App(val prompt: String) : ChatCommand
+
+    data object Tree : ChatCommand
+
+    data object Council : ChatCommand
+
     data class Translate(val text: String) : ChatCommand
 
     data class Summary(val text: String) : ChatCommand
@@ -29,6 +35,9 @@ sealed interface ChatCommand {
     companion object {
         /** 面板用的指令清单；insert 是点选后填回输入框的模板。 */
         fun specs(): List<ChatCommandSpec> = listOf(
+            ChatCommandSpec("/app", R.string.cmd_app, R.string.cmd_app_detail, "/app ", listOf("造物", "工坊", "app", "artifact")),
+            ChatCommandSpec("/tree", R.string.cmd_tree, R.string.cmd_tree_detail, "/tree", listOf("星图", "画卷", "分支", "tree", "mindmap")),
+            ChatCommandSpec("/council", R.string.cmd_council, R.string.cmd_council_detail, "/council", listOf("圆桌", "辩论", "council", "debate")),
             ChatCommandSpec("/draw", R.string.cmd_draw, R.string.cmd_draw_detail, "/draw ", listOf("画图", "draw", "image")),
             ChatCommandSpec("/translate", R.string.cmd_translate, R.string.cmd_translate_detail, "/translate ", listOf("翻译", "translate")),
             ChatCommandSpec("/summary", R.string.cmd_summary, R.string.cmd_summary_detail, "/summary ", listOf("总结", "summary", "summarize")),
@@ -49,6 +58,9 @@ sealed interface ChatCommand {
             val token = head.lowercase()
             val argument = text.substring(head.length).trim()
             return when (token) {
+                "/app", "/造物", "/工坊", "/artifact" -> App(argument)
+                "/tree", "/星图", "/画卷", "/mindmap" -> Tree
+                "/council", "/圆桌", "/辩论", "/debate" -> Council
                 "/draw", "/画图", "/画" -> Draw(argument)
                 "/translate", "/翻译" -> Translate(argument)
                 "/summary", "/summarize", "/总结" -> Summary(argument)

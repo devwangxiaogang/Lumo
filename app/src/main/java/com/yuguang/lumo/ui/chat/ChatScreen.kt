@@ -108,8 +108,11 @@ import com.yuguang.lumo.R
 import com.yuguang.lumo.data.ChatExporter
 import com.yuguang.lumo.data.local.ChatMediaStore
 import com.yuguang.lumo.domain.ChatCommand
+import com.yuguang.lumo.domain.artifact.ExtractedArtifact
+import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.ui.localizedSummary
@@ -119,6 +122,7 @@ import com.yuguang.lumo.ui.components.TierBadge
 import com.yuguang.lumo.domain.model.SpeechTier
 import com.yuguang.lumo.domain.model.ProviderId
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import java.io.File
 import android.content.ClipData
 import androidx.compose.ui.platform.LocalClipboard
@@ -158,9 +162,18 @@ fun ChatScreen(
     onOpenSection: (AppSection) -> Unit = {},
     onOpenConversation: (Long) -> Unit = {},
     onSeedTranslate: (String) -> Unit = {},
+    onOpenWorkshop: () -> Unit = {},
+    onOpenArtifactLive: () -> Unit = {},
+    onOpenMindMap: (Long) -> Unit = {},
+    onOpenCouncil: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
+    val drawRoute by viewModel.drawRoute.collectAsStateWithLifecycle()
+    val searchFocus by viewModel.searchFocus.collectAsStateWithLifecycle()
+    val searchNotice by viewModel.searchFocusNotice.collectAsStateWithLifecycle()
+    var highlightedSearchMessage by remember { mutableStateOf(0L) }
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -178,7 +191,7 @@ fun ChatScreen(
     var showCommands by remember { mutableStateOf(false) }
     // 1.3 分支：被编辑的用户消息（弹窗预填原文）。
     var editing by remember { mutableStateOf<ChatMessage?>(null) }
-    // 无参指令（/voice、/new、/help）点选后直接执行，带参指令只回填模板等用户补全。
+    // 无参指令（/voice、/new、/help、/tree）点选后直接执行，带参指令只回填模板等用户补全。
     val applyCommand: (String) -> Unit = { template ->
         viewModel.updateInput(template)
         if (!template.endsWith(" ")) viewModel.submit()
@@ -251,17 +264,42 @@ fun ChatScreen(
                 ChatNav.Voice -> onOpenSection(AppSection.VoiceChat)
                 ChatNav.Help -> showCommands = true
                 ChatNav.PickModel -> showModels = true
+                ChatNav.Workshop -> onOpenWorkshop()
+                ChatNav.ArtifactLive -> onOpenArtifactLive()
+                is ChatNav.MindMap -> onOpenMindMap(event.conversationId)
+                ChatNav.Council -> onOpenCouncil()
             }
         }
     }
     val tail = state.messages.lastOrNull()
     var previousCount by remember { mutableStateOf(0) }
-    LaunchedEffect(state.messages.size, tail?.content?.length, tail?.reasoning?.length, tail?.attachments?.size) {
+    val searchIndex = if (searchFocus > 0L) state.messages.asReversed().indexOfFirst { it.id == searchFocus } else -1
+    LaunchedEffect(searchFocus, searchIndex, state.messages.size, tail?.content?.length, tail?.reasoning?.length, tail?.attachments?.size) {
         val grew = state.messages.size > previousCount
         previousCount = state.messages.size
         if (state.messages.isEmpty()) return@LaunchedEffect
+        if (searchFocus > 0L) {
+            if (searchIndex >= 0) {
+                listState.scrollToItem(searchIndex)
+                highlightedSearchMessage = searchFocus
+                viewModel.finishSearchFocus()
+            }
+            return@LaunchedEffect
+        }
         if (grew || !listState.canScrollBackward) {
             listState.animateScrollToItem(0)
+        }
+    }
+    LaunchedEffect(searchNotice) {
+        searchNotice?.let {
+            snackbar.showSnackbar(it)
+            viewModel.clearSearchFocusNotice()
+        }
+    }
+    LaunchedEffect(highlightedSearchMessage) {
+        if (highlightedSearchMessage > 0L) {
+            delay(3_000)
+            highlightedSearchMessage = 0L
         }
     }
 
@@ -308,12 +346,50 @@ fun ChatScreen(
                             Spacer(Modifier.width(4.dp))
                             TierBadge(tier = SpeechTier.FREE)
                         }
+                        if (state.messages.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onOpenMindMap(conversation.id) },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    LumoIcons.MindMap,
+                                    contentDescription = stringResource(R.string.mindmap_title),
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
                     }
                     Box {
                         IconButton(onClick = { showMore = true }) {
                             Icon(LumoIcons.More, contentDescription = stringResource(R.string.more_actions))
                         }
                         DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                            if (conversation != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.mindmap_title)) },
+                                    leadingIcon = { Icon(LumoIcons.MindMap, contentDescription = null) },
+                                    onClick = {
+                                        showMore = false
+                                        onOpenMindMap(conversation.id)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.council_title)) },
+                                leadingIcon = { Icon(LumoIcons.Council, contentDescription = null) },
+                                onClick = {
+                                    showMore = false
+                                    onOpenCouncil()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.workshop_title)) },
+                                leadingIcon = { Icon(LumoIcons.Craft, contentDescription = null) },
+                                onClick = {
+                                    showMore = false
+                                    onOpenWorkshop()
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.persona_title)) },
                                 leadingIcon = { Icon(LumoIcons.Person, contentDescription = null) },
@@ -330,8 +406,10 @@ fun ChatScreen(
                                     onOpenSettings()
                                 },
                             )
-                            // 深度思考只对免费车道显示：豆包侧思考由模型默认行为决定。
-                            if (state.conversation?.provider == ProviderId.FREE) {
+                            // 深度思考对免费车道与 Gemini 原生车道显示（控制 thinking_level）。
+                            if (state.conversation?.provider == ProviderId.FREE ||
+                                state.conversation?.provider == ProviderId.GEMINI
+                            ) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.thinking_toggle)) },
                                     leadingIcon = {
@@ -415,6 +493,7 @@ fun ChatScreen(
                     input = state.input,
                     pendingImages = state.pendingImages,
                     drawMode = state.drawMode,
+                    drawRoute = drawRoute,
                     generating = state.generating,
                     voiceMode = voiceMode,
                     voicePhase = voicePhase,
@@ -478,6 +557,7 @@ fun ChatScreen(
                         MessageBubble(
                             message = message,
                             speaking = state.speakingId == message.id,
+                            highlightedSearch = highlightedSearchMessage == message.id,
                             branch = state.branches[message.id],
                             onBranchPrev = { id -> viewModel.switchBranch(id) },
                             onBranchNext = { id -> viewModel.switchBranch(id) },
@@ -501,6 +581,8 @@ fun ChatScreen(
                                 }
                             },
                             onPreview = { previewPath = it },
+                            onRunArtifact = { artifact -> viewModel.openArtifact(artifact, message.id) },
+                            onSaveArtifact = { artifact -> viewModel.saveArtifact(artifact, message.id) },
                         )
                     }
                 }
@@ -599,6 +681,75 @@ fun ChatScreen(
             messages = state.messages,
             onDismiss = { showUsage = false },
         )
+    }
+    pendingApproval?.takeIf { it.conversationId == conversation?.id }?.let { req ->
+        androidx.compose.runtime.key(req.id) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) },
+                title = { Text(stringResource(R.string.mcp_approval_title)) },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            stringResource(R.string.mcp_approval_server, req.serverName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_destination, req.destination),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_tool, req.toolName),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_risk),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_args),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Text(
+                            req.argumentsJson.ifBlank { "{}" },
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_trust_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.TRUST_CONVERSATION) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(stringResource(R.string.mcp_approval_trust)) }
+                        Text(
+                            stringResource(R.string.mcp_approval_timeout),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.ALLOW_ONCE) }) {
+                        Text(stringResource(R.string.mcp_approval_once))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) }) {
+                        Text(stringResource(R.string.mcp_approval_deny))
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -786,6 +937,7 @@ private fun ChatComposer(
     input: String,
     pendingImages: List<Uri>,
     drawMode: Boolean,
+    drawRoute: ImageGenerationRoute?,
     generating: Boolean,
     voiceMode: Boolean,
     voicePhase: VoicePhase,
@@ -886,9 +1038,14 @@ private fun ChatComposer(
                     }
                 }
             }
-            if (drawMode) {
+            if (drawMode || ChatCommand.parse(input) is ChatCommand.Draw) {
+                val destinationRes = when (drawRoute) {
+                    ImageGenerationRoute.GEMINI -> R.string.draw_route_gemini
+                    ImageGenerationRoute.SEEDREAM -> R.string.draw_route_seedream
+                    null -> R.string.need_doubao_for_draw
+                }
                 Text(
-                    stringResource(R.string.draw_hint),
+                    stringResource(destinationRes),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
@@ -1284,6 +1441,7 @@ private fun ChatHoldPad(
 private fun MessageBubble(
     message: ChatMessage,
     speaking: Boolean,
+    highlightedSearch: Boolean = false,
     branch: BranchEntry?,
     onBranchPrev: (Long) -> Unit,
     onBranchNext: (Long) -> Unit,
@@ -1292,6 +1450,8 @@ private fun MessageBubble(
     onSpeak: () -> Unit,
     onCopy: () -> Unit,
     onPreview: (String) -> Unit,
+    onRunArtifact: ((ExtractedArtifact) -> Unit)? = null,
+    onSaveArtifact: ((ExtractedArtifact) -> Unit)? = null,
 ) {
     val isUser = message.role == Role.USER
     val failed = message.status == MessageStatus.FAILED
@@ -1319,6 +1479,15 @@ private fun MessageBubble(
                     .combinedClickable(onClick = {}, onLongClick = { menuOpen = true }),
             ) {
                 Column(horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
+                    if (highlightedSearch) {
+                        Text(
+                            stringResource(R.string.home_search_message_found),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     if (!isUser) {
                         Text(
                             stringResource(R.string.voice_assistant),
@@ -1411,6 +1580,8 @@ private fun MessageBubble(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     // 只有正在生成的这一条需要增量解析；历史消息保持一次性解析。
                                     streaming = message.status == MessageStatus.STREAMING,
+                                    onRunArtifact = onRunArtifact,
+                                    onSaveArtifact = onSaveArtifact,
                                 )
                             }
                         }

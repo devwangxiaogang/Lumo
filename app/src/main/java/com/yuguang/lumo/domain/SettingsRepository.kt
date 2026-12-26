@@ -37,4 +37,9 @@ interface SettingsRepository {
     suspend fun autoTitleEnabled(): Boolean
 
     suspend fun setAutoTitleEnabled(enabled: Boolean)
+
+    /** 将检索到的文档片段加入模型请求。默认关闭；不影响单独的本机检索。 */
+    suspend fun ragEnabled(): Boolean
+
+    suspend fun setRagEnabled(enabled: Boolean)
 }

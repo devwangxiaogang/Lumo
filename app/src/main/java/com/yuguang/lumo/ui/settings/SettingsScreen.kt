@@ -68,6 +68,8 @@ fun SettingsHomeScreen(
     onOpenAbout: () -> Unit,
     // 统计页路由由 lead 在 AiApp 接线；默认空实现让参数保持向后兼容。
     onOpenUsageStats: () -> Unit = {},
+    onOpenMcp: () -> Unit = {},
+    onOpenKnowledge: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
     appearance: AppearanceViewModel = hiltViewModel(),
 ) {
@@ -149,8 +151,20 @@ fun SettingsHomeScreen(
                             valueColor = statusColor(config.apiKey.isNotBlank()),
                             onClick = { onOpenProvider(ProviderId.DOUBAO) },
                         )
+                        InkDivider(alpha = 0.45f)
                     }
-                    InkDivider(alpha = 0.45f)
+                    configs?.get(ProviderId.GEMINI)?.let { config ->
+                        SettingsRow(
+                            title = stringResource(ProviderId.GEMINI.nameRes),
+                            value = stringResource(
+                                if (config.apiKey.isNotBlank()) R.string.settings_status_configured
+                                else R.string.settings_status_missing,
+                            ),
+                            valueColor = statusColor(config.apiKey.isNotBlank()),
+                            onClick = { onOpenProvider(ProviderId.GEMINI) },
+                        )
+                        InkDivider(alpha = 0.45f)
+                    }
                     // 免费车道单独一行：不需要 Key，状态显示可用模型数。
                     configs?.get(ProviderId.FREE)?.let { _ ->
                         SettingsRow(
@@ -213,6 +227,24 @@ fun SettingsHomeScreen(
                 }
             }
             AnimatedEntrance(index = 4) {
+                SettingsGroup(
+                    title = stringResource(R.string.settings_section_nexus),
+                    mark = "枢",
+                ) {
+                    SettingsRow(
+                        title = stringResource(R.string.mcp_title),
+                        subtitle = stringResource(R.string.mcp_subtitle),
+                        onClick = onOpenMcp,
+                    )
+                    InkDivider(alpha = 0.45f)
+                    SettingsRow(
+                        title = stringResource(R.string.rag_title),
+                        subtitle = stringResource(R.string.rag_subtitle),
+                        onClick = onOpenKnowledge,
+                    )
+                }
+            }
+            AnimatedEntrance(index = 5) {
                 // 「关于」只剩一个入口，不再占一个分组：独立一条玻璃行，版本号直接给在右侧。
                 Column(
                     modifier = Modifier
@@ -226,7 +258,7 @@ fun SettingsHomeScreen(
                     )
                 }
             }
-            AnimatedEntrance(index = 5) {
+            AnimatedEntrance(index = 6) {
                 Text(
                     stringResource(R.string.settings_footer),
                     style = MaterialTheme.typography.bodySmall,

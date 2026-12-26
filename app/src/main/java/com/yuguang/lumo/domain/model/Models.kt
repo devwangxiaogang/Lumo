@@ -53,6 +53,25 @@ enum class ProviderId(
     ),
 
     /**
+     * Google Gemini 原生服务商（Interactions REST API，v1）。
+     * API Key 由用户在「设置 → Gemini」中填写并经 EncryptedSharedPreferences 加密落盘。
+     */
+    GEMINI(
+        nameRes = R.string.provider_gemini,
+        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1",
+        defaultModel = "gemini-helium",
+        models = listOf(
+            ModelOption("gemini-helium", "Gemini Helium", R.string.group_gemini, vision = true, contextWindow = 1_000_000, maxOutput = 65_536, reasoning = true),
+            ModelOption("gemini-4-neon", "Gemini 4 Neon", R.string.group_gemini, vision = true, contextWindow = 1_000_000, maxOutput = 65_536, reasoning = true),
+            ModelOption("gemini-4-carbon", "Gemini 4 Carbon", R.string.group_gemini, vision = true, contextWindow = 1_000_000, maxOutput = 65_536, reasoning = true),
+            ModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", R.string.group_gemini, vision = true, contextWindow = 1_000_000, maxOutput = 65_536, reasoning = true),
+            ModelOption("gemini-nano-banana-2.1", "Nano Banana 2.1", R.string.group_gemini_image, imageGen = true, contextWindow = 131_072, maxOutput = 32_768),
+            ModelOption("gemini-nano-banana-3", "Nano Banana 3", R.string.group_gemini_image, imageGen = true, contextWindow = 131_072, maxOutput = 65_536),
+        ),
+        requiresKey = true,
+    ),
+
+    /**
      * 免费车道：Kilo 公共网关的免费池，无需任何密钥。
      *
      * 清单会被远端目录覆盖；这里的静态项是断网 / 未刷新时的兜底。
@@ -286,12 +305,14 @@ data class WireMessage(
     /** tool 轮次对应的调用 id 与工具名。 */
     val toolCallId: String = "",
     val toolName: String = "",
+    /** Gemini 3/4 无状态工具轮次要求的思考签名。 */
+    val thoughtSignature: String = "",
 )
 
 data class ChatRequest(
     val model: String,
     val messages: List<WireMessage>,
-    /** 豆包对话可挂 generate_image 工具，由客户端执行 Seedream。 */
+    /** 豆包/Gemini 对话可挂 generate_image 工具，由客户端执行生图。 */
     val enableImageTool: Boolean = false,
     /** 是否请求思考过程。免费车道据此下发 reasoning.enabled。 */
     val thinking: Boolean = false,
@@ -327,7 +348,10 @@ data class ToolCallRequest(
 sealed interface StreamEvent {
     data class Delta(val text: String) : StreamEvent
     data class Reasoning(val text: String) : StreamEvent
-    data class ToolCalls(val calls: List<ToolCallRequest>) : StreamEvent
+    data class ToolCalls(
+        val calls: List<ToolCallRequest>,
+        val thoughtSignature: String = "",
+    ) : StreamEvent
     data class Completed(
         val promptTokens: Int?,
         val completionTokens: Int?,
@@ -349,6 +373,8 @@ object ModelCapabilities {
                     id.contains("vision") ||
                     id.contains("seed-1-6") ||
                     id.contains("seed-1-8")
+            ProviderId.GEMINI ->
+                !inferImageGen(id) && (id.startsWith("gemini-") || id.startsWith("gemma-4"))
             ProviderId.FREE ->
                 id.contains("vl") ||
                     id.contains("omni") ||
@@ -361,8 +387,10 @@ object ModelCapabilities {
         }
     }
 
-    fun inferImageGen(modelId: String): Boolean =
-        modelId.lowercase().contains("seedream")
+    fun inferImageGen(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        return id.contains("seedream") || id.contains("nano-banana") || id.endsWith("-image")
+    }
 
     fun arkKeep(modelId: String): Boolean {
         val id = modelId.lowercase()

@@ -12,19 +12,30 @@ import com.yuguang.lumo.data.local.ConversationEntity
 import com.yuguang.lumo.data.local.ConversationSummaryRow
 import com.yuguang.lumo.data.local.MessageDao
 import com.yuguang.lumo.data.local.MessageEntity
+import com.yuguang.lumo.data.mcp.ToolApprovalBus
 import com.yuguang.lumo.data.remote.DoubaoProvider
+import com.yuguang.lumo.data.remote.GeminiImageClient
 import com.yuguang.lumo.data.remote.SeedreamClient
 import com.yuguang.lumo.di.AppScope
 import com.yuguang.lumo.domain.ChatDraft
 import com.yuguang.lumo.domain.ChatRepository
+import com.yuguang.lumo.domain.KnowledgeRepository
 import com.yuguang.lumo.domain.LlmProvider
+import com.yuguang.lumo.domain.McpRepository
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
+import com.yuguang.lumo.domain.artifact.ArtifactExtractor
+import com.yuguang.lumo.domain.emptyToolSchema
+import com.yuguang.lumo.domain.mcp.McpProtocol
+import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
+import com.yuguang.lumo.domain.mindmap.BranchMerge
+import com.yuguang.lumo.domain.mindmap.MergeMode
 import com.yuguang.lumo.domain.model.AttachmentSource
 import com.yuguang.lumo.domain.model.BranchPath
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.ChatRequest
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.MessageAttachment
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.ProviderConfig
@@ -66,12 +77,16 @@ class ChatRepositoryImpl @Inject constructor(
     private val attachmentDao: AttachmentDao,
     private val mediaStore: ChatMediaStore,
     private val seedreamClient: SeedreamClient,
+    private val geminiImageClient: GeminiImageClient,
     private val modelCatalog: ModelCatalogRepository,
     private val providers: Map<ProviderId, @JvmSuppressWildcards LlmProvider>,
     private val settingsRepository: SettingsRepository,
     private val memoryStore: MemoryStore,
     private val autoTitler: AutoTitler,
     private val toolRegistry: ToolRegistry,
+    private val mcpRepository: McpRepository,
+    private val toolApprovalBus: ToolApprovalBus,
+    private val knowledgeRepository: KnowledgeRepository,
     private val json: Json,
     @AppScope private val appScope: CoroutineScope,
 ) : ChatRepository {
@@ -193,6 +208,7 @@ class ChatRepositoryImpl @Inject constructor(
         text: String,
         imageUris: List<Uri>,
         drawMode: Boolean,
+        expectedImageRoute: ImageGenerationRoute?,
     ): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && imageUris.isEmpty()) return context.getString(R.string.enter_message)
@@ -204,10 +220,14 @@ class ChatRepositoryImpl @Inject constructor(
         val (conversation, provider, config) = prepared
         // 仅显式画图模式触发生图，避免「画一张…」等口语误劫持普通聊天。
         val shouldDraw = drawMode
+        val imageTarget = if (shouldDraw) {
+            resolveImageTarget(provider) ?: return context.getString(R.string.need_doubao_for_draw)
+        } else null
         if (shouldDraw) {
-            val doubao = settingsRepository.get(ProviderId.DOUBAO)
-            // 生图只有豆包 Seedream：免费档与未填 Key 都给出明确说明。
-            if (doubao.apiKey.isBlank()) return context.getString(R.string.need_doubao_for_draw)
+            // UI 看到的目的地若已变化，保留草稿，禁止静默发给另一个服务商。
+            if (expectedImageRoute != null && expectedImageRoute != imageTarget?.route) {
+                return context.getString(R.string.draw_route_changed)
+            }
         } else {
             val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
             if (rejected != null) return rejected
@@ -229,6 +249,7 @@ class ChatRepositoryImpl @Inject constructor(
                         imported = imported,
                         insertUser = true,
                         parentId = conversation.leafMessageId,
+                        target = requireNotNull(imageTarget),
                     )
                 } else {
                     generate(conversation, provider, config, trimmed, imported, conversation.leafMessageId)
@@ -255,10 +276,10 @@ class ChatRepositoryImpl @Inject constructor(
         val user = last.parentId.takeIf { it > 0L }?.let { messageDao.byId(it) }
         val prompt = user?.content.orEmpty()
         val drawRetry = last.error.startsWith(DRAW_ERROR_PREFIX)
-        if (drawRetry) {
-            val doubao = settingsRepository.get(ProviderId.DOUBAO)
-            if (doubao.apiKey.isBlank()) return context.getString(R.string.need_doubao_for_draw)
-        } else {
+        val retryTarget = if (drawRetry) {
+            resolveImageTarget(provider) ?: return context.getString(R.string.need_doubao_for_draw)
+        } else null
+        if (!drawRetry) {
             val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
             if (rejected != null) return rejected
         }
@@ -276,6 +297,7 @@ class ChatRepositoryImpl @Inject constructor(
                         imported = refs,
                         insertUser = false,
                         parentId = last.parentId,
+                        target = requireNotNull(retryTarget),
                     )
                 } else {
                     // 当前 leaf 还是那条失败的助手消息，直接在这种位置补一条兄弟回复。
@@ -338,6 +360,96 @@ class ChatRepositoryImpl @Inject constructor(
         )
         if (leaf <= 0L) return context.getString(R.string.nothing_to_retry)
         conversationDao.setLeaf(conversation.id, leaf)
+        return null
+    }
+
+    override suspend fun forkFromNode(
+        conversationId: Long,
+        nodeId: Long,
+        text: String,
+        modelOverride: String?,
+    ): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return context.getString(R.string.enter_message)
+        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
+        val (conversation, provider, config) = prepared
+        val target = messageDao.byId(nodeId) ?: return context.getString(R.string.nothing_to_retry)
+        if (target.conversationId != conversationId) return context.getString(R.string.nothing_to_retry)
+        val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
+        if (rejected != null) return rejected
+        // USER 节点同级裂变（避免 USER→USER）；ASSISTANT 节点直接向下追问。
+        val parentId = if (target.role == Role.USER.name) target.parentId else target.id
+        val override = modelOverride?.trim()?.takeIf { it.isNotBlank() && it != conversation.model }
+        val effectiveConversation = if (override != null) {
+            conversationDao.touch(
+                id = conversation.id,
+                title = conversation.title,
+                model = override,
+                updatedAt = System.currentTimeMillis(),
+            )
+            conversation.copy(model = override)
+        } else {
+            conversation
+        }
+        if (!start(effectiveConversation.id) {
+                generate(
+                    conversation = effectiveConversation,
+                    provider = provider,
+                    config = config,
+                    newUserText = trimmed,
+                    imported = emptyList(),
+                    parentId = parentId,
+                )
+            }
+        ) {
+            return context.getString(R.string.generating)
+        }
+        return null
+    }
+
+    override suspend fun mergeBranches(
+        conversationId: Long,
+        branchALeafId: Long,
+        branchBLeafId: Long,
+        mode: MergeMode,
+        userInstruction: String,
+    ): String? {
+        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
+        val (conversation, provider, config) = prepared
+        val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
+        if (rejected != null) return rejected
+        val all = messageDao.list(conversationId).map { it.toDomain() }
+        if (!BranchMerge.canMerge(all, branchALeafId, branchBLeafId)) {
+            return context.getString(R.string.mindmap_merge_same_branch)
+        }
+        val mergeParentId = BranchMerge.resolveMergeParentId(all, branchALeafId, branchBLeafId)
+        val branchA = BranchMerge.extractDivergentSegment(all, branchALeafId, mergeParentId)
+        val branchB = BranchMerge.extractDivergentSegment(all, branchBLeafId, mergeParentId)
+        val hasArtifacts = (branchA + branchB).any { ArtifactExtractor.hasArtifact(it.content) }
+        val isEnglish = context.resources.configuration.locales[0].language.equals("en", ignoreCase = true)
+        val prompt = BranchMerge.buildMergePrompt(
+            mode = mode,
+            branchA = branchA,
+            branchB = branchB,
+            userInstruction = userInstruction,
+            hasArtifacts = hasArtifacts,
+            isEnglish = isEnglish,
+        )
+        if (!start(conversation.id) {
+                generate(
+                    conversation = conversation,
+                    provider = provider,
+                    config = config,
+                    newUserText = prompt,
+                    imported = emptyList(),
+                    parentId = mergeParentId,
+                )
+            }
+        ) {
+            return context.getString(R.string.generating)
+        }
         return null
     }
 
@@ -476,26 +588,44 @@ class ChatRepositoryImpl @Inject constructor(
             val historyLeaf = if (userId != 0L) userId else parentId
             val messages = buildWireHistory(conversation, historyLeaf)
             val doubaoKeyReady = settingsRepository.get(ProviderId.DOUBAO).apiKey.isNotBlank()
-            val enableTool = provider == ProviderId.DOUBAO && doubaoKeyReady
+            val geminiKeyReady = settingsRepository.get(ProviderId.GEMINI).apiKey.isNotBlank()
+            val enableTool = (provider == ProviderId.DOUBAO && doubaoKeyReady) ||
+                (provider == ProviderId.GEMINI && geminiKeyReady)
             val llm = providers[provider]
                 ?: error(context.getString(R.string.provider_missing, context.getString(provider.nameRes)))
-            // 本地工具只在收费车道声明：免费池的工具调用兼容性参差，
-            // 且免费档的定位是「能聊」，不追加重试轮次。
-            val toolSchemas = if (provider.requiresKey) {
+            // 本地工具在收费车道声明；MCP 外部工具在非免费车道声明（需用户逐次或会话级审批）。
+            val localSchemas = if (provider.requiresKey) {
                 toolRegistry.specs().map { spec ->
                     com.yuguang.lumo.data.remote.toolSchemaOf(spec.name, spec.description, spec.parameters)
                 }
             } else {
                 emptyList()
             }
+            val mcpSchemas = if (provider != ProviderId.FREE) {
+                runCatching { mcpRepository.enabledTools() }.getOrDefault(emptyList()).map { tool ->
+                    val schema = runCatching {
+                        json.parseToJsonElement(tool.inputSchemaJson).jsonObject
+                    }.getOrElse { emptyToolSchema() }
+                    com.yuguang.lumo.data.remote.toolSchemaOf(
+                        name = McpProtocol.namespacedToolName(tool.serverId, tool.name),
+                        description = "[MCP:${tool.serverName}] ${tool.description}",
+                        parameters = schema,
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            val toolSchemas = localSchemas + mcpSchemas
+            val offeredNames = toolSchemas.mapNotNull { it["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull }.toSet()
             var lastFlush = 0L
             var lastStream = 0L
             var pendingTools: List<ToolCallRequest> = emptyList()
+            var pendingThoughtSignature = ""
             // 一轮对话最多允许三轮工具调用，防止模型自己绕圈。
             val working = messages.toMutableList()
+            val trace = StringBuilder()
             var round = 0
             while (true) {
-                val trace = StringBuilder()
                 var roundContent = ""
                 var roundReasoning = ""
                 var completed = false
@@ -522,7 +652,7 @@ class ChatRepositoryImpl @Inject constructor(
                     when (event) {
                         is StreamEvent.Delta -> {
                             roundContent += event.text
-                            content = if (round == 0) roundContent else content + roundContent
+                            content += event.text
                             lastStream = publishStreaming(
                                 conversationId = conversation.id,
                                 messageId = assistantId,
@@ -544,7 +674,10 @@ class ChatRepositoryImpl @Inject constructor(
                             )
                             lastFlush = flush(assistantId, content, reasoning, lastFlush, force = false)
                         }
-                        is StreamEvent.ToolCalls -> pendingTools = event.calls
+                        is StreamEvent.ToolCalls -> {
+                            pendingTools = event.calls
+                            pendingThoughtSignature = event.thoughtSignature
+                        }
                         is StreamEvent.Completed -> {
                             usagePrompt += event.promptTokens ?: 0
                             usageCompletion += event.completionTokens ?: 0
@@ -566,11 +699,11 @@ class ChatRepositoryImpl @Inject constructor(
                 }
                 if (!completed) break
 
-                // 生图工具仍走豆包 Seedream 的独立分支。
+                // 生图工具走豆包 Seedream 或 Gemini Nano Banana 的独立分支。
                 val imageCall = pendingTools.firstOrNull { call ->
                     call.name.equals(DoubaoProvider.GENERATE_IMAGE_TOOL, ignoreCase = true)
                 }
-                if (imageCall != null) {
+                if (enableTool && imageCall != null) {
                     val body = content.ifBlank {
                         if (reasoning.isNotBlank()) context.getString(R.string.thinking_only_reply) else ""
                     }
@@ -583,7 +716,9 @@ class ChatRepositoryImpl @Inject constructor(
                     break
                 }
 
-                val executable = pendingTools.filter { toolRegistry.spec(it.name) != null }
+                val executable = pendingTools.filter {
+                    it.name in offeredNames && (toolRegistry.spec(it.name) != null || McpProtocol.isMcpToolName(it.name))
+                }
                 if (executable.isEmpty() || round >= MAX_TOOL_ROUNDS) {
                     val body = content.ifBlank {
                         if (reasoning.isNotBlank()) context.getString(R.string.thinking_only_reply) else ""
@@ -599,9 +734,27 @@ class ChatRepositoryImpl @Inject constructor(
                 }
 
                 // 把这一轮的助手回复与工具结果追加进历史，再请求下一轮。
-                working += WireMessage(Role.ASSISTANT, roundContent, toolCalls = executable)
+                working += WireMessage(
+                    role = Role.ASSISTANT,
+                    text = roundContent,
+                    toolCalls = executable,
+                    thoughtSignature = pendingThoughtSignature,
+                )
                 executable.forEach { call ->
-                    val result = toolRegistry.execute(call.name, call.argumentsJson)
+                    val result = if (McpProtocol.isMcpToolName(call.name)) {
+                        mcpRepository.callTool(call.name, call.argumentsJson) { tool, approvalKey, destination ->
+                            toolApprovalBus.requestApproval(
+                                conversationId = conversation.id,
+                                toolName = tool.name,
+                                serverName = tool.serverName,
+                                approvalKey = approvalKey,
+                                argumentsJson = call.argumentsJson,
+                                destination = destination,
+                            ) != ToolApprovalDecision.DENY
+                        }
+                    } else {
+                        toolRegistry.execute(call.name, call.argumentsJson)
+                    }
                     working += WireMessage(
                         Role.TOOL,
                         result,
@@ -619,6 +772,7 @@ class ChatRepositoryImpl @Inject constructor(
                     "",
                 )
                 pendingTools = emptyList()
+                pendingThoughtSignature = ""
                 round++
             }
         } catch (cancelled: CancellationException) {
@@ -719,8 +873,9 @@ class ChatRepositoryImpl @Inject constructor(
             "",
         )
         try {
-            attachGeneratedImage(assistantId, conversation, prompt, emptyList())
-            val caption = priorContent.ifBlank { context.getString(R.string.draw_done_seedream) }
+            val usedGemini = attachGeneratedImage(assistantId, conversation, prompt, emptyList())
+            val doneRes = if (usedGemini) R.string.draw_done_gemini else R.string.draw_done_seedream
+            val caption = priorContent.ifBlank { context.getString(doneRes) }
             messageDao.updateBody(assistantId, caption, "", MessageStatus.DONE.name, "")
         } catch (error: Exception) {
             messageDao.updateBody(
@@ -739,6 +894,7 @@ class ChatRepositoryImpl @Inject constructor(
         imported: List<ChatMediaStore.ImportedImage>,
         insertUser: Boolean,
         parentId: Long,
+        target: ImageTarget,
     ) {
         var assistantId = 0L
         var userId = 0L
@@ -791,10 +947,11 @@ class ChatRepositoryImpl @Inject constructor(
                     parentId = if (userId != 0L) userId else parentId,
                 ),
             )
-            attachGeneratedImage(assistantId, conversation, prompt, imported)
+            val usedGemini = attachGeneratedImage(assistantId, conversation, prompt, imported, target)
+            val doneRes = if (usedGemini) R.string.draw_done_gemini else R.string.draw_done_seedream
             messageDao.updateBody(
                 assistantId,
-                context.getString(R.string.draw_done_seedream),
+                context.getString(doneRes),
                 "",
                 MessageStatus.DONE.name,
                 "",
@@ -820,21 +977,48 @@ class ChatRepositoryImpl @Inject constructor(
         }
     }
 
+    private data class ImageTarget(val route: ImageGenerationRoute, val config: ProviderConfig)
+
+    private suspend fun resolveImageTarget(provider: ProviderId): ImageTarget? {
+        val doubao = settingsRepository.get(ProviderId.DOUBAO)
+        val gemini = settingsRepository.get(ProviderId.GEMINI)
+        val route = ImageGenerationRoute.select(provider, gemini.apiKey.isNotBlank(), doubao.apiKey.isNotBlank())
+            ?: return null
+        return ImageTarget(route, if (route == ImageGenerationRoute.GEMINI) gemini else doubao)
+    }
+
+    /** 返回 true 表示由 Gemini Nano Banana 生成，false 表示由豆包 Seedream 生成。 */
     private suspend fun attachGeneratedImage(
         assistantId: Long,
         conversation: ConversationEntity,
         prompt: String,
         imported: List<ChatMediaStore.ImportedImage>,
-    ) {
-        val doubao = settingsRepository.get(ProviderId.DOUBAO)
+        target: ImageTarget? = null,
+    ): Boolean {
+        val selected = target ?: resolveImageTarget(ProviderId.valueOf(conversation.provider))
+            ?: error(context.getString(R.string.need_doubao_for_draw))
+        val useGemini = selected.route == ImageGenerationRoute.GEMINI
         val refs = imported.mapNotNull { mediaStore.toDataUrl(it.path, it.mime) }
-        val result = seedreamClient.generate(
-            apiKey = doubao.apiKey,
-            baseUrl = doubao.baseUrl,
-            model = modelCatalog.preferredImageGenModel(),
-            prompt = prompt,
-            referenceDataUrls = refs,
-        )
+        val result = if (useGemini) {
+            val geminiImageModel = ImageGenerationRoute.geminiModel(
+                ProviderId.valueOf(conversation.provider), conversation.model,
+            )
+            geminiImageClient.generate(
+                apiKey = selected.config.apiKey,
+                baseUrl = selected.config.baseUrl,
+                model = geminiImageModel,
+                prompt = prompt,
+                referenceDataUrls = refs,
+            )
+        } else {
+            seedreamClient.generate(
+                apiKey = selected.config.apiKey,
+                baseUrl = selected.config.baseUrl,
+                model = modelCatalog.preferredImageGenModel(),
+                prompt = prompt,
+                referenceDataUrls = refs,
+            )
+        }
         val bytes = result.bytes ?: error(context.getString(R.string.image_gen_empty))
         val path = mediaStore.saveGenerated(bytes, result.mime)
         attachmentDao.insert(
@@ -848,6 +1032,7 @@ class ChatRepositoryImpl @Inject constructor(
                 sortOrder = 0,
             ),
         )
+        return useGemini
     }
 
     /**
@@ -898,12 +1083,23 @@ class ChatRepositoryImpl @Inject constructor(
         var imageCharsLeft = IMAGE_HISTORY_CHARS
         // 长期记忆：作为额外 system 消息插在人设之后，预算独立，不挤占对话历史。
         val memoryBlock = memoryStore.promptBlock()
+        val lastUserText = window.lastOrNull {
+            it.role == Role.USER.name && it.content.isNotBlank()
+        }?.content.orEmpty()
+        val ragBlock = if (settingsRepository.ragEnabled() && lastUserText.isNotBlank()) {
+            runCatching { knowledgeRepository.retrievePromptBlock(lastUserText) }.getOrDefault("")
+        } else {
+            ""
+        }
         return buildList {
             if (conversation.systemPrompt.isNotBlank()) {
                 add(WireMessage(Role.SYSTEM, conversation.systemPrompt))
             }
             if (memoryBlock.isNotBlank()) {
                 add(WireMessage(Role.SYSTEM, memoryBlock))
+            }
+            if (ragBlock.isNotBlank()) {
+                add(WireMessage(Role.SYSTEM, ragBlock))
             }
             window.forEach { row ->
                 val role = Role.valueOf(row.role)

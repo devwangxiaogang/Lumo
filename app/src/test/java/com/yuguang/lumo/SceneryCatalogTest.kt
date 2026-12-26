@@ -64,6 +64,11 @@ class SceneryCatalogTest {
             "settings/appearance" to Scene.Winter,
             "settings/provider/deepseek" to Scene.Winter,
             "arena" to Scene.Peaks,
+            "workshop" to Scene.Qinglu,
+            "artifact/live" to Scene.Qinglu,
+            "artifact/1" to Scene.Qinglu,
+            "mindmap/1" to Scene.SnowBamboo,
+            "memory-map" to Scene.SnowBamboo,
             // 更具体的 settings/stats 必须赢过 settings/*，否则用量页会画成寒林。
             "settings/stats" to Scene.SnowBamboo,
         )

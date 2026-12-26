@@ -1,0 +1,30 @@
+<resources>
+    <string name="vision_eye_on">Eye On</string>
+    <string name="vision_eye_off">Vision Eye</string>
+    <string name="vision_eye_live">Live Sight</string>
+    <string name="vision_eye_flip">Flip Camera</string>
+    <string name="vision_need_camera">Camera permission is needed for live sight or instant photo capture</string>
+    <string name="vision_frame_failed">The frame is not ready. Your question is kept; retry when the camera is ready.</string>
+    <string name="vision_no_model">No vision model available</string>
+
+    <string name="voice_persona_label">Persona</string>
+    <string name="voice_persona_default">Lumo</string>
+    <string name="voice_persona_english">Speaking Coach</string>
+    <string name="voice_persona_interview">Tech Interviewer</string>
+    <string name="voice_persona_socratic">Socratic Mentor</string>
+    <string name="voice_save_chat">Save Chat</string>
+    <string name="voice_saved_banner">Call saved to chat (%1$d turns) · View</string>
+    <string name="voice_saved_title">Voice Call · %1$s</string>
+
+    <string name="photo_camera_shot">Capture &amp; translate</string>
+    <string name="photo_album_pick">Gallery</string>
+    <string name="photo_mode_overlay">Overlay</string>
+    <string name="photo_mode_list">List</string>
+    <string name="photo_overlay_tap_hint">Tap a sticker to copy; long-press to speak</string>
+    <string name="photo_copied">Translation copied</string>
+    <string name="photo_camera_unavailable">Camera could not be launched</string>
+    <string name="vision_preparing_camera">Preparing camera…</string>
+    <string name="vision_frame_send_notice">Preview stays local. Each question sends the current camera frame to a vision model.</string>
+    <string name="voice_saving_transcript">Saving call…</string>
+    <string name="voice_transcript_save_failed">Could not save this call. Retry before starting another call.</string>
+</resources>

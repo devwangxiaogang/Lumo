@@ -6,20 +6,28 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yuguang.lumo.R
+import com.yuguang.lumo.data.ArtifactStageBus
 import com.yuguang.lumo.data.ChatExporter
+import com.yuguang.lumo.data.LiveArtifactDraft
 import com.yuguang.lumo.data.SpeechReader
 import com.yuguang.lumo.data.SpeechSplitter
 import com.yuguang.lumo.data.StreamingSpeaker
 import com.yuguang.lumo.data.local.ChatMediaStore
+import com.yuguang.lumo.data.mcp.ToolApprovalBus
 import com.yuguang.lumo.data.remote.DoubaoAsrClient
+import com.yuguang.lumo.domain.ArtifactRepository
 import com.yuguang.lumo.domain.ChatCommand
 import com.yuguang.lumo.domain.ChatRepository
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
+import com.yuguang.lumo.domain.artifact.ExtractedArtifact
+import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
+import com.yuguang.lumo.domain.mcp.ToolApprovalRequest
 import com.yuguang.lumo.domain.model.BranchIndex
 import com.yuguang.lumo.domain.model.BranchPath
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.ModelChoice
 import com.yuguang.lumo.domain.model.ProviderId
@@ -35,10 +43,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 data class ChatUiState(
@@ -79,6 +90,14 @@ sealed interface ChatNav {
     data object PickModel : ChatNav
 
     data object Help : ChatNav
+
+    data object Workshop : ChatNav
+
+    data object ArtifactLive : ChatNav
+
+    data class MindMap(val conversationId: Long) : ChatNav
+
+    data object Council : ChatNav
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -91,11 +110,22 @@ class ChatViewModel @Inject constructor(
     private val speechRecognizer: DoubaoAsrClient,
     private val speechReader: SpeechReader,
     private val exporter: ChatExporter,
-    savedStateHandle: SavedStateHandle,
+    private val artifactRepository: ArtifactRepository,
+    private val artifactStageBus: ArtifactStageBus,
+    private val toolApprovalBus: ToolApprovalBus,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val conversationId: Long = savedStateHandle.get<Long>("id")
         ?: savedStateHandle.get<String>("id")?.toLongOrNull()
         ?: error(context.getString(R.string.missing_conversation_id))
+
+    val pendingApproval: StateFlow<ToolApprovalRequest?> = toolApprovalBus.pending
+        .map { req -> req?.takeIf { it.conversationId == conversationId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun resolveApproval(requestId: String, decision: ToolApprovalDecision) {
+        toolApprovalBus.resolve(requestId, decision)
+    }
 
     private val input = MutableStateFlow("")
     private val pendingImages = MutableStateFlow<List<Uri>>(emptyList())
@@ -109,7 +139,27 @@ class ChatViewModel @Inject constructor(
     private val navFlow = MutableSharedFlow<ChatNav>(extraBufferCapacity = 4)
     val nav = navFlow.asSharedFlow()
 
+    private val focusFlow = MutableStateFlow(savedStateHandle.get<Long>("focus") ?: 0L)
+    val searchFocus: StateFlow<Long> = focusFlow
+    private val focusNotice = MutableStateFlow<String?>(null)
+    val searchFocusNotice: StateFlow<String?> = focusNotice
+
+    fun finishSearchFocus() {
+        focusFlow.value = 0L
+        savedStateHandle["focus"] = 0L
+    }
+
+    fun clearSearchFocusNotice() { focusNotice.value = null }
+
     private val conversationFlow = repository.observeConversation(conversationId)
+    val drawRoute: StateFlow<ImageGenerationRoute?> = combine(
+        conversationFlow,
+        settingsRepository.observe(ProviderId.GEMINI),
+        settingsRepository.observe(ProviderId.DOUBAO),
+    ) { conversation, gemini, doubao ->
+        conversation?.let { ImageGenerationRoute.select(it.provider, gemini.apiKey.isNotBlank(), doubao.apiKey.isNotBlank()) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val catalogFlow = conversationFlow.flatMapLatest { conversation ->
         if (conversation == null) flowOf(emptyList())
         else modelCatalog.observe(conversation.provider)
@@ -168,6 +218,48 @@ class ChatViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
+    /** 搜索消息是一次有明确目标的导航，不默认把用户带到当前分支的末尾。 */
+    private suspend fun prepareSearchFocus(targetId: Long) {
+        if (targetId <= 0L) return
+        try {
+            val conversation = conversationFlow.first()
+            val messages = repository.observeMessages(conversationId).first()
+            if (focusFlow.value != targetId) return
+            when (planSearchFocus(messages, conversation?.leafMessageId ?: 0L, targetId)) {
+                SearchFocusPlan.VISIBLE -> Unit
+                SearchFocusPlan.MISSING -> {
+                    focusNotice.value = context.getString(R.string.home_search_message_missing)
+                    finishSearchFocus()
+                }
+                SearchFocusPlan.SWITCH_BRANCH -> {
+                    val error = repository.switchBranch(conversationId, targetId)
+                    if (error != null) {
+                        focusNotice.value = error
+                        finishSearchFocus()
+                    } else {
+                        // Room 流是异步更新的；等到激活路径确实含目标后，由 LazyColumn 完成定位。
+                        val visible = withTimeoutOrNull(5_000L) {
+                            combine(conversationFlow, repository.observeMessages(conversationId)) { next, all ->
+                                planSearchFocus(all, next?.leafMessageId ?: 0L, targetId) == SearchFocusPlan.VISIBLE
+                            }.first { it }
+                        }
+                        if (visible == true) {
+                            focusNotice.value = context.getString(R.string.home_search_branch_opened)
+                        } else {
+                            focusNotice.value = context.getString(R.string.home_search_message_missing)
+                            finishSearchFocus()
+                        }
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            focusNotice.value = context.getString(R.string.home_search_message_missing)
+            finishSearchFocus()
+        }
+    }
+
     /**
      * 给激活路径里的消息算兄弟切换器数据；全量消息参与统计，切走的分支也算候选。
      *
@@ -197,6 +289,9 @@ class ChatViewModel @Inject constructor(
     )
 
     init {
+        if (focusFlow.value > 0L) {
+            viewModelScope.launch { prepareSearchFocus(focusFlow.value) }
+        }
         viewModelScope.launch {
             settingsRepository.observeSpeech().collect { preferences ->
                 autoReadEnabled = preferences.autoRead
@@ -360,14 +455,45 @@ class ChatViewModel @Inject constructor(
                     errorsFlow.emit(context.getString(R.string.cmd_need_argument, "/draw"))
                     return
                 }
+                val route = drawRoute.value
+                if (route == null) {
+                    errorsFlow.emit(context.getString(R.string.need_doubao_for_draw))
+                    return
+                }
                 cancelStreamingRead()
-                val reason = repository.send(conversationId, command.prompt, emptyList(), drawMode = true)
+                val reason = repository.send(conversationId, command.prompt, emptyList(), drawMode = true, expectedImageRoute = route)
                 if (reason == null) {
                     input.value = ""
                     drawMode.value = false
                 } else {
                     errorsFlow.emit(reason)
                 }
+            }
+
+            is ChatCommand.App -> {
+                if (command.prompt.isBlank()) {
+                    input.value = ""
+                    navFlow.emit(ChatNav.Workshop)
+                    return
+                }
+                cancelStreamingRead()
+                val prompt = context.getString(R.string.artifact_build_prompt, command.prompt)
+                val reason = repository.send(conversationId, prompt)
+                if (reason == null) {
+                    input.value = ""
+                } else {
+                    errorsFlow.emit(reason)
+                }
+            }
+
+            ChatCommand.Tree -> {
+                input.value = ""
+                navFlow.emit(ChatNav.MindMap(conversationId))
+            }
+
+            ChatCommand.Council -> {
+                input.value = ""
+                navFlow.emit(ChatNav.Council)
             }
 
             is ChatCommand.Translate -> {
@@ -463,8 +589,13 @@ class ChatViewModel @Inject constructor(
         val text = input.value
         val images = pendingImages.value
         val drawing = drawMode.value
+        val route = drawRoute.value
         viewModelScope.launch {
-            val reason = repository.send(conversationId, text, images, drawing)
+            if (drawing && route == null) {
+                errorsFlow.emit(context.getString(R.string.need_doubao_for_draw))
+                return@launch
+            }
+            val reason = repository.send(conversationId, text, images, drawing, expectedImageRoute = if (drawing) route else null)
             if (reason == null) {
                 input.value = ""
                 pendingImages.value = emptyList()
@@ -558,6 +689,32 @@ class ChatViewModel @Inject constructor(
             } else {
                 errorsFlow.tryEmit(failure.message)
             }
+        }
+    }
+
+    fun openArtifact(artifact: ExtractedArtifact, messageId: Long) {
+        artifactStageBus.openLive(
+            LiveArtifactDraft(
+                title = artifact.title,
+                kind = artifact.kind,
+                code = artifact.code,
+                conversationId = conversationId,
+                messageId = messageId,
+            ),
+        )
+        navFlow.tryEmit(ChatNav.ArtifactLive)
+    }
+
+    fun saveArtifact(artifact: ExtractedArtifact, messageId: Long) {
+        viewModelScope.launch {
+            artifactRepository.save(
+                title = artifact.title,
+                kind = artifact.kind,
+                code = artifact.code,
+                conversationId = conversationId,
+                messageId = messageId,
+            )
+            errorsFlow.tryEmit(context.getString(R.string.artifact_saved_toast))
         }
     }
 

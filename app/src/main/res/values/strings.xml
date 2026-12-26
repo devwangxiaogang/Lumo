@@ -60,8 +60,11 @@
     <string name="group_seed">Seed</string>
     <string name="group_ark_deepseek">方舟上的 DeepSeek</string>
     <string name="group_ark_glm">方舟上的 GLM</string>
+    <string name="group_gemini">Gemini</string>
+    <string name="group_gemini_image">Nano Banana 生图</string>
     <string name="provider_deepseek">DeepSeek</string>
     <string name="provider_doubao">豆包</string>
+    <string name="provider_gemini">Gemini</string>
     <string name="engine_doubao">豆包语音</string>
     <string name="engine_local">本机朗读</string>
     <string name="tier_paid">豆包（收费）</string>
@@ -286,9 +289,13 @@
     <string name="attach_image">添加图片</string>
     <string name="remove_image">移除图片</string>
     <string name="draw_mode">画图</string>
-    <string name="draw_hint">描述要生成的画面（使用豆包 Seedream），可附参考图</string>
-    <string name="need_doubao_for_draw">画图使用豆包 Seedream，请先在设置中填写豆包方舟 API Key</string>
+    <string name="draw_hint">描述要生成的画面，可附参考图</string>
+    <string name="need_doubao_for_draw">请先在设置中填写 Gemini 或豆包方舟 API Key</string>
+    <string name="draw_route_gemini">当前画图服务：Gemini Nano Banana。发送时会上传提示词和参考图（如有）。</string>
+    <string name="draw_route_seedream">当前画图服务：豆包 Seedream。发送时会上传提示词和参考图（如有）。</string>
+    <string name="draw_route_changed">画图服务已变化，请确认当前服务后再发送。</string>
     <string name="draw_done_seedream">已用豆包 Seedream 生成图片</string>
+    <string name="draw_done_gemini">已用 Gemini Nano Banana 生成图片</string>
     <string name="model_not_available">当前模型不可用或未开通，请在设置中刷新模型列表后换一个再试</string>
     <string name="model_no_vision">当前模型可能不支持识图，请换到支持视觉的模型</string>
     <string name="too_many_images">最多选择 %1$d 张图片</string>
@@ -322,7 +329,7 @@
     <string name="voice_connect_failed">连接失败</string>
 <string name="voice_connect_timeout">连接实时语音超时（10 秒内没有建立会话）：请确认账号已开通「实时语音（Seeduplex）」且网络可达，已切换到按住说话模式</string>
     <string name="backup_title">会话备份</string>
-    <string name="backup_note">导出为 ZIP（会话、消息与图片），可保存到文件管理器；导入会作为新会话加入</string>
+    <string name="backup_note">导出 ZIP：包含会话（含分支和图片）及已收藏的造物。导入会新增记录，造物仍可离线打开但不会关联原会话。不包含圆桌历史、长期记忆、知识库或服务商配置。</string>
     <string name="backup_export">导出会话</string>
     <string name="backup_import">导入会话</string>
     <string name="backup_export_done">已导出 %1$d 个会话</string>
@@ -432,7 +439,7 @@
     <string name="cmd_button">指令</string>
     <string name="cmd_sheet_title">斜杠指令</string>
     <string name="cmd_draw">画图</string>
-    <string name="cmd_draw_detail">用 Seedream 生图，等价于打开画笔模式</string>
+    <string name="cmd_draw_detail">用已配置的 Gemini Nano Banana 或豆包 Seedream 生图</string>
     <string name="cmd_translate">翻译</string>
     <string name="cmd_translate_detail">把这段文字送到翻译页</string>
     <string name="cmd_summary">总结</string>
@@ -456,7 +463,7 @@
     <string name="photo_need_image">先选一张图片</string>
     <string name="photo_translate_failed">图片翻译失败</string>
     <string name="photo_image_missing">图片读取失败</string>
-    <string name="photo_prompt_system">你是 OCR 与翻译引擎。只返回 JSON 对象：lines 是数组，每条包含 text（原文）与 translation（译文）。不要输出解释或 Markdown。</string>
+    <string name="photo_prompt_system">你是 OCR 与翻译引擎。只返回 JSON 对象：lines 是数组，每条包含 text（原文）、translation（译文），并尽量包含可选 box（归一化 [x, y, w, h]，范围 0 到 1）。不要输出解释或 Markdown。</string>
     <string name="photo_prompt_user">把图片里的文字逐行识别并翻译成 %1$s，保持原有顺序。</string>
     <string name="photo_run">开始识别翻译</string>
     <string name="photo_running">正在识别…</string>

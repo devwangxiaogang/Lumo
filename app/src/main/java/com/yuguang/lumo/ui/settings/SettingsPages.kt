@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -130,6 +132,8 @@ fun ProviderSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -201,6 +205,13 @@ fun ProviderSettingsScreen(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
+                    if (provider == ProviderId.GEMINI) {
+                        Text(
+                            stringResource(R.string.gemini_setup_native_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     OutlinedTextField(
                         value = config.apiKey,
                         onValueChange = { viewModel.update(config.copy(apiKey = it)) },
@@ -227,12 +238,26 @@ fun ProviderSettingsScreen(
                             label = { Text(stringResource(R.string.base_url)) },
                             singleLine = true,
                         )
+                        if (provider == ProviderId.GEMINI) {
+                            Text(
+                                stringResource(R.string.gemini_setup_url_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Button(
                         onClick = { viewModel.save(provider) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.save_provider, stringResource(provider.nameRes)))
+                    }
+                    if (provider == ProviderId.GEMINI) {
+                        Text(
+                            stringResource(R.string.gemini_setup_verify_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -1259,6 +1284,7 @@ private fun DangerSection(
 @Composable
 fun MemoryScreen(
     onBack: () -> Unit,
+    onOpenMemoryMap: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val snackbar = remember { SnackbarHostState() }
@@ -1297,6 +1323,12 @@ fun MemoryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                InkDivider(alpha = 0.45f)
+                SettingsRow(
+                    title = stringResource(R.string.memory_map_entry),
+                    subtitle = stringResource(R.string.memory_map_entry_sub),
+                    onClick = onOpenMemoryMap,
+                )
             }
             if (viewModel.memoryOn) {
                 SettingsGroup(stringResource(R.string.memory_add), mark = "数") {

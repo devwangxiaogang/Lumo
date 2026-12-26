@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_starting">Preparing…</string>
+    <string name="workflow_council_cancel_board">Cancel board</string>
+    <string name="workflow_council_no_entries">No statements yet. Start the next round.</string>
+    <string name="workflow_council_delete_title">Delete this council?</string>
+    <string name="workflow_council_delete_body">All statements and verdicts for this debate will be deleted. This cannot be undone.</string>
+    <string name="workflow_artifact_save_failed">Could not save the artifact. Try again.</string>
+    <string name="workflow_workshop_no_matches">No matching artifacts</string>
+    <string name="workflow_workshop_clear_filters">Clear filters</string>
+    <string name="workflow_memory_list">Memory list</string>
+    <string name="workflow_memory_group">%1$s (%2$d memories)</string>
+    <string name="workflow_memory_delete_title">Delete this memory?</string>
+    <string name="workflow_memory_delete_body">This memory will be deleted permanently.</string>
+    <string name="workflow_mindmap_nodes">Node list</string>
+</resources>

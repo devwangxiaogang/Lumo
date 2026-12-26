@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -142,6 +146,12 @@ fun ConversationListScreen(
     onNavigate: (AppSection) -> Unit,
     onOpenBackup: () -> Unit,
     onOpenArena: () -> Unit = {},
+    onOpenWorkshop: () -> Unit = {},
+    onOpenMemoryMap: () -> Unit = {},
+    onOpenCouncil: () -> Unit = {},
+    onOpenKnowledge: () -> Unit = {},
+    onOpenMcp: () -> Unit = {},
+    onOpenSearchHit: (Long, Long) -> Unit = { id, _ -> onOpenChat(id) },
     viewModel: ConversationListViewModel = hiltViewModel(),
 ) {
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
@@ -151,10 +161,14 @@ fun ConversationListScreen(
     var pendingDelete by remember { mutableStateOf<Conversation?>(null) }
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var menuFor by remember { mutableStateOf<Long?>(null) }
-    var query by remember { mutableStateOf("") }
-    var searchOpen by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var toolsExpanded by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { viewModel.refreshStarting() }
+    LaunchedEffect(Unit) {
+        viewModel.refreshStarting()
+        viewModel.searchMessages(if (searchOpen) query else "")
+    }
 
     val skin = LocalSkin.current
     val poemRes = remember(skin) { dailyPoemRes(skin = skin) }
@@ -213,6 +227,8 @@ fun ConversationListScreen(
                         },
                         onOpenSettings = { onNavigate(AppSection.Settings) },
                         onOpenBackup = onOpenBackup,
+                        onOpenWorkshop = onOpenWorkshop,
+                        onOpenMemoryMap = onOpenMemoryMap,
                     )
                 }
 
@@ -233,32 +249,57 @@ fun ConversationListScreen(
                     }
                 }
 
-                item {
-                    ArtStrip(
-                        onNewChat = { showCreate = true },
-                        onTranslate = { onNavigate(AppSection.Translate) },
-                        onVoice = { onNavigate(AppSection.VoiceChat) },
-                        onArena = onOpenArena,
-                    )
+                if (!searchOpen) {
+                    item {
+                        ArtStrip(
+                            onNewChat = { showCreate = true },
+                            onTranslate = { onNavigate(AppSection.Translate) },
+                            onVoice = { onNavigate(AppSection.VoiceChat) },
+                            onArena = onOpenArena,
+                        )
+                    }
+                    item(key = "tool-hub") {
+                        FeatureHub(
+                            expanded = toolsExpanded,
+                            onToggle = { toolsExpanded = !toolsExpanded },
+                            onOpenWorkshop = onOpenWorkshop,
+                            onOpenCouncil = onOpenCouncil,
+                            onOpenMemoryMap = onOpenMemoryMap,
+                            onOpenKnowledge = onOpenKnowledge,
+                            onOpenMcp = onOpenMcp,
+                        )
+                    }
                 }
 
                 // 消息正文检索结果：标题命中的会话照常显示，正文命中的另起一组。
                 if (query.isNotBlank()) {
                     val hits = viewModel.hits
                     item { GroupSeal(stringResource(R.string.search_in_messages), "文") }
-                    if (hits.isEmpty()) {
+                    if (hits.isEmpty() || viewModel.searchFailed) {
                         item {
-                            Text(
-                                stringResource(R.string.search_no_result),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    stringResource(
+                                        when {
+                                            viewModel.searching -> R.string.home_searching
+                                            viewModel.searchFailed -> R.string.home_search_failed
+                                            else -> R.string.search_no_result
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f).padding(start = 4.dp, bottom = 4.dp),
+                                )
+                                if (viewModel.searchFailed) {
+                                    TextButton(onClick = { viewModel.searchMessages(query) }) {
+                                        Text(stringResource(R.string.retry))
+                                    }
+                                }
+                            }
                         }
-                    } else {
-                        items(hits, key = { "hit-${it.messageId}" }) { hit ->
-                            SearchHitCard(hit = hit, onOpen = { onOpenChat(hit.conversationId) })
-                        }
+                    }
+                    items(hits, key = { "hit-${it.messageId}" }) { hit ->
+                        SearchHitCard(hit = hit, onOpen = { onOpenSearchHit(hit.conversationId, hit.messageId) })
                     }
                 }
 
@@ -429,9 +470,11 @@ private fun HomeHeader(
     onToggleSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenWorkshop: () -> Unit,
+    onOpenMemoryMap: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // 两行版式：第一行印 + 诗，第二行日期 + 搜索 + 「我」。
+    // 两行版式：第一行印 + 诗，第二行日期 + 造物阁 + 搜索 + 「我」。
     // 原来搜索独占一行，竖向白白吃掉 48dp，首屏少半张会话卡。
     Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -455,6 +498,22 @@ private fun HomeHeader(
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
                 modifier = Modifier.weight(1f),
             )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .glass(shape = CircleShape, tone = GlassTone.Paper, level = 0.7f),
+                contentAlignment = Alignment.Center,
+            ) {
+                IconButton(onClick = onOpenWorkshop, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = LumoIcons.Craft,
+                        contentDescription = stringResource(R.string.workshop_title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             SearchGlassButton(onOpen = onToggleSearch, size = 34.dp, active = searchOpen)
             Spacer(Modifier.width(8.dp))
             Box {
@@ -488,6 +547,22 @@ private fun HomeHeader(
                                 .glass(shape = RoundedCornerShape(18.dp), tone = GlassTone.Paper, level = 1f)
                                 .padding(vertical = 6.dp),
                         ) {
+                            ProfileMenuRow(
+                                icon = LumoIcons.Craft,
+                                label = stringResource(R.string.workshop_title),
+                            ) {
+                                menuOpen = false
+                                onOpenWorkshop()
+                            }
+                            InkDivider(Modifier.padding(horizontal = 14.dp))
+                            ProfileMenuRow(
+                                icon = LumoIcons.Sparkles,
+                                label = stringResource(R.string.memory_map_title),
+                            ) {
+                                menuOpen = false
+                                onOpenMemoryMap()
+                            }
+                            InkDivider(Modifier.padding(horizontal = 14.dp))
                             ProfileMenuRow(
                                 icon = LumoIcons.Settings,
                                 label = stringResource(R.string.section_settings),
@@ -646,6 +721,87 @@ private fun SearchField(
         }
     }
 }
+
+/** 新功能集中入口。保留现有四个艺术卡和旧入口，工具区可收起且搜索时不抢列表空间。 */
+@Composable
+private fun FeatureHub(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onOpenWorkshop: () -> Unit,
+    onOpenCouncil: () -> Unit,
+    onOpenMemoryMap: () -> Unit,
+    onOpenKnowledge: () -> Unit,
+    onOpenMcp: () -> Unit,
+) {
+    val title = stringResource(R.string.home_feature_hub)
+    val expandedLabel = stringResource(if (expanded) R.string.home_tools_expanded else R.string.home_tools_collapsed)
+    val tools = listOf(
+        HomeFeature(LumoIcons.Craft, stringResource(R.string.workshop_title), onOpenWorkshop),
+        HomeFeature(LumoIcons.Council, stringResource(R.string.council_title), onOpenCouncil),
+        HomeFeature(LumoIcons.Sparkles, stringResource(R.string.memory_map_title), onOpenMemoryMap),
+        HomeFeature(LumoIcons.Knowledge, stringResource(R.string.rag_title), onOpenKnowledge),
+        HomeFeature(LumoIcons.Mcp, stringResource(R.string.mcp_title), onOpenMcp),
+    )
+    val shape = RoundedCornerShape(18.dp)
+    Column(modifier = Modifier.fillMaxWidth().glass(shape, GlassTone.Paper, level = 0.85f)) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .semantics { stateDescription = expandedLabel }
+                .clickable(role = Role.Button, onClick = onToggle)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(LumoIcons.Sparkles, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                if (!expanded) {
+                    Text(stringResource(R.string.home_feature_hub_summary), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Icon(
+                if (expanded) LumoIcons.ChevronDown else LumoIcons.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (expanded) {
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
+                val columns = featureHubColumns(maxWidth.value, fontScale)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tools.chunked(columns).forEach { row ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { feature ->
+                                Row(
+                                    modifier = Modifier.weight(1f)
+                                        .glass(RoundedCornerShape(12.dp), GlassTone.Paper, level = 0.8f)
+                                        .clickable(role = Role.Button, onClick = feature.open)
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(feature.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        feature.label, style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class HomeFeature(val icon: ImageVector, val label: String, val open: () -> Unit)
 
 private val ART_CARD_HEIGHT = 120.dp
 

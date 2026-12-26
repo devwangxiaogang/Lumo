@@ -41,4 +41,13 @@ class ModelCapabilitiesTest {
         assertTrue(ModelCapabilities.inferImageGen("doubao-seedream-5-0-flash-260915"))
         assertFalse(ModelCapabilities.inferImageGen("doubao-seed-2-1-lite-260915"))
     }
+
+    @Test
+    fun geminiVisionAndNanoBananaImageGen() {
+        assertTrue(ModelCapabilities.inferVision(ProviderId.GEMINI, "gemini-helium"))
+        assertTrue(ModelCapabilities.inferVision(ProviderId.GEMINI, "gemini-4-carbon"))
+        assertFalse(ModelCapabilities.inferVision(ProviderId.GEMINI, "gemini-nano-banana-2.1"))
+        assertTrue(ModelCapabilities.inferImageGen("gemini-nano-banana-2.1"))
+        assertTrue(ModelCapabilities.inferImageGen("gemini-nano-banana-3"))
+    }
 }

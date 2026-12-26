@@ -5,6 +5,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -24,13 +25,20 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.yuguang.lumo.ui.arena.ArenaScreen
+import com.yuguang.lumo.ui.artifact.ArtifactStageScreen
+import com.yuguang.lumo.ui.artifact.WorkshopScreen
 import com.yuguang.lumo.ui.backdrop.BackdropHost
 import com.yuguang.lumo.ui.chat.ChatScreen
 import com.yuguang.lumo.ui.components.LumoNavSpec
 import com.yuguang.lumo.ui.components.SkinSwitchVeil
 import com.yuguang.lumo.ui.components.rememberNavSpec
+import com.yuguang.lumo.ui.council.CouncilScreen
 import com.yuguang.lumo.ui.list.ConversationListScreen
+import com.yuguang.lumo.ui.mcp.McpScreen
+import com.yuguang.lumo.ui.mindmap.MemoryMapScreen
+import com.yuguang.lumo.ui.mindmap.MindMapScreen
 import com.yuguang.lumo.ui.prefs.UiPreferences
+import com.yuguang.lumo.ui.rag.KnowledgeScreen
 import com.yuguang.lumo.ui.settings.AboutScreen
 import com.yuguang.lumo.ui.settings.AppearanceScreen
 import com.yuguang.lumo.ui.settings.DataSettingsScreen
@@ -58,7 +66,7 @@ object Routes {
     const val Conversations = "conversations"
     const val Translate = "translate"
     const val Voice = "voice"
-    const val Chat = "chat/{id}"
+    const val Chat = "chat/{id}?focus={focus}"
 
     const val Settings = "settings"
     const val Provider = "settings/provider/{provider}"
@@ -71,11 +79,30 @@ object Routes {
     /** 多模型擂台：独立入口，不占底部导航。 */
     const val Arena = "arena"
 
+    /** 诸神圆桌：多模型辩论与播客。 */
+    const val Council = "council"
+
+    /** 灵枢扩展：MCP 服务与本地知识库。 */
+    const val Mcp = "settings/mcp"
+    const val Knowledge = "settings/knowledge"
+
     /** 用量统计：从设置页进入。 */
     const val UsageStats = "settings/stats"
 
-    fun chat(id: Long) = "chat/$id"
+    /** 造物阁与活体画卷（离线微应用）。 */
+    const val Workshop = "workshop"
+    const val ArtifactLive = "artifact/live"
+    const val Artifact = "artifact/{id}"
+
+    /** 思绪画卷（2D 分支树）与记忆星图。 */
+    const val MindMap = "mindmap/{id}"
+    const val MemoryMap = "memory-map"
+
+    fun chat(id: Long, focusMessageId: Long = 0L) =
+        if (focusMessageId > 0L) "chat/$id?focus=$focusMessageId" else "chat/$id"
     fun provider(id: String) = "settings/provider/$id"
+    fun artifact(id: Long) = "artifact/$id"
+    fun mindMap(id: Long) = "mindmap/$id"
 }
 
 /**
@@ -98,12 +125,16 @@ fun AiApp(
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
-    // 分享内容只预填、不自动发送：既省额度，也让用户先看一眼。
-    LaunchedEffect(Unit) {
+    // 持续消费分享与桌面快捷方式意图（冷启动 + 热启动 onNewIntent 均有效）。
+    val pendingShare by shareViewModel.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShare) {
+        if (pendingShare == null) return@LaunchedEffect
         shareViewModel.handlePending { target ->
             when (target) {
                 is ShareTarget.Translate -> nav.navigate(Routes.Translate)
+                ShareTarget.Voice -> nav.openSection(AppSection.VoiceChat)
                 is ShareTarget.Chat -> nav.navigate(Routes.chat(target.conversationId))
+                is ShareTarget.Artifact -> nav.navigate(Routes.artifact(target.artifactId))
             }
         }
     }
@@ -149,7 +180,9 @@ fun AiApp(
             NavHost(
                 navController = nav,
                 startDestination = Routes.Conversations,
-                modifier = Modifier.padding(inner),
+                modifier = Modifier
+                    .padding(inner)
+                    .consumeWindowInsets(inner),
                 enterTransition = { spec.enter },
                 exitTransition = { spec.exit },
                 popEnterTransition = { spec.popEnter },
@@ -157,10 +190,18 @@ fun AiApp(
             ) {
                 composable(Routes.Conversations) {
                     ConversationListScreen(
-                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) },
+                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) { launchSingleTop = true } },
+                        onOpenSearchHit = { conversationId, messageId ->
+                            nav.navigate(Routes.chat(conversationId, messageId)) { launchSingleTop = true }
+                        },
                         onNavigate = { section -> nav.openSection(section) },
-                        onOpenBackup = { nav.navigate(Routes.Data) },
-                        onOpenArena = { nav.navigate(Routes.Arena) },
+                        onOpenBackup = { nav.navigate(Routes.Data) { launchSingleTop = true } },
+                        onOpenArena = { nav.navigate(Routes.Arena) { launchSingleTop = true } },
+                        onOpenWorkshop = { nav.navigate(Routes.Workshop) { launchSingleTop = true } },
+                        onOpenMemoryMap = { nav.navigate(Routes.MemoryMap) { launchSingleTop = true } },
+                        onOpenCouncil = { nav.navigate(Routes.Council) { launchSingleTop = true } },
+                        onOpenKnowledge = { nav.navigate(Routes.Knowledge) { launchSingleTop = true } },
+                        onOpenMcp = { nav.navigate(Routes.Mcp) { launchSingleTop = true } },
                     )
                 }
                 composable(Routes.Translate) {
@@ -168,7 +209,10 @@ fun AiApp(
                 }
                 composable(
                     route = Routes.Chat,
-                    arguments = listOf(navArgument("id") { type = NavType.LongType }),
+                    arguments = listOf(
+                        navArgument("id") { type = NavType.LongType },
+                        navArgument("focus") { type = NavType.LongType; defaultValue = 0L },
+                    ),
                 ) {
                     ChatScreen(
                         onBack = { nav.popBackStack() },
@@ -179,10 +223,17 @@ fun AiApp(
                             shareViewModel.seedTranslate(text)
                             nav.navigate(Routes.Translate)
                         },
+                        onOpenWorkshop = { nav.navigate(Routes.Workshop) },
+                        onOpenArtifactLive = { nav.navigate(Routes.ArtifactLive) },
+                        onOpenMindMap = { id -> nav.navigate(Routes.mindMap(id)) },
+                        onOpenCouncil = { nav.navigate(Routes.Council) },
                     )
                 }
                 composable(Routes.Voice) {
-                    VoiceChatScreen(onBack = { nav.popBackStack() })
+                    VoiceChatScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) },
+                    )
                 }
                 composable(Routes.Settings) {
                     SettingsHomeScreen(
@@ -194,13 +245,69 @@ fun AiApp(
                         onOpenMemory = { nav.navigate(Routes.Memory) },
                         onOpenAbout = { nav.navigate(Routes.About) },
                         onOpenUsageStats = { nav.navigate(Routes.UsageStats) },
+                        onOpenMcp = { nav.navigate(Routes.Mcp) },
+                        onOpenKnowledge = { nav.navigate(Routes.Knowledge) },
                     )
                 }
                 composable(Routes.Arena) {
-                    ArenaScreen(onBack = { nav.popBackStack() })
+                    ArenaScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenCouncil = { nav.navigate(Routes.Council) },
+                    )
+                }
+                composable(Routes.Council) {
+                    CouncilScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenArtifactLive = { nav.navigate(Routes.ArtifactLive) },
+                    )
+                }
+                composable(Routes.Mcp) {
+                    McpScreen(onBack = { nav.popBackStack() })
+                }
+                composable(Routes.Knowledge) {
+                    KnowledgeScreen(onBack = { nav.popBackStack() })
                 }
                 composable(Routes.UsageStats) {
                     UsageStatsScreen(onBack = { nav.popBackStack() })
+                }
+                composable(Routes.Workshop) {
+                    WorkshopScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenArtifact = { id -> nav.navigate(Routes.artifact(id)) },
+                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) },
+                    )
+                }
+                composable(Routes.ArtifactLive) {
+                    ArtifactStageScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) { launchSingleTop = true } },
+                    )
+                }
+                composable(
+                    route = Routes.Artifact,
+                    arguments = listOf(navArgument("id") { type = NavType.LongType }),
+                ) {
+                    ArtifactStageScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) { launchSingleTop = true } },
+                    )
+                }
+                composable(
+                    route = Routes.MindMap,
+                    arguments = listOf(navArgument("id") { type = NavType.LongType }),
+                ) {
+                    MindMapScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenArtifactLive = { nav.navigate(Routes.ArtifactLive) },
+                    )
+                }
+                composable(Routes.MemoryMap) {
+                    MemoryMapScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) },
+                        onOpenMindMap = { id -> nav.navigate(Routes.mindMap(id)) },
+                        onOpenMemorySettings = { nav.navigate(Routes.Memory) },
+                    )
                 }
                 composable(
                     route = Routes.Provider,
@@ -222,7 +329,10 @@ fun AiApp(
                     DataSettingsScreen(onBack = { nav.popBackStack() })
                 }
                 composable(Routes.Memory) {
-                    MemoryScreen(onBack = { nav.popBackStack() })
+                    MemoryScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenMemoryMap = { nav.navigate(Routes.MemoryMap) },
+                    )
                 }
                 composable(Routes.About) {
                     AboutScreen(onBack = { nav.popBackStack() })

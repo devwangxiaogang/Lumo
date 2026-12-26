@@ -62,9 +62,22 @@ class ChatCommandTest {
     }
 
     @Test
+    fun `parses app and tree commands with aliases`() {
+        assertEquals(ChatCommand.App(""), ChatCommand.parse("/app"))
+        assertEquals(ChatCommand.App("番茄钟"), ChatCommand.parse("/造物 番茄钟"))
+        assertEquals(ChatCommand.App("calc"), ChatCommand.parse("/artifact calc"))
+        assertEquals(ChatCommand.Tree, ChatCommand.parse("/tree"))
+        assertEquals(ChatCommand.Tree, ChatCommand.parse("/星图"))
+        assertEquals(ChatCommand.Tree, ChatCommand.parse("/画卷"))
+        assertEquals(ChatCommand.Council, ChatCommand.parse("/council"))
+        assertEquals(ChatCommand.Council, ChatCommand.parse("/圆桌"))
+        assertEquals(ChatCommand.Council, ChatCommand.parse("/辩论"))
+    }
+
+    @Test
     fun `catalog covers every documented trigger`() {
         val triggers = ChatCommand.specs().map { it.trigger }
-        assertEquals(listOf("/draw", "/translate", "/summary", "/model", "/voice", "/new", "/help"), triggers)
+        assertEquals(listOf("/app", "/tree", "/council", "/draw", "/translate", "/summary", "/model", "/voice", "/new", "/help"), triggers)
         assertTrue(ChatCommand.specs().all { it.keywords.isNotEmpty() })
     }
 }

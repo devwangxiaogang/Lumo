@@ -202,6 +202,37 @@ fun TranslateScreen(
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri -> viewModel.selectPhoto(uri) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val needCameraText = stringResource(R.string.vision_need_camera)
+    val cameraUnavailableText = stringResource(R.string.photo_camera_unavailable)
+    val photoCopiedText = stringResource(R.string.photo_copied)
+    var pendingCaptureUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCaptureUri
+        pendingCaptureUri = null
+        if (success && uri != null) viewModel.acceptCapture(uri)
+        else viewModel.discardCapture(uri)
+    }
+    val launchCameraCapture: () -> Unit = capture@{
+        if (pendingCaptureUri != null) return@capture
+        runCatching {
+            val uri = viewModel.newCaptureUri()
+            pendingCaptureUri = uri
+            takePhoto.launch(uri)
+        }.onFailure {
+            viewModel.discardCapture(pendingCaptureUri)
+            pendingCaptureUri = null
+            android.widget.Toast.makeText(context, cameraUnavailableText, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) launchCameraCapture()
+        else android.widget.Toast.makeText(context, needCameraText, android.widget.Toast.LENGTH_SHORT).show()
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         when {
             !granted && pendingTextMic -> {
@@ -228,13 +259,19 @@ fun TranslateScreen(
         onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
     DisposableEffect(Unit) {
-        onDispose { viewModel.leaveLive() }
+        onDispose {
+            viewModel.leaveLive()
+            if (!view.context.findActivity().isChangingConfigurations) viewModel.clearPhoto()
+        }
     }
     SectionScaffold(
         section = AppSection.Translate,
         title = stringResource(R.string.nav_translate),
         onNavigate = { section ->
-            if (section != AppSection.Translate) viewModel.leaveLive()
+            if (section != AppSection.Translate) {
+                viewModel.leaveLive()
+                viewModel.clearPhoto()
+            }
             onNavigate(section)
         },
         actions = {
@@ -344,11 +381,24 @@ fun TranslateScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
                         },
+                        onCapture = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                            ) {
+                                launchCameraCapture()
+                            } else {
+                                cameraPermission.launch(Manifest.permission.CAMERA)
+                            }
+                        },
                         onTranslate = viewModel::translatePhoto,
+                        onCancel = viewModel::cancelPhoto,
+                        onClear = viewModel::clearPhoto,
+                        onPickTarget = { picking = PickTarget.TextTarget },
                         onCopy = { text ->
                             scope.launch {
                                 clipboard.setClipEntry(ClipData.newPlainText(clipLabel, text).toClipEntry())
                             }
+                            android.widget.Toast.makeText(context, photoCopiedText, android.widget.Toast.LENGTH_SHORT).show()
                         },
                         onSpeak = { text -> viewModel.speak("photo-line", text) },
                         modifier = Modifier.fillMaxSize(),

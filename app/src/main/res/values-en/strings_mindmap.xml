@@ -1,0 +1,58 @@
+<resources>
+    <!-- Mind Map / Branch Merge / Memory Star Map -->
+    <string name="mindmap_title">Thought Scroll</string>
+    <string name="mindmap_title_arcane">Star Map</string>
+    <string name="mindmap_stats">%1$d nodes · %2$d branches · %3$d artifacts</string>
+    <string name="mindmap_fit_all">Fit all</string>
+    <string name="mindmap_center_active">Active</string>
+    <string name="mindmap_merge_mode">Merge</string>
+    <string name="mindmap_merge_exit">Exit merge</string>
+    <string name="mindmap_merge_hint_a">Tap the first parallel branch (Branch A)</string>
+    <string name="mindmap_merge_hint_b">Branch A picked — tap another branch (Branch B)</string>
+    <string name="mindmap_merge_ready">Two branches selected — ready to merge</string>
+    <string name="mindmap_merge_open_sheet">Merge Now</string>
+    <string name="mindmap_merge_same_branch">Choose two parallel branches (neither an ancestor of the other)</string>
+    <string name="mindmap_merge_title">Parallel Branch Merge</string>
+    <string name="mindmap_merge_branch_a">Branch A</string>
+    <string name="mindmap_merge_branch_b">Branch B</string>
+    <string name="mindmap_merge_artifact_badge">Artifact detected: will synthesize into one offline mini-app</string>
+    <string name="mindmap_merge_mode_synthesize">Synthesize</string>
+    <string name="mindmap_merge_mode_compare">Compare</string>
+    <string name="mindmap_merge_instruction_hint">Optional: extra guidance for the merge…</string>
+    <string name="mindmap_merge_confirm">Run Merge</string>
+    <string name="mindmap_empty_title">Blank scroll</string>
+    <string name="mindmap_empty_body">Send a message in chat and your branching thought tree will unfold here.</string>
+    <string name="mindmap_role_user">You</string>
+    <string name="mindmap_role_assistant">Lumo</string>
+    <string name="mindmap_role_other">System</string>
+    <string name="mindmap_tokens">%1$d tokens</string>
+    <string name="mindmap_active_badge">Active path</string>
+    <string name="mindmap_action_switch">Switch here</string>
+    <string name="mindmap_action_fork">Fork</string>
+    <string name="mindmap_action_run_artifact">Run artifact</string>
+    <string name="mindmap_action_set_merge">Pick to merge</string>
+    <string name="mindmap_fork_title">Fork a new branch</string>
+    <string name="mindmap_fork_note">Keeps existing branches intact. Optionally pick another model to explore.</string>
+    <string name="mindmap_fork_prompt_hint">Enter your new direction or follow-up…</string>
+    <string name="mindmap_fork_model_label">Model (optional)</string>
+    <string name="mindmap_fork_send">Fork &amp; Send</string>
+    <string name="mindmap_busy">Conversation is generating, please wait</string>
+    <string name="mindmap_node_empty">(Empty or artifact node)</string>
+
+    <string name="memory_map_title">Memory Star Map</string>
+    <string name="memory_map_entry">Star Map View</string>
+    <string name="memory_map_entry_sub">Explore memory constellations across conversations in 2D</string>
+    <string name="memory_map_center_lumos">Memory</string>
+    <string name="memory_map_center_arcane">Nexus</string>
+    <string name="memory_map_unlinked">General</string>
+    <string name="memory_map_hub_count">%1$d memories</string>
+    <string name="memory_map_empty_title">Quiet sky</string>
+    <string name="memory_map_empty_body">Enable long-term memory or add entries manually to illuminate your constellation here.</string>
+    <string name="memory_map_go_memory">Memory Settings</string>
+    <string name="memory_map_enable">Enable memory</string>
+    <string name="memory_map_open_chat">Open chat</string>
+    <string name="memory_map_open_tree">Thought Scroll</string>
+
+    <string name="cmd_tree">Thought Scroll</string>
+    <string name="cmd_tree_detail">Open the 2D branch mind map and merge tool</string>
+</resources>

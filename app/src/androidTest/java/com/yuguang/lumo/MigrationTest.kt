@@ -11,6 +11,7 @@ import com.yuguang.lumo.data.local.MIGRATION_2_3
 import com.yuguang.lumo.data.local.MIGRATION_3_4
 import com.yuguang.lumo.data.local.MIGRATION_4_5
 import com.yuguang.lumo.data.local.MIGRATION_5_6
+import com.yuguang.lumo.data.local.MIGRATION_6_7
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -46,9 +47,9 @@ class MigrationTest {
 
     @Test
     fun migrate2To3KeepsMessagesAndAddsAttachments() {
-        // 必须登记完整迁移链：AppDatabase 已经是 v6，只给 2→3 时 Room 会要求 2→6 而失败。
+        // 必须登记完整迁移链：AppDatabase 已经是 v7，少登记任意一步都会要求 2→7 而失败。
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .build()
         try {
             // 第一次拿 writableDatabase 时执行迁移并校验 schema。

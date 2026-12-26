@@ -1,0 +1,10 @@
+<resources>
+    <string name="quick_reply_incomplete">The reply is incomplete and cannot be continued in chat.</string>
+    <string name="quick_reply_save_failed">Could not save the reply. Please try again.</string>
+    <string name="quick_reply_stopped">Stopped. This reply was not saved.</string>
+    <string name="quick_reply_timeout">The reply timed out. Try again.</string>
+    <string name="quick_reply_unavailable">The selected model service is unavailable.</string>
+    <string name="quick_reply_saving">Saving…</string>
+    <string name="quick_reply_receiving">Receiving reply…</string>
+    <string name="quick_reply_retry">Retry last question</string>
+</resources>

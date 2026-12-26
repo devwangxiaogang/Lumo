@@ -93,6 +93,12 @@ class SettingsRepositoryImpl @Inject constructor(
         prefs.edit().putBoolean(AUTO_TITLE, enabled).apply()
     }
 
+    override suspend fun ragEnabled(): Boolean = prefs.getBoolean(RAG_ENABLED, false)
+
+    override suspend fun setRagEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(RAG_ENABLED, enabled).apply()
+    }
+
     private fun writeSpeech(preferences: SpeechPreferences) {
         val saved = preferences.copy(translationModel = preferences.translationModel.trim())
         speechState.value = saved
@@ -196,5 +202,6 @@ class SettingsRepositoryImpl @Inject constructor(
         const val AUTO_READ = "autoRead"
         const val MEMORY_ENABLED = "memoryEnabled"
         const val AUTO_TITLE = "autoTitleEnabled"
+        const val RAG_ENABLED = "ragEnabled"
     }
 }

@@ -26,6 +26,18 @@ sealed interface IncomingShare {
 
     /** 分享图片：新建会话并挂上附件。 */
     data class Images(val uris: List<Uri>) : IncomingShare
+
+    /** 从桌面快捷方式直达已收藏的离线造物。 */
+    data class OpenArtifact(val artifactId: Long) : IncomingShare
+
+    /** 从悬浮灵犀条直达实时语音。 */
+    data object OpenVoice : IncomingShare
+
+    /** 从悬浮灵犀条直达翻译页。 */
+    data object OpenTranslate : IncomingShare
+
+    /** 从悬浮灵犀条转入指定会话继续聊。 */
+    data class OpenChat(val conversationId: Long) : IncomingShare
 }
 
 @Singleton
@@ -50,6 +62,16 @@ class IncomingShareBus @Inject constructor(
     }
 
     private fun parse(intent: Intent): IncomingShare? = when (intent.action) {
+        ACTION_OPEN_ARTIFACT -> {
+            val id = intent.getLongExtra(EXTRA_ARTIFACT_ID, 0L)
+            if (id > 0L) IncomingShare.OpenArtifact(id) else null
+        }
+        ACTION_OPEN_VOICE -> IncomingShare.OpenVoice
+        ACTION_OPEN_TRANSLATE -> IncomingShare.OpenTranslate
+        ACTION_OPEN_CHAT -> {
+            val id = intent.getLongExtra(EXTRA_CONVERSATION_ID, 0L)
+            if (id > 0L) IncomingShare.OpenChat(id) else null
+        }
         Intent.ACTION_SEND -> {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
             when {
@@ -89,4 +111,13 @@ class IncomingShareBus @Inject constructor(
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
+
+    companion object {
+        const val ACTION_OPEN_ARTIFACT = "com.yuguang.lumo.ACTION_OPEN_ARTIFACT"
+        const val EXTRA_ARTIFACT_ID = "artifact_id"
+        const val ACTION_OPEN_VOICE = "com.yuguang.lumo.ACTION_OPEN_VOICE"
+        const val ACTION_OPEN_TRANSLATE = "com.yuguang.lumo.ACTION_OPEN_TRANSLATE"
+        const val ACTION_OPEN_CHAT = "com.yuguang.lumo.ACTION_OPEN_CHAT"
+        const val EXTRA_CONVERSATION_ID = "conversation_id"
+    }
 }

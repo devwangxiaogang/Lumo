@@ -16,6 +16,7 @@ import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.SelectedModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -38,16 +39,35 @@ class ConversationListViewModel @Inject constructor(
     var hits by mutableStateOf<List<SearchHitRow>>(emptyList())
         private set
 
+    var searching by mutableStateOf(false)
+        private set
+    var searchFailed by mutableStateOf(false)
+        private set
     private var searchJob: Job? = null
+    private var searchGeneration = 0L
 
     fun searchMessages(query: String) {
+        val generation = ++searchGeneration
         searchJob?.cancel()
-        if (query.isBlank()) {
-            hits = emptyList()
-            return
-        }
+        hits = emptyList()
+        searchFailed = false
+        searching = query.isNotBlank()
+        if (!searching) return
         searchJob = viewModelScope.launch {
-            search.search(query).collect { hits = it }
+            try {
+                search.search(query.trim()).collect {
+                    if (generation == searchGeneration) {
+                        hits = it
+                        searching = false
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (generation == searchGeneration) searchFailed = true
+            } finally {
+                if (generation == searchGeneration) searching = false
+            }
         }
     }
 
@@ -67,11 +87,13 @@ class ConversationListViewModel @Inject constructor(
     val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = combine(
         modelCatalog.observe(ProviderId.DEEPSEEK),
         modelCatalog.observe(ProviderId.DOUBAO),
+        modelCatalog.observe(ProviderId.GEMINI),
         modelCatalog.observe(ProviderId.FREE),
-    ) { deepseek, doubao, free ->
+    ) { deepseek, doubao, gemini, free ->
         mapOf(
             ProviderId.DEEPSEEK to deepseek,
             ProviderId.DOUBAO to doubao,
+            ProviderId.GEMINI to gemini,
             ProviderId.FREE to free,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
