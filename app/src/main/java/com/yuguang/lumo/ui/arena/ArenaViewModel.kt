@@ -105,19 +105,7 @@ class ArenaViewModel @Inject constructor(
     private val runsFlow = repository.observeRuns()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val catalogsFlow = combine(
-        modelCatalog.observe(ProviderId.DEEPSEEK),
-        modelCatalog.observe(ProviderId.DOUBAO),
-        modelCatalog.observe(ProviderId.GEMINI),
-        modelCatalog.observe(ProviderId.FREE),
-    ) { deepseek, doubao, gemini, free ->
-        mapOf(
-            ProviderId.DEEPSEEK to deepseek,
-            ProviderId.DOUBAO to doubao,
-            ProviderId.GEMINI to gemini,
-            ProviderId.FREE to free,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    private val catalogsFlow = modelCatalog.observeAllProviders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private val baseFlow = combine(
         promptFlow,

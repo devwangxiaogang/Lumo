@@ -63,14 +63,20 @@ object EndpointUrls {
     fun geminiInteractions(baseUrl: String): String =
         "${geminiRoot(baseUrl)}/interactions"
 
+    fun openAiRoot(baseUrl: String): String = root(baseUrl, ProviderId.OPENAI).let {
+        if (it.endsWith("/v1")) it else "$it/v1"
+    }
+
+    fun openAiResponses(baseUrl: String): String = "${openAiRoot(baseUrl)}/responses"
+
     fun chatCompletions(baseUrl: String, provider: ProviderId): String =
-        "${root(baseUrl, provider)}/chat/completions"
+        "${if (provider == ProviderId.OPENAI) openAiRoot(baseUrl) else root(baseUrl, provider)}/chat/completions"
 
     fun models(baseUrl: String, provider: ProviderId): String =
-        if (provider == ProviderId.GEMINI) {
-            "${geminiRoot(baseUrl)}/models"
-        } else {
-            "${root(baseUrl, provider)}/models"
+        when (provider) {
+            ProviderId.GEMINI -> "${geminiRoot(baseUrl)}/models"
+            ProviderId.OPENAI -> "${openAiRoot(baseUrl)}/models"
+            else -> "${root(baseUrl, provider)}/models"
         }
 
     fun imageGenerations(baseUrl: String, provider: ProviderId = ProviderId.DOUBAO): String =

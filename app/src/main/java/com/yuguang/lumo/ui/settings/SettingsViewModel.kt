@@ -18,8 +18,10 @@ import com.yuguang.lumo.data.SelfTestItem
 import com.yuguang.lumo.data.local.MemoryEntity
 import com.yuguang.lumo.data.prefs.RecoveryNotice
 import com.yuguang.lumo.data.prefs.SecretStorageState
+import com.yuguang.lumo.domain.McpRepository
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
+import com.yuguang.lumo.domain.model.GatewayConfig
 import com.yuguang.lumo.domain.model.FreeTtsBackend
 import com.yuguang.lumo.domain.model.ModelChoice
 import com.yuguang.lumo.domain.model.ProviderConfig
@@ -35,8 +37,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
@@ -50,6 +56,7 @@ class SettingsViewModel @Inject constructor(
     private val freeHealth: FreeModelHealth,
     private val secretStorage: SecretStorageState,
     private val recoveryNotice: RecoveryNotice,
+    mcpRepository: McpRepository,
 ) : ViewModel() {
     var configs by mutableStateOf<Map<ProviderId, ProviderConfig>?>(null)
         private set
@@ -63,51 +70,130 @@ class SettingsViewModel @Inject constructor(
     var speech by mutableStateOf(SpeechPreferences())
         private set
 
+    val gateway = settingsRepository.observeGateway()
+    // Home reads only committed, shared repository state; provider editors keep separate drafts.
+    val savedConfigs = settingsRepository.observeDirectAll()
+    val memoryOn = settingsRepository.observeMemoryEnabled()
+    val autoTitleEnabled = settingsRepository.observeAutoTitleEnabled()
+    val ragEnabled = settingsRepository.observeRagEnabled()
+    val mcpEnabledCount: StateFlow<Int?> = mcpRepository.observeServers()
+        .map<List<com.yuguang.lumo.domain.mcp.McpServer>, Int?> { servers -> servers.count { it.enabled } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    var gatewaySaving by mutableStateOf(false)
+        private set
+    var gatewayError by mutableStateOf<String?>(null)
+        private set
+
+    var gatewayCheckMessage by mutableStateOf<String?>(null)
+        private set
+    var gatewayChecking by mutableStateOf(false)
+        private set
+    private var gatewayCheckJob: Job? = null
+    private var gatewayCheckGeneration = 0L
+
+    fun saveGateway(config: GatewayConfig) {
+        if (gatewaySaving) return
+        gatewayCheckGeneration++
+        gatewayCheckJob?.cancel()
+        gatewayChecking = false
+        gatewayCheckMessage = null
+        gatewaySaving = true
+        gatewayError = null
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { settingsRepository.saveGateway(config) }
+                configs = savedConfigs.value
+                gatewayError = context.getString(R.string.gateway_saved)
+                if (config.enabled) checkGateway()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                gatewayError = context.getString(R.string.gateway_save_failed)
+            } finally {
+                gatewaySaving = false
+            }
+        }
+    }
+
+    /** Authentication/catalog verification is separate from locally saved mode. Never send a chat. */
+    fun checkGateway() {
+        val config = gateway.value
+        if (!config.enabled || !config.ready || gatewayChecking) return
+        val generation = ++gatewayCheckGeneration
+        gatewayCheckJob?.cancel()
+        gatewayChecking = true
+        gatewayCheckMessage = null
+        gatewayCheckJob = viewModelScope.launch {
+            var succeeded = 0
+            var failed = 0
+            try {
+                for (provider in ProviderId.entries) {
+                    if (gateway.value != config || generation != gatewayCheckGeneration) return@launch
+                    if (modelCatalog.refresh(provider) == null) succeeded++ else failed++
+                }
+                if (gateway.value == config && generation == gatewayCheckGeneration) gatewayCheckMessage = context.getString(
+                    R.string.gateway_check_result, succeeded, failed,
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (gateway.value == config && generation == gatewayCheckGeneration) gatewayCheckMessage = context.getString(R.string.gateway_check_failed)
+            } finally {
+                if (generation == gatewayCheckGeneration) gatewayChecking = false
+            }
+        }
+    }
+
+    fun clearDirectCredentials() {
+        if (gatewaySaving) return
+        gatewaySaving = true
+        gatewayError = null
+        viewModelScope.launch {
+            try {
+                settingsRepository.clearDirectCredentials()
+                configs = savedConfigs.value
+                gatewayError = context.getString(R.string.gateway_clear_done)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                gatewayError = context.getString(R.string.gateway_save_failed)
+            } finally {
+                gatewaySaving = false
+            }
+        }
+    }
+
     var refreshing by mutableStateOf(false)
         private set
 
     private val messagesFlow = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val messages = messagesFlow.asSharedFlow()
 
-    val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = combine(
-        modelCatalog.observe(ProviderId.DEEPSEEK),
-        modelCatalog.observe(ProviderId.DOUBAO),
-        modelCatalog.observe(ProviderId.GEMINI),
-        modelCatalog.observe(ProviderId.FREE),
-    ) { deepseek, doubao, gemini, free ->
-        mapOf(
-            ProviderId.DEEPSEEK to deepseek,
-            ProviderId.DOUBAO to doubao,
-            ProviderId.GEMINI to gemini,
-            ProviderId.FREE to free,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = modelCatalog.observeAllProviders().stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     init {
         viewModelScope.launch {
-            configs = ProviderId.entries.associateWith { settingsRepository.get(it) }
-            speech = settingsRepository.speech()
+            configs = savedConfigs.value
+            settingsRepository.observeSpeech().collect { speech = it }
         }
     }
 
     fun setEngine(engine: TtsEngine) {
         viewModelScope.launch {
             settingsRepository.editSpeech { it.copy(engine = engine) }
-            speech = settingsRepository.speech()
         }
     }
 
     fun setLiveVoice(voice: VoiceChoice) {
         viewModelScope.launch {
             settingsRepository.editSpeech { it.copy(liveVoice = voice) }
-            speech = settingsRepository.speech()
         }
     }
 
     fun setSpeaker(speaker: VoiceChoice) {
         viewModelScope.launch {
             settingsRepository.editSpeech { it.copy(speaker = speaker) }
-            speech = settingsRepository.speech()
         }
     }
 
@@ -115,14 +201,12 @@ class SettingsViewModel @Inject constructor(
     fun setTier(tier: SpeechTier) {
         viewModelScope.launch {
             settingsRepository.editSpeech { it.copy(tier = tier) }
-            speech = settingsRepository.speech()
         }
     }
 
     fun setFreeTtsBackend(backend: FreeTtsBackend) {
         viewModelScope.launch {
             settingsRepository.editSpeech { it.copy(freeTtsBackend = backend) }
-            speech = settingsRepository.speech()
         }
     }
 
@@ -130,38 +214,27 @@ class SettingsViewModel @Inject constructor(
     fun setAutoRead(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.editSpeech { it.copy(autoRead = enabled) }
-            speech = settingsRepository.speech()
         }
     }
 
     fun setMemoryEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setMemoryEnabled(enabled)
-            memoryOn = enabled
         }
     }
 
     /** AI 自动标题开关。默认开；关闭后列表沿用首条消息截断标题。 */
-    var autoTitleEnabled by mutableStateOf(true)
-        private set
-
     fun setAutoTitle(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAutoTitleEnabled(enabled)
-            autoTitleEnabled = enabled
         }
     }
-
-    var memoryOn by mutableStateOf(false)
-        private set
 
     var memories by mutableStateOf<List<MemoryEntity>>(emptyList())
         private set
 
     init {
         viewModelScope.launch {
-            memoryOn = settingsRepository.memoryEnabled()
-            autoTitleEnabled = settingsRepository.autoTitleEnabled()
             memoryStore.observe().collect { memories = it }
         }
     }
@@ -203,7 +276,19 @@ class SettingsViewModel @Inject constructor(
         val config = configs?.get(provider) ?: return
         viewModelScope.launch {
             settingsRepository.save(config)
+            // Display the normalized persisted value, without discarding a newer in-flight draft.
+            if (configs?.get(provider) == config) {
+                configs = configs.orEmpty() + (provider to settingsRepository.getDirect(provider))
+            }
+            if (gateway.value.enabled && config.model.isNotBlank()) {
+                settingsRepository.rememberRecent(provider, config.model)
+            }
             messagesFlow.emit(context.getString(R.string.saved_provider, context.getString(provider.nameRes)))
+            if (!gateway.value.enabled && provider == ProviderId.OPENAI) {
+                modelCatalog.refresh(provider)?.let { error ->
+                    messagesFlow.emit(context.getString(R.string.connection_failed, error))
+                }
+            }
         }
     }
 
@@ -247,6 +332,10 @@ class SettingsViewModel @Inject constructor(
 
     fun runSelfTest() {
         if (selfTesting) return
+        if (gateway.value.enabled) {
+            messagesFlow.tryEmit(context.getString(R.string.gateway_request_blocked))
+            return
+        }
         viewModelScope.launch {
             selfTesting = true
             selfTestResults = emptyList()
@@ -263,16 +352,26 @@ class SettingsViewModel @Inject constructor(
 
     /** 自定义端点：用一次模型列表探测验证 Base URL 是否可达。 */
     fun testConnection(provider: ProviderId) {
-        val config = configs?.get(provider) ?: return
+        if (refreshing || configs?.get(provider) == null) return
+        refreshing = true
         viewModelScope.launch {
-            messagesFlow.emit(context.getString(R.string.free_self_test_running))
-            val start = System.currentTimeMillis()
-            val error = modelCatalog.refresh(provider)
-            val elapsed = System.currentTimeMillis() - start
-            messagesFlow.emit(
-                if (error == null) context.getString(R.string.connection_ok, elapsed)
-                else context.getString(R.string.connection_failed, error),
-            )
+            try {
+                messagesFlow.emit(context.getString(R.string.free_self_test_running))
+                val start = System.currentTimeMillis()
+                val inGateway = gateway.value.enabled
+                if (!inGateway && provider == ProviderId.OPENAI &&
+                    configs?.get(provider)?.apiKey != settingsRepository.getDirect(provider).apiKey) {
+                    messagesFlow.emit(context.getString(R.string.openai_save_first))
+                    return@launch
+                }
+                val error = modelCatalog.refresh(provider)
+                val elapsed = System.currentTimeMillis() - start
+                messagesFlow.emit(
+                    if (error == null) context.getString(
+                        if (inGateway) R.string.gateway_connection_ok else R.string.connection_ok, elapsed,
+                    ) else context.getString(R.string.connection_failed, error),
+                )
+            } finally { refreshing = false }
         }
     }
 

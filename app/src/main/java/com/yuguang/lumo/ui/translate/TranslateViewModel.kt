@@ -150,6 +150,14 @@ class TranslateViewModel @Inject constructor(
     init {
         viewModelScope.launch { photoFiles.sweepExpired() }
         viewModelScope.launch {
+            settingsRepository.observeGateway().collect { gateway ->
+                if (gateway.enabled) {
+                    if (state.livePhase.active) stopLive()
+                    if (state.facePhase.active) stopFace()
+                }
+            }
+        }
+        viewModelScope.launch {
             settingsRepository.observeSpeech().collect { preferences ->
                 if (preferences.textTarget != state.textTarget) invalidatePhotoResult()
                 state = state.copy(
@@ -379,6 +387,10 @@ class TranslateViewModel @Inject constructor(
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {
         viewModelScope.launch {
             try {
+                if (settingsRepository.observeGateway().value.enabled) {
+                    onFailure(context.getString(R.string.gateway_speech_unavailable))
+                    return@launch
+                }
                 val preferences = settingsRepository.speech()
                 if (SpeechRouter.asr(preferences) == SpeechRouter.AsrRoute.FREE) {
                     val lang = if (state.textSource.isBlank()) "zh" else state.textSource
@@ -581,6 +593,10 @@ class TranslateViewModel @Inject constructor(
             return
         }
         liveJob = viewModelScope.launch {
+            if (settingsRepository.observeGateway().value.enabled) {
+                state = state.copy(message = context.getString(R.string.gateway_speech_unavailable))
+                return@launch
+            }
             val preferences = settingsRepository.speech()
             val freeLane = SpeechRouter.live(preferences) == SpeechRouter.LiveRoute.FREE_PIPELINE
             // 免费档的语种边界比收费档更窄，也不支持复刻原声，先校验再决定要不要建流。
@@ -778,6 +794,10 @@ class TranslateViewModel @Inject constructor(
 
     private fun launchFace(from: String, to: String) {
         faceJob = viewModelScope.launch {
+            if (settingsRepository.observeGateway().value.enabled) {
+                state = state.copy(message = context.getString(R.string.gateway_speech_unavailable))
+                return@launch
+            }
             val preferences = settingsRepository.speech()
             val freeLane = SpeechRouter.live(preferences) == SpeechRouter.LiveRoute.FREE_PIPELINE
             val blocked = if (freeLane) {

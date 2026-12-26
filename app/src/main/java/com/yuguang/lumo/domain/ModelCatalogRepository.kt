@@ -3,9 +3,15 @@ package com.yuguang.lumo.domain
 import com.yuguang.lumo.domain.model.ModelChoice
 import com.yuguang.lumo.domain.model.ProviderId
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 
 interface ModelCatalogRepository {
     fun observe(provider: ProviderId): Flow<List<ModelChoice>>
+
+    fun observeAllProviders(): Flow<Map<ProviderId, List<ModelChoice>>> {
+        val providers = ProviderId.entries.toList()
+        return combine(providers.map(::observe)) { catalogs -> providers.zip(catalogs.asList()).toMap() }
+    }
 
     fun supportsVision(provider: ProviderId, modelId: String): Boolean
 

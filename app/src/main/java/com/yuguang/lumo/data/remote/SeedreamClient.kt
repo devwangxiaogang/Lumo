@@ -86,7 +86,9 @@ class SeedreamClient @Inject constructor(
     }
 
     private fun download(url: String): ByteArray {
-        val request = Request.Builder().url(url).get().build()
+        val request = Request.Builder()
+            .tag(GatewayExternalRequest::class.java, GatewayExternalRequest.IMAGE_DOWNLOAD)
+            .url(url).get().build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 error(context.getString(R.string.request_failed_code, response.code))

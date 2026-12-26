@@ -1,0 +1,5 @@
+<resources>
+    <string name="openai_responses_invalid_request">OpenAI 请求或工具续接配置无效，请检查设置后重试。</string>
+    <string name="openai_responses_incomplete">OpenAI 未正常完成本轮响应，未执行本轮工具。</string>
+    <string name="openai_responses_empty">OpenAI 已结束响应，但未返回可显示的答案。</string>
+</resources>

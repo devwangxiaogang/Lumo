@@ -9,7 +9,7 @@
     <string name="stats_chart_output">Output</string>
     <string name="stats_models_title">By model</string>
     <string name="stats_empty">No usage yet. After your first message, tokens and estimated cost show up here.</string>
-    <string name="stats_note">Costs are rough estimates from public pricing, for reference only. Free models always cost 0.</string>
+    <string name="stats_note">Estimates include only models with known public pricing. Unpriced models (including OpenAI API) are marked — and excluded from the estimate; use your provider bill for actual costs. Free models always cost 0.</string>
     <string name="stats_entry_title">Usage</string>
 
     <!-- AI auto title -->

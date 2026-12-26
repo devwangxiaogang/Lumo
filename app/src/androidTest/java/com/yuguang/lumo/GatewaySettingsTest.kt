@@ -1,0 +1,154 @@
+package com.yuguang.lumo
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.yuguang.lumo.data.SettingsRepositoryImpl
+import com.yuguang.lumo.data.SpeechRouter
+import com.yuguang.lumo.data.prefs.InMemorySharedPreferences
+import com.yuguang.lumo.domain.model.GatewayConfig
+import com.yuguang.lumo.domain.model.ProviderConfig
+import com.yuguang.lumo.domain.model.ProviderId
+import com.yuguang.lumo.domain.model.SpeechPreferences
+import com.yuguang.lumo.domain.model.SpeechTier
+import com.yuguang.lumo.domain.model.TtsEngine
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class GatewaySettingsTest {
+    private val token = "lumo_" + "b".repeat(43)
+    private val prefs = InMemorySharedPreferences()
+    private val repo = SettingsRepositoryImpl(prefs)
+
+    @Test fun sharedSettingsSummariesReflectSavedValuesWithoutRecreatingRepository() = runBlocking {
+        val savedProviders = repo.observeDirectAll()
+        val memory = repo.observeMemoryEnabled()
+        val autoTitle = repo.observeAutoTitleEnabled()
+        val rag = repo.observeRagEnabled()
+        val provider = ProviderId.DEEPSEEK
+        assertTrue(savedProviders.value.getValue(provider).apiKey.isEmpty())
+        repo.save(savedProviders.value.getValue(provider).copy(apiKey = " synthetic-key ", model = "model-a"))
+        assertEquals("synthetic-key", savedProviders.value.getValue(provider).apiKey)
+        assertEquals("model-a", savedProviders.value.getValue(provider).model)
+        repo.editSpeech { it.copy(engine = TtsEngine.LOCAL) }
+        assertEquals(TtsEngine.LOCAL, repo.observeSpeech().first().engine)
+        repo.setMemoryEnabled(true)
+        repo.setAutoTitleEnabled(false)
+        repo.setRagEnabled(true)
+        assertTrue(memory.value)
+        assertFalse(autoTitle.value)
+        assertTrue(rag.value)
+        repo.saveGateway(GatewayConfig(true, "https://192.0.2.1:9443", token))
+        assertTrue(repo.observeGateway().value.ready)
+        assertEquals(token, repo.get(provider).apiKey)
+        assertEquals("synthetic-key", savedProviders.value.getValue(provider).apiKey)
+        repo.clearDirectCredentials()
+        assertTrue(savedProviders.value.getValue(provider).apiKey.isEmpty())
+        val reopened = SettingsRepositoryImpl(prefs)
+        assertTrue(reopened.observeGateway().value.ready)
+        assertTrue(reopened.observeMemoryEnabled().value)
+        assertFalse(reopened.observeAutoTitleEnabled().value)
+        assertTrue(reopened.observeRagEnabled().value)
+    }
+
+    @Test fun migrationKeepsDirectSettingsIsolatedUntilExplicitRemoval() = runBlocking {
+        val provider = ProviderId.DOUBAO
+        val direct = ProviderConfig(provider, "real-ark", "https://real.example/v3", "model-a",
+            "real-speech", "app", "real-access")
+        repo.save(direct)
+        repo.saveGateway(GatewayConfig(true, "https://vps.example", token))
+        assertEquals(token, repo.get(provider).apiKey)
+        assertEquals("", repo.get(provider).speechApiKey)
+        assertEquals(direct, repo.getDirect(provider))
+        repo.save(repo.get(provider).copy(model = "model-b"))
+        assertEquals("real-ark", repo.getDirect(provider).apiKey)
+        assertEquals("model-b", repo.getDirect(provider).model)
+        val reopened = SettingsRepositoryImpl(prefs)
+        assertTrue(reopened.observeGateway().value.enabled)
+        assertEquals(token, reopened.get(provider).apiKey)
+        reopened.clearDirectCredentials()
+        assertTrue(reopened.getDirect(provider).apiKey.isEmpty())
+        assertTrue(reopened.getDirect(provider).speechAccessToken.isEmpty())
+        assertEquals(token, reopened.get(provider).apiKey)
+        reopened.saveGateway(GatewayConfig())
+        assertEquals("https://real.example/v3", reopened.get(provider).baseUrl)
+        assertTrue(reopened.get(provider).apiKey.isEmpty())
+    }
+
+    @Test fun nonSecretMarkerRetainsGatewayIsolationWhenKeystoreCredentialsAreLost() = runBlocking {
+        val marker = InMemorySharedPreferences()
+        val current = SettingsRepositoryImpl(InMemorySharedPreferences(), marker)
+        current.saveGateway(GatewayConfig(true, "https://vps.example", token))
+        val lostCredentials = SettingsRepositoryImpl(InMemorySharedPreferences(), marker)
+        assertTrue(lostCredentials.observeGateway().value.enabled)
+        assertFalse(lostCredentials.observeGateway().value.ready)
+        assertNotEquals(ProviderId.GEMINI.defaultBaseUrl, lostCredentials.get(ProviderId.GEMINI).baseUrl)
+        assertTrue(lostCredentials.get(ProviderId.GEMINI).apiKey.isEmpty())
+        lostCredentials.saveGateway(GatewayConfig())
+        assertFalse(SettingsRepositoryImpl(InMemorySharedPreferences(), marker).observeGateway().value.enabled)
+    }
+
+    @Test fun officialOpenAiStoresItsOwnKeyAndLocksDirectOrigin() = runBlocking {
+        val provider = ProviderId.OPENAI
+        val direct = ProviderConfig(provider, "synthetic-openai-key", "https://wrong.example", provider.defaultModel)
+        repo.save(direct)
+        assertEquals("https://api.openai.com/v1", repo.get(provider).baseUrl)
+        assertEquals("synthetic-openai-key", repo.get(provider).apiKey)
+        assertTrue(repo.get(ProviderId.CUSTOM).apiKey.isEmpty())
+        repo.saveGateway(GatewayConfig(true, "https://vps.example", token))
+        assertEquals("https://vps.example/providers/openai/v1", repo.get(provider).baseUrl)
+        assertEquals(token, repo.get(provider).apiKey)
+        assertEquals("synthetic-openai-key", repo.getDirect(provider).apiKey)
+        repo.saveGateway(GatewayConfig())
+        assertEquals("https://api.openai.com/v1", repo.get(provider).baseUrl)
+        assertEquals("synthetic-openai-key", repo.get(provider).apiKey)
+    }
+
+    @Test fun gatewayVisionSelectionUsesOnlyAuthorizedCatalogAndNeverPublicFree() = runBlocking {
+        repo.saveGateway(GatewayConfig(true, "https://vps.example", token))
+        val refreshed = mutableListOf<ProviderId>()
+        val catalog = object : com.yuguang.lumo.domain.ModelCatalogRepository {
+            override fun observe(provider: ProviderId): kotlinx.coroutines.flow.Flow<List<com.yuguang.lumo.domain.model.ModelChoice>> =
+                kotlinx.coroutines.flow.flowOf(if (provider == ProviderId.OPENAI) listOf(
+                    com.yuguang.lumo.domain.model.ModelChoice(provider, "private-vision", "Private vision", vision = true)
+                ) else emptyList())
+            override fun supportsVision(provider: ProviderId, modelId: String): Boolean = false
+            override fun preferredImageGenModel(): String = ""
+            override suspend fun refresh(provider: ProviderId): String? {
+                refreshed.add(provider)
+                return if (provider == ProviderId.OPENAI) null else "not configured"
+            }
+            override suspend fun refreshIfStale(provider: ProviderId, force: Boolean): String? = refresh(provider)
+            override suspend fun refreshAll(): String? = null
+        }
+        val pick = com.yuguang.lumo.domain.selectGatewayVision(repo, catalog)
+        assertEquals(ProviderId.OPENAI, pick?.first)
+        assertEquals("private-vision", pick?.second)
+        assertEquals(token, pick?.third?.apiKey)
+        assertFalse(refreshed.contains(ProviderId.FREE))
+        // An explicitly selected managed free model never falls back to a paid vision model.
+        refreshed.clear()
+        repo.rememberRecent(ProviderId.FREE, "fixture/text:free")
+        assertNull(com.yuguang.lumo.domain.selectGatewayVision(repo, catalog))
+        assertEquals(listOf(ProviderId.FREE), refreshed)
+    }
+
+    @Test fun gatewayOverridesFreeSpeechForTextTranslationAndDeviceReadingOnly() = runBlocking {
+        repo.saveSpeech(SpeechPreferences(tier = SpeechTier.FREE, engine = TtsEngine.DOUBAO))
+        repo.rememberRecent(ProviderId.FREE, ProviderId.FREE.defaultModel)
+        repo.saveGateway(GatewayConfig(true, "https://vps.example", token))
+        assertEquals(SpeechRouter.TtsRoute.LOCAL, SpeechRouter.tts(repo.speech()))
+        assertEquals(SpeechRouter.TranslateRoute.DOUBAO_SEED, SpeechRouter.translate(repo.speech()))
+        assertEquals("", repo.get(ProviderId.DOUBAO).speechApiKey)
+        assertNotEquals(ProviderId.FREE, repo.startingModel().provider)
+        repo.rememberRecent(ProviderId.FREE, "fixture/managed:free")
+        assertEquals(ProviderId.FREE, repo.startingModel().provider)
+        assertEquals("fixture/managed:free", repo.startingModel().model)
+        assertEquals(token, repo.get(ProviderId.FREE).apiKey)
+        repo.saveGateway(GatewayConfig())
+        assertEquals(SpeechTier.FREE, repo.speech().tier)
+        assertEquals(TtsEngine.DOUBAO, repo.speech().engine)
+    }
+}

@@ -45,6 +45,7 @@ import com.yuguang.lumo.data.ModelUsage
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.knownModelLabel
 import com.yuguang.lumo.ui.chat.formatCost
+import com.yuguang.lumo.ui.chat.hasEstimatedPrice
 import com.yuguang.lumo.ui.components.InkDivider
 import com.yuguang.lumo.ui.components.glass
 import com.yuguang.lumo.ui.settings.SettingPageScaffold
@@ -91,6 +92,7 @@ fun UsageStatsScreen(
             SummaryCards(
                 tokens = state.totalTokens,
                 cost = state.totalCost,
+                costIncomplete = state.hasUnpricedModels,
                 conversations = state.conversations,
             )
             if (state.empty) {
@@ -129,7 +131,7 @@ fun UsageStatsScreen(
 
 /** 三张总览卡：等宽排列，数字用同一套缩写，避免长数字把卡片撑破。 */
 @Composable
-private fun SummaryCards(tokens: Int, cost: Double, conversations: Int) {
+private fun SummaryCards(tokens: Int, cost: Double, costIncomplete: Boolean, conversations: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         SummaryCard(
             label = stringResource(R.string.stats_total_tokens),
@@ -138,7 +140,7 @@ private fun SummaryCards(tokens: Int, cost: Double, conversations: Int) {
         )
         SummaryCard(
             label = stringResource(R.string.stats_total_cost),
-            value = formatCost(cost),
+            value = if (costIncomplete && cost <= 0.0) "—" else formatCost(cost),
             modifier = Modifier.weight(1f),
         )
         SummaryCard(
@@ -393,6 +395,6 @@ private fun formatTokens(tokens: Int): String {
 private fun costLabel(item: ModelUsage): String = when {
     item.provider == ProviderId.FREE -> "¥0.00"
     // 目录与价格表都没有的模型：没有可信价格，用「—」而不是 ¥0.00。
-    item.provider.knownModelLabel(item.model) == null -> "—"
+    !hasEstimatedPrice(item.provider, item.model) -> "—"
     else -> formatCost(item.cost)
 }

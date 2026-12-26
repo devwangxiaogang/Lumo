@@ -3,6 +3,8 @@ package com.yuguang.lumo.data
 import android.content.SharedPreferences
 import com.yuguang.lumo.data.remote.EndpointUrls
 import com.yuguang.lumo.domain.SettingsRepository
+import com.yuguang.lumo.domain.model.GatewayConfig
+import com.yuguang.lumo.domain.model.SpeechTier
 import com.yuguang.lumo.domain.model.FreeTtsBackend
 import com.yuguang.lumo.domain.model.ProviderConfig
 import com.yuguang.lumo.domain.model.ProviderId
@@ -14,6 +16,8 @@ import com.yuguang.lumo.domain.model.VoiceChoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -22,20 +26,88 @@ import javax.inject.Singleton
 @Singleton
 class SettingsRepositoryImpl @Inject constructor(
     private val prefs: SharedPreferences,
+    @com.yuguang.lumo.di.GatewayModeMarker private val modeMarker: SharedPreferences,
 ) : SettingsRepository {
+    // Existing instrumented fixtures may use an in-memory non-secret marker.
+    constructor(prefs: SharedPreferences) : this(prefs, com.yuguang.lumo.data.prefs.InMemorySharedPreferences())
+
     private val state = MutableStateFlow(readAll())
     private val speechState = MutableStateFlow(readSpeech())
     private val speechEdit = Mutex()
+    private val gatewayState = MutableStateFlow(readGateway())
+    private val providerEdit = Mutex()
+    private val memoryState = MutableStateFlow(runCatching { prefs.getBoolean(MEMORY_ENABLED, false) }.getOrDefault(false))
+    private val autoTitleState = MutableStateFlow(runCatching { prefs.getBoolean(AUTO_TITLE, true) }.getOrDefault(true))
+    private val ragState = MutableStateFlow(runCatching { prefs.getBoolean(RAG_ENABLED, false) }.getOrDefault(false))
+
+    override fun observeGateway(): StateFlow<GatewayConfig> = gatewayState
+
+    override suspend fun saveGateway(config: GatewayConfig) = providerEdit.withLock {
+        val normalized = GatewayConfig.normalizedOrigin(config.origin)
+        require(!config.enabled || (normalized != null && GatewayConfig.validToken(config.token)))
+        val safe = config.copy(origin = normalized.orEmpty(), token = config.token.takeIf { GatewayConfig.validToken(it) }.orEmpty())
+        if (safe.enabled) {
+            // Marker first: even a crash/failed encrypted write leaves gateway-only mode blocked.
+            check(modeMarker.edit().putBoolean(GATEWAY_ENABLED, true).commit())
+            gatewayState.value = GatewayConfig(enabled = true)
+        }
+        check(prefs.edit()
+            .putString(GATEWAY_ORIGIN, safe.origin)
+            .putString(GATEWAY_TOKEN, safe.token)
+            .putBoolean(GATEWAY_ENABLED, safe.enabled)
+            .commit())
+        if (!safe.enabled) {
+            // Only explicit successful disable may clear the fail-closed marker.
+            check(modeMarker.edit().putBoolean(GATEWAY_ENABLED, false).commit())
+        }
+        gatewayState.value = safe
+    }
+
+    override suspend fun clearDirectCredentials() = providerEdit.withLock {
+        check(gatewayState.value.enabled && gatewayState.value.ready)
+        val editor = prefs.edit()
+        ProviderId.entries.forEach { provider ->
+            listOf("apiKey", "speechApiKey", "speechAppId", "speechAccessToken").forEach {
+                editor.remove(key(provider, it))
+            }
+        }
+        check(editor.commit())
+        state.value = readAll()
+    }
+
+    private fun readGateway(): GatewayConfig = runCatching {
+        GatewayConfig(
+            enabled = modeMarker.getBoolean(GATEWAY_ENABLED, false) ||
+                prefs.getBoolean(GATEWAY_ENABLED, false),
+            origin = prefs.getString(GATEWAY_ORIGIN, "").orEmpty(),
+            token = prefs.getString(GATEWAY_TOKEN, "").orEmpty(),
+        )
+    }.getOrElse { GatewayConfig(enabled = true) }
+
 
     override fun observe(provider: ProviderId): Flow<ProviderConfig> =
-        state.map { configs -> configs.getValue(provider) }
+        combine(state, gatewayState) { configs, gateway -> gateway.effective(configs.getValue(provider)) }
 
-    override suspend fun get(provider: ProviderId): ProviderConfig = state.value.getValue(provider)
+    override suspend fun get(provider: ProviderId): ProviderConfig =
+        gatewayState.value.effective(state.value.getValue(provider))
 
-    override suspend fun save(config: ProviderConfig) {
+    override suspend fun getDirect(provider: ProviderId): ProviderConfig = state.value.getValue(provider)
+    override fun observeDirectAll(): StateFlow<Map<ProviderId, ProviderConfig>> = state
+
+    override suspend fun save(config: ProviderConfig) = providerEdit.withLock {
+        // In gateway mode never persist the effective token/URL as a direct provider key.
+        if (gatewayState.value.enabled) {
+            prefs.edit().putString(key(config.provider, "model"), config.model.trim()).apply()
+            state.value = readAll()
+            return@withLock
+        }
+        // A stale effective config captured before explicit disable must not enter direct storage.
+        require(!GatewayConfig.validToken(config.apiKey))
         prefs.edit()
             .putString(key(config.provider, "apiKey"), config.apiKey.trim())
-            .putString(key(config.provider, "baseUrl"), EndpointUrls.normalizeBaseUrl(config.baseUrl))
+            .putString(key(config.provider, "baseUrl"),
+                if (config.provider == ProviderId.OPENAI) ProviderId.OPENAI.defaultBaseUrl
+                else EndpointUrls.normalizeBaseUrl(config.baseUrl))
             .putString(key(config.provider, "model"), config.model.trim())
             .putString(key(config.provider, "speechApiKey"), config.speechApiKey.trim())
             .putString(key(config.provider, "speechAppId"), config.speechAppId.trim())
@@ -50,12 +122,17 @@ class SettingsRepositoryImpl @Inject constructor(
         val model = prefs.getString(RECENT_MODEL, null)?.takeIf { it.isNotBlank() }
         // 记住的模型后来被实测剔除（或上游下线）时，不能继续当默认，否则新建对话直接失败。
         val stillUsable = provider != null && model != null &&
-            !(provider == ProviderId.FREE && model in freeModelBlocklist)
+            !(provider == ProviderId.FREE && (
+                if (gatewayState.value.enabled) !prefs.getBoolean(RECENT_MANAGED_FREE, false)
+                else model in freeModelBlocklist
+            ))
         if (stillUsable) return SelectedModel(provider!!, model!!)
         // 没有任何密钥时默认走免费车道：装完就能聊，不让「先去申请 Key」挡住第一次使用。
-        val configured = ProviderId.entries.firstOrNull {
-            it.requiresKey && get(it).apiKey.isNotBlank()
-        } ?: ProviderId.FREE
+        val configured = if (gatewayState.value.enabled) {
+            ProviderId.DEEPSEEK
+        } else {
+            ProviderId.entries.firstOrNull { it.requiresKey && get(it).apiKey.isNotBlank() } ?: ProviderId.FREE
+        }
         val config = get(configured)
         return SelectedModel(configured, config.model.ifBlank { configured.defaultModel })
     }
@@ -66,12 +143,18 @@ class SettingsRepositoryImpl @Inject constructor(
         prefs.edit()
             .putString(RECENT_PROVIDER, provider.name)
             .putString(RECENT_MODEL, chosen)
+            .putBoolean(RECENT_MANAGED_FREE, gatewayState.value.enabled && provider == ProviderId.FREE)
             .apply()
     }
 
-    override fun observeSpeech(): Flow<SpeechPreferences> = speechState
+    override fun observeSpeech(): Flow<SpeechPreferences> =
+        combine(speechState, gatewayState) { speech, gateway -> effectiveSpeech(speech, gateway) }
 
-    override suspend fun speech(): SpeechPreferences = speechState.value
+    override suspend fun speech(): SpeechPreferences = effectiveSpeech(speechState.value, gatewayState.value)
+
+    private fun effectiveSpeech(speech: SpeechPreferences, gateway: GatewayConfig): SpeechPreferences =
+        // Phase 1 has text translation but no cloud speech. Read aloud uses local engine only.
+        if (gateway.enabled) speech.copy(tier = SpeechTier.PAID, engine = TtsEngine.LOCAL) else speech
 
     override suspend fun saveSpeech(preferences: SpeechPreferences) = speechEdit.withLock {
         writeSpeech(preferences)
@@ -81,26 +164,35 @@ class SettingsRepositoryImpl @Inject constructor(
         writeSpeech(transform(speechState.value))
     }
 
-    override suspend fun memoryEnabled(): Boolean = prefs.getBoolean(MEMORY_ENABLED, false)
+    override fun observeMemoryEnabled(): StateFlow<Boolean> = memoryState
+    override suspend fun memoryEnabled(): Boolean = memoryState.value
 
     override suspend fun setMemoryEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(MEMORY_ENABLED, enabled).apply()
+        memoryState.value = enabled
     }
 
-    override suspend fun autoTitleEnabled(): Boolean = prefs.getBoolean(AUTO_TITLE, true)
+    override fun observeAutoTitleEnabled(): StateFlow<Boolean> = autoTitleState
+    override suspend fun autoTitleEnabled(): Boolean = autoTitleState.value
 
     override suspend fun setAutoTitleEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(AUTO_TITLE, enabled).apply()
+        autoTitleState.value = enabled
     }
 
-    override suspend fun ragEnabled(): Boolean = prefs.getBoolean(RAG_ENABLED, false)
+    override fun observeRagEnabled(): StateFlow<Boolean> = ragState
+    override suspend fun ragEnabled(): Boolean = ragState.value
 
     override suspend fun setRagEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(RAG_ENABLED, enabled).apply()
+        ragState.value = enabled
     }
 
     private fun writeSpeech(preferences: SpeechPreferences) {
-        val saved = preferences.copy(translationModel = preferences.translationModel.trim())
+        val previous = speechState.value
+        val raw = if (gatewayState.value.enabled) preferences.copy(tier = previous.tier, engine = previous.engine)
+            else preferences
+        val saved = raw.copy(translationModel = raw.translationModel.trim())
         speechState.value = saved
         prefs.edit()
             .putString(TTS_TIER, saved.tier.name)
@@ -122,9 +214,9 @@ class SettingsRepositoryImpl @Inject constructor(
             ProviderConfig(
                 provider = provider,
                 apiKey = prefs.getString(key(provider, "apiKey"), "").orEmpty(),
-                baseUrl = prefs.getString(key(provider, "baseUrl"), null)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: provider.defaultBaseUrl,
+                baseUrl = if (provider == ProviderId.OPENAI) ProviderId.OPENAI.defaultBaseUrl
+                    else prefs.getString(key(provider, "baseUrl"), null)
+                        ?.takeIf { it.isNotBlank() } ?: provider.defaultBaseUrl,
                 model = prefs.getString(key(provider, "model"), null)
                     ?.takeIf { it.isNotBlank() }
                     ?: provider.defaultModel,
@@ -203,5 +295,9 @@ class SettingsRepositoryImpl @Inject constructor(
         const val MEMORY_ENABLED = "memoryEnabled"
         const val AUTO_TITLE = "autoTitleEnabled"
         const val RAG_ENABLED = "ragEnabled"
+        const val RECENT_MANAGED_FREE = "recentManagedFree"
+        const val GATEWAY_ENABLED = "gatewayEnabled"
+        const val GATEWAY_ORIGIN = "gatewayOrigin"
+        const val GATEWAY_TOKEN = "gatewayToken"
     }
 }

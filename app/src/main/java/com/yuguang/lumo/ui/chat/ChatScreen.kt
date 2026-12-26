@@ -180,6 +180,8 @@ fun ChatScreen(
     // 文案在组合期取一次：在权限/朗读回调里调 context.getString 会在系统语言
     // 切换后继续用旧语言，而且这些键本来就不会在回调期间变化。
     val micForChatText = stringResource(R.string.mic_for_chat)
+    val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
+    val gatewaySpeechMessage = stringResource(R.string.gateway_speech_unavailable)
     val useLocalOnceText = stringResource(R.string.use_local_once)
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -224,7 +226,9 @@ fun ChatScreen(
     val recordPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
+        if (gatewayMode) {
+            scope.launch { snackbar.showSnackbar(gatewaySpeechMessage) }
+        } else if (granted) {
             voiceMode = true
         } else {
             scope.launch { snackbar.showSnackbar(micForChatText) }
@@ -244,6 +248,13 @@ fun ChatScreen(
     val conversationTitle = state.conversation?.title?.takeIf { it.isNotBlank() } ?: "chat"
     DisposableEffect(speech) {
         onDispose { speech.destroy() }
+    }
+    LaunchedEffect(gatewayMode) {
+        if (gatewayMode && voiceMode) {
+            speech.destroy()
+            voicePhase = VoicePhase.Idle
+            voiceMode = false
+        }
     }
     LaunchedEffect(Unit) {
         viewModel.errors.collect { snackbar.showSnackbar(it) }
@@ -407,11 +418,15 @@ fun ChatScreen(
                                 },
                             )
                             // 深度思考对免费车道与 Gemini 原生车道显示（控制 thinking_level）。
+                            val openAiSummary = state.conversation?.let {
+                                it.provider == ProviderId.OPENAI &&
+                                    com.yuguang.lumo.domain.model.ModelCapabilities.supportsOpenAiReasoningSummary(it.model)
+                            } == true
                             if (state.conversation?.provider == ProviderId.FREE ||
-                                state.conversation?.provider == ProviderId.GEMINI
+                                state.conversation?.provider == ProviderId.GEMINI || openAiSummary
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.thinking_toggle)) },
+                                    text = { Text(stringResource(if (openAiSummary) R.string.openai_reasoning_summary else R.string.thinking_toggle)) },
                                     leadingIcon = {
                                         Icon(
                                             if (state.conversation?.thinking == true) {
@@ -511,7 +526,9 @@ fun ChatScreen(
                     },
                     onRemoveImage = viewModel::removeImage,
                     onToggleVoiceMode = {
-                        if (voiceMode) {
+                        if (gatewayMode) {
+                            scope.launch { snackbar.showSnackbar(gatewaySpeechMessage) }
+                        } else if (voiceMode) {
                             if (voicePhase != VoicePhase.Idle) speech.destroy()
                             voicePhase = VoicePhase.Idle
                             voiceMode = false
@@ -524,7 +541,9 @@ fun ChatScreen(
                             recordPermission.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
-                    onHoldStart = { speech.start(viewModel.state.value.input) },
+                    onHoldStart = {
+                        if (!gatewayMode) speech.start(viewModel.state.value.input)
+                    },
                     onHoldEnd = { speech.stop() },
                     expanded = composerExpanded,
                     onToggleExpand = { composerExpanded = !composerExpanded },
@@ -783,7 +802,7 @@ private fun UsageSheet(
                 )
                 UsageRow(
                     stringResource(R.string.usage_cost),
-                    if (prompt + completion > 0) formatCost(estimated) else "—",
+                    if (prompt + completion > 0 && hasEstimatedPrice(conversation?.provider, conversation?.model)) formatCost(estimated) else "—",
                 )
                 if (free) {
                     Text(

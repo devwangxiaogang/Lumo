@@ -14,6 +14,7 @@ enum class ModelGroup(val key: String, @StringRes val labelRes: Int) {
     GEMINI_IMAGE("gemini_image", R.string.group_gemini_image),
     FREE("free", R.string.group_free),
     CUSTOM("custom", R.string.group_custom),
+    OPENAI("openai", R.string.group_openai),
     ;
 
     companion object {

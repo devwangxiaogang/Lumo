@@ -84,19 +84,7 @@ class ConversationListViewModel @Inject constructor(
     val conversations: StateFlow<List<Conversation>> = repository.observeConversations()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = combine(
-        modelCatalog.observe(ProviderId.DEEPSEEK),
-        modelCatalog.observe(ProviderId.DOUBAO),
-        modelCatalog.observe(ProviderId.GEMINI),
-        modelCatalog.observe(ProviderId.FREE),
-    ) { deepseek, doubao, gemini, free ->
-        mapOf(
-            ProviderId.DEEPSEEK to deepseek,
-            ProviderId.DOUBAO to doubao,
-            ProviderId.GEMINI to gemini,
-            ProviderId.FREE to free,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = modelCatalog.observeAllProviders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     suspend fun create(provider: ProviderId, model: String): Long =
         repository.createConversation(provider, model)

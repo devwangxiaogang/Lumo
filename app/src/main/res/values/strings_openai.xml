@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="provider_openai">OpenAI</string>
+    <string name="group_openai">OpenAI 官方</string>
+    <string name="openai_setup_note">使用 OpenAI 官方 Responses API，支持文字、识图与函数工具；API 密钥由本机加密保存。OpenAI 网页订阅与 API 额度相互独立。</string>
+    <string name="openai_verify_note">先保存密钥，再测试模型目录。模型是否可用取决于你的 API 项目权限；目录测试不代表每个模型均已成功推理。OpenAI 生图、实时语音及音频接口暂未接入。</string>
+    <string name="openai_reasoning_summary">请求思考摘要</string>
+    <string name="gateway_catalog_partial">已刷新 %1$d 个服务商的目录，%2$d 个未配置或不可用；其余目录可正常使用。</string>
+    <string name="openai_save_first">请先保存新密钥，再测试连接。</string>
+</resources>

@@ -105,6 +105,8 @@ class McpClient @Inject constructor(
     ): RpcResult {
         val cleanUrl = requireNotNull(McpEndpoint.parse(endpoint)) { "Invalid MCP endpoint" }
         val builder = Request.Builder()
+            .tag(com.yuguang.lumo.data.remote.GatewayExternalRequest::class.java,
+                com.yuguang.lumo.data.remote.GatewayExternalRequest.MCP)
             .url(cleanUrl)
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")

@@ -53,10 +53,27 @@ class FreeProvider @Inject constructor(
     @ApplicationContext private val context: Context,
     private val client: OpenAiCompatibleClient,
     private val health: FreeModelHealth,
+    private val settings: com.yuguang.lumo.domain.SettingsRepository,
 ) : LlmProvider {
     override val id: ProviderId = ProviderId.FREE
 
     override fun stream(apiKey: String, baseUrl: String, request: ChatRequest): Flow<StreamEvent> = flow {
+        val gateway = settings.observeGateway().value
+        if (gateway.enabled) {
+            // Managed free is a strict one-request route: no local fallback list, retry,
+            // provider switching, or public endpoint. Server verifies current free entitlement.
+            val effective = gateway.effective(com.yuguang.lumo.domain.model.ProviderConfig(id, "", "", request.model))
+            if (!gateway.ready || baseUrl != effective.baseUrl || apiKey != effective.apiKey) {
+                emit(StreamEvent.Failed(context.getString(R.string.gateway_request_blocked)))
+                return@flow
+            }
+            client.stream(
+                url = EndpointUrls.chatCompletions(effective.baseUrl, id),
+                apiKey = effective.apiKey,
+                body = freeChatBody(request, !request.thinking || request.model in freeForcedReasoning),
+            ).collect { emit(it) }
+            return@flow
+        }
         // 调用方显式给了降级候选（例如图片翻译传视觉链）时，就不要再混入文本链：
         // 纯文本模型收到图片只会 400/404，白跑几轮还会把失败拖长。
         val chain = buildList {

@@ -726,6 +726,10 @@ class ChatViewModel @Inject constructor(
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {
         viewModelScope.launch {
             try {
+                if (settingsRepository.observeGateway().value.enabled) {
+                    onFailure(context.getString(R.string.gateway_speech_unavailable))
+                    return@launch
+                }
                 val config = settingsRepository.get(ProviderId.DOUBAO)
                 val apiKey = config.speechApiKey.trim()
                 val appId = config.speechAppId.trim()

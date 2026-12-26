@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="provider_openai">OpenAI</string>
+    <string name="group_openai">Official OpenAI</string>
+    <string name="openai_setup_note">Uses the official OpenAI Responses API for text, vision and function tools. The API key is encrypted on this device. ChatGPT subscriptions and API usage are separate.</string>
+    <string name="openai_verify_note">Save your key before testing the model catalog. Availability depends on your API project permissions; successful catalog discovery does not verify inference on each model. OpenAI image generation, realtime voice and audio API routes are not yet connected.</string>
+    <string name="openai_reasoning_summary">Request reasoning summary</string>
+    <string name="gateway_catalog_partial">Refreshed %1$d provider catalogs; %2$d are unconfigured or unavailable. The other catalogs remain usable.</string>
+    <string name="openai_save_first">Save the new API key before testing the connection.</string>
+</resources>

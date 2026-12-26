@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
@@ -39,6 +40,8 @@ import com.yuguang.lumo.domain.model.modelChoices
  * 新建对话、设置和对话页共用的模型选择器。
  * 优先展示远程目录；没有时回退内置目录。「其他模型」可手填。
  */
+val LocalGatewayMode = staticCompositionLocalOf { false }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerDialog(
@@ -53,8 +56,10 @@ fun ModelPickerDialog(
     onSelect: (ProviderId, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val known = providers.any { provider ->
-        catalogFor(provider, catalogByProvider, includeImageGen).any { it.id == selectedId }
+    val managed = LocalGatewayMode.current
+    val visibleProviders = providers
+    val known = visibleProviders.any { provider ->
+        catalogFor(provider, catalogByProvider, includeImageGen, managed).any { it.id == selectedId }
     }
     var customProvider by remember(selectedProvider) { mutableStateOf(selectedProvider) }
     var customOpen by remember(selectedId) { mutableStateOf(!known && selectedId.isNotBlank()) }
@@ -85,15 +90,20 @@ fun ModelPickerDialog(
                     .weight(1f)
                     .verticalScroll(rememberScrollState()),
             ) {
-                providers.forEach { provider ->
-                    if (providers.size > 1) {
+                if (managed && visibleProviders.none {
+                    catalogFor(it, catalogByProvider, includeImageGen, true).isNotEmpty()
+                }) {
+                    Text(stringResource(R.string.gateway_catalog_empty), style = MaterialTheme.typography.bodySmall)
+                }
+                visibleProviders.forEach { provider ->
+                    if (visibleProviders.size > 1) {
                         Text(
                             stringResource(provider.nameRes),
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                         )
                     }
-                    val choices = catalogFor(provider, catalogByProvider, includeImageGen)
+                    val choices = catalogFor(provider, catalogByProvider, includeImageGen, managed)
                     choices.groupBy { it.groupRes }.forEach { (group, options) ->
                         Text(
                             stringResource(group),
@@ -107,12 +117,12 @@ fun ModelPickerDialog(
                                 detail = option.id,
                                 vision = option.vision,
                                 imageGen = option.imageGen,
-                                selected = provider == selectedProvider && option.id == selectedId && !customOpen,
+                                selected = provider == selectedProvider && option.id == selectedId && (managed || !customOpen),
                                 onClick = { onSelect(provider, option.id) },
                             )
                         }
                     }
-                    ModelRow(
+                    if (!managed) ModelRow(
                         label = stringResource(R.string.other_model),
                         detail = stringResource(R.string.other_model_detail),
                         vision = false,
@@ -124,7 +134,7 @@ fun ModelPickerDialog(
                         },
                     )
                 }
-                if (customOpen) {
+                if (!managed && customOpen) {
                     OutlinedTextField(
                         value = customId,
                         onValueChange = { customId = it },
@@ -151,8 +161,11 @@ private fun catalogFor(
     provider: ProviderId,
     catalogByProvider: Map<ProviderId, List<ModelChoice>>,
     includeImageGen: Boolean,
+    managed: Boolean,
 ): List<ModelChoice> {
-    val base = catalogByProvider[provider]?.takeIf { it.isNotEmpty() } ?: provider.modelChoices()
+    val base = if (managed || provider == ProviderId.OPENAI && catalogByProvider.containsKey(provider))
+        catalogByProvider[provider].orEmpty()
+        else catalogByProvider[provider]?.takeIf { it.isNotEmpty() } ?: provider.modelChoices()
     return if (includeImageGen) base else base.filterNot { it.imageGen }
 }
 
