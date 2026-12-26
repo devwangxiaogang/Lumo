@@ -321,6 +321,7 @@ class SpeechReader @Inject constructor(
                         text = chunk,
                         appId = appId,
                         accessToken = accessToken,
+                        expectedGateway = expectedGateway,
                     ) { pcm -> playback.write(pcm) }
                     playback.endSegment()
                 }
