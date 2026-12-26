@@ -66,7 +66,7 @@ object Routes {
     const val Conversations = "conversations"
     const val Translate = "translate"
     const val Voice = "voice"
-    const val Chat = "chat/{id}"
+    const val Chat = "chat/{id}?focus={focus}"
 
     const val Settings = "settings"
     const val Provider = "settings/provider/{provider}"
@@ -98,7 +98,8 @@ object Routes {
     const val MindMap = "mindmap/{id}"
     const val MemoryMap = "memory-map"
 
-    fun chat(id: Long) = "chat/$id"
+    fun chat(id: Long, focusMessageId: Long = 0L) =
+        if (focusMessageId > 0L) "chat/$id?focus=$focusMessageId" else "chat/$id"
     fun provider(id: String) = "settings/provider/$id"
     fun artifact(id: Long) = "artifact/$id"
     fun mindMap(id: Long) = "mindmap/$id"
@@ -189,12 +190,18 @@ fun AiApp(
             ) {
                 composable(Routes.Conversations) {
                     ConversationListScreen(
-                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) },
+                        onOpenChat = { id -> nav.navigate(Routes.chat(id)) { launchSingleTop = true } },
+                        onOpenSearchHit = { conversationId, messageId ->
+                            nav.navigate(Routes.chat(conversationId, messageId)) { launchSingleTop = true }
+                        },
                         onNavigate = { section -> nav.openSection(section) },
-                        onOpenBackup = { nav.navigate(Routes.Data) },
-                        onOpenArena = { nav.navigate(Routes.Arena) },
-                        onOpenWorkshop = { nav.navigate(Routes.Workshop) },
-                        onOpenMemoryMap = { nav.navigate(Routes.MemoryMap) },
+                        onOpenBackup = { nav.navigate(Routes.Data) { launchSingleTop = true } },
+                        onOpenArena = { nav.navigate(Routes.Arena) { launchSingleTop = true } },
+                        onOpenWorkshop = { nav.navigate(Routes.Workshop) { launchSingleTop = true } },
+                        onOpenMemoryMap = { nav.navigate(Routes.MemoryMap) { launchSingleTop = true } },
+                        onOpenCouncil = { nav.navigate(Routes.Council) { launchSingleTop = true } },
+                        onOpenKnowledge = { nav.navigate(Routes.Knowledge) { launchSingleTop = true } },
+                        onOpenMcp = { nav.navigate(Routes.Mcp) { launchSingleTop = true } },
                     )
                 }
                 composable(Routes.Translate) {
@@ -202,7 +209,10 @@ fun AiApp(
                 }
                 composable(
                     route = Routes.Chat,
-                    arguments = listOf(navArgument("id") { type = NavType.LongType }),
+                    arguments = listOf(
+                        navArgument("id") { type = NavType.LongType },
+                        navArgument("focus") { type = NavType.LongType; defaultValue = 0L },
+                    ),
                 ) {
                     ChatScreen(
                         onBack = { nav.popBackStack() },

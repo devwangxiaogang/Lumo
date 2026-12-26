@@ -70,7 +70,7 @@ object MemoryConstellation {
         }
         val grouped = memories
             .sortedWith(compareBy<MemoryEntity> { it.sourceConversationId }.thenBy { it.id })
-            .groupBy { it.sourceConversationId }
+            .groupBy { it.sourceConversationId.takeIf(conversationTitles::containsKey) ?: 0L }
             .entries
             .sortedBy { it.key }
 

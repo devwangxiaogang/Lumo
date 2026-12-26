@@ -5,7 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yuguang.lumo.R
 import com.yuguang.lumo.domain.McpRepository
+import com.yuguang.lumo.domain.mcp.McpEndpoint
 import com.yuguang.lumo.domain.mcp.McpServer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -28,17 +32,26 @@ class McpViewModel @Inject constructor(
 
     private val syncingFlow = MutableStateFlow<Set<Long>>(emptySet())
     val syncingIds: StateFlow<Set<Long>> = syncingFlow
+    private val syncJobs = mutableMapOf<Long, Job>()
 
     private val messagesFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val messages = messagesFlow.asSharedFlow()
 
     fun saveServer(id: Long?, name: String, endpoint: String, authHeader: String) {
-        if (endpoint.isBlank()) return
+        if (McpEndpoint.parse(endpoint) == null) return
         viewModelScope.launch {
-            if (id == null) {
-                repository.addServer(name, endpoint, authHeader)
-            } else {
-                repository.updateServer(id, name, endpoint, authHeader)
+            try {
+                if (id == null) {
+                    repository.addServer(name, endpoint, authHeader)
+                    messagesFlow.tryEmit(context.getString(R.string.mcp_added_next))
+                } else {
+                    repository.updateServer(id, name, endpoint, authHeader)
+                    messagesFlow.tryEmit(context.getString(R.string.mcp_saved))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                messagesFlow.tryEmit(context.getString(R.string.mcp_save_failed))
             }
         }
     }
@@ -52,19 +65,31 @@ class McpViewModel @Inject constructor(
     }
 
     fun refreshTools(serverId: Long) {
+        if (syncJobs.containsKey(serverId)) return
         syncingFlow.update { it + serverId }
-        viewModelScope.launch {
+        val syncJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 repository.refreshTools(serverId)
                     .onSuccess { list ->
-                        messagesFlow.tryEmit(context.getString(R.string.mcp_sync_ok, list.size))
+                        messagesFlow.tryEmit(if (list.isEmpty()) context.getString(R.string.mcp_no_tools)
+                            else context.getString(R.string.mcp_sync_ok, list.size))
                     }
                     .onFailure { err ->
                         messagesFlow.tryEmit(context.getString(R.string.mcp_sync_fail, err.message.orEmpty()))
                     }
             } finally {
+                syncJobs.remove(serverId)
                 syncingFlow.update { it - serverId }
             }
+        }
+        syncJobs[serverId] = syncJob
+        syncJob.start()
+    }
+
+    fun cancelRefresh(serverId: Long) {
+        syncJobs[serverId]?.let {
+            it.cancel()
+            messagesFlow.tryEmit(context.getString(R.string.mcp_sync_cancelled))
         }
     }
 }

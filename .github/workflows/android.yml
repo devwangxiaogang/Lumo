@@ -44,27 +44,16 @@ jobs:
           fi
           test -f "$platforms/android-37/android.jar"
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
-          restore-keys: gradle-${{ runner.os }}-
+          # GitHub 将 PR 写入的缓存限定在该 PR 内，后续提交可复用。
+          cache-read-only: false
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
-
-      # 单测先行：绝大多数逻辑（分支、用量、SSE、免费链路）都在这一层。
-      - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest --console=plain
-
-      - name: Lint
-        run: ./gradlew :app:lintDebug --console=plain
-
-      - name: Assemble debug
-        run: ./gradlew :app:assembleDebug --console=plain
+      - name: Unit tests, lint and debug APK
+        run: >-
+          bash gradlew --build-cache --console=plain
+          :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -114,8 +103,11 @@ jobs:
           fi
           test -f "$platforms/android-37/android.jar"
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          # GitHub 将 PR 写入的缓存限定在该 PR 内，后续提交可复用。
+          cache-read-only: false
 
       - name: Enable KVM
         run: |
@@ -131,4 +123,34 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest --console=plain
+          script: bash gradlew --build-cache --console=plain :app:connectedDebugAndroidTest
+
+      - name: Annotate failed instrumented tests
+        if: failure()
+        shell: python
+        run: |
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          for path in pathlib.Path("app/build/outputs/androidTest-results/connected").rglob("*.xml"):
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError:
+                  continue
+              for case in root.iter("testcase"):
+                  for failure in case.findall("failure") + case.findall("error"):
+                      name = f"{case.get('classname')}.{case.get('name')}"
+                      detail = failure.text or failure.get("message", "")
+                      message = f"{name}: {detail[:2000]}"
+                      escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error::{escaped}")
+
+      - name: Upload instrumented test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumented-test-reports
+          path: |
+            app/build/reports/androidTests/connected/**
+            app/build/outputs/androidTest-results/connected/**
+          if-no-files-found: ignore

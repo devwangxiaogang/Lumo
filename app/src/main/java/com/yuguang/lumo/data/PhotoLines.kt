@@ -39,6 +39,8 @@ object PhotoLines {
         if (text.isEmpty()) return PhotoParseResult(emptyList(), false)
         val element = runCatching { json.parseToJsonElement(text) }.getOrNull()
         val fromStructure = element?.let { collect(it) }.orEmpty()
+        // A valid empty JSON result is not OCR text. Never display raw {"lines":[]} as a translation.
+        if (element is JsonObject || element is JsonArray) return PhotoParseResult(fromStructure, false)
         if (fromStructure.isNotEmpty()) return PhotoParseResult(fromStructure, false)
         // 没有结构：按行拆，至少能给出原文。
         val lines = text.split('\n')

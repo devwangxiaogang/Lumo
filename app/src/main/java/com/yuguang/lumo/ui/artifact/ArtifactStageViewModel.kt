@@ -15,12 +15,15 @@ import com.yuguang.lumo.ui.theme.Skin
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,6 +37,10 @@ data class ArtifactStageUiState(
     val messageId: Long = 0L,
     val savedId: Long? = null,
     val hasArtifact: Boolean = false,
+    val sandboxKey: String = "",
+    val loaded: Boolean = false,
+    val sourceAvailable: Boolean = false,
+    val saving: Boolean = false,
 )
 
 sealed interface ArtifactStageNav {
@@ -62,10 +69,13 @@ class ArtifactStageViewModel @Inject constructor(
     private val iteratingFlow = MutableStateFlow(false)
     val iterating: StateFlow<Boolean> = iteratingFlow
 
-    val state: StateFlow<ArtifactStageUiState> = if (routeArtifactId > 0L) {
+    private val savingKeys = MutableStateFlow<Set<String>>(emptySet())
+    private var pendingExport: String? = null
+
+    private val rawState = if (routeArtifactId > 0L) {
         artifactRepository.observe(routeArtifactId).map { artifact ->
             if (artifact == null) {
-                ArtifactStageUiState(hasArtifact = false)
+                ArtifactStageUiState(loaded = true, hasArtifact = false)
             } else {
                 ArtifactStageUiState(
                     title = artifact.title,
@@ -74,6 +84,8 @@ class ArtifactStageViewModel @Inject constructor(
                     conversationId = artifact.conversationId,
                     messageId = artifact.messageId,
                     savedId = artifact.id,
+                    sandboxKey = "saved-${artifact.id}",
+                    loaded = true,
                     hasArtifact = true,
                 )
             }
@@ -81,7 +93,7 @@ class ArtifactStageViewModel @Inject constructor(
     } else {
         artifactStageBus.current.map { draft ->
             if (draft == null) {
-                ArtifactStageUiState(hasArtifact = false)
+                ArtifactStageUiState(loaded = true, hasArtifact = false)
             } else {
                 ArtifactStageUiState(
                     title = draft.title,
@@ -90,29 +102,45 @@ class ArtifactStageViewModel @Inject constructor(
                     conversationId = draft.conversationId,
                     messageId = draft.messageId,
                     savedId = draft.savedId,
+                    sandboxKey = draft.sandboxKey,
+                    loaded = true,
                     hasArtifact = true,
                 )
             }
         }
+    }
+
+    val state: StateFlow<ArtifactStageUiState> = combine(rawState, savingKeys, chatRepository.observeConversations()) { artifact, keys, chats ->
+        artifact.copy(
+            saving = artifact.sandboxKey in keys,
+            sourceAvailable = artifact.conversationId > 0L && chats.any { it.id == artifact.conversationId },
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ArtifactStageUiState())
+
+    private fun stillCurrent(current: ArtifactStageUiState): Boolean =
+        routeArtifactId > 0L || artifactStageBus.current.value?.sandboxKey == current.sandboxKey
 
     fun saveToWorkshop(overrideTitle: String? = null) {
         val current = state.value
-        if (!current.hasArtifact) return
+        if (!current.hasArtifact || current.savedId != null || !stillCurrent(current) || current.sandboxKey in savingKeys.value) return
+        savingKeys.update { it + current.sandboxKey }
         val title = overrideTitle?.trim()?.takeIf { it.isNotEmpty() }
             ?: current.title.ifBlank { context.getString(R.string.artifact_default_title) }
         viewModelScope.launch {
-            val id = artifactRepository.save(
-                title = title,
-                kind = current.kind,
-                code = current.code,
-                conversationId = current.conversationId,
-                messageId = current.messageId,
-            )
-            if (routeArtifactId <= 0L) {
-                artifactStageBus.updateSavedId(id)
+            try {
+                val id = artifactRepository.save(
+                    title = title, kind = current.kind, code = current.code,
+                    conversationId = current.conversationId, messageId = current.messageId,
+                )
+                if (routeArtifactId <= 0L) artifactStageBus.updateSavedId(current.sandboxKey, id)
+                if (stillCurrent(current)) messagesFlow.tryEmit(context.getString(R.string.artifact_saved_toast))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (stillCurrent(current)) messagesFlow.tryEmit(context.getString(R.string.workflow_artifact_save_failed))
+            } finally {
+                savingKeys.update { it - current.sandboxKey }
             }
-            messagesFlow.tryEmit(context.getString(R.string.artifact_saved_toast))
         }
     }
 
@@ -121,7 +149,13 @@ class ArtifactStageViewModel @Inject constructor(
         val id = state.value.savedId ?: return
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            artifactRepository.rename(id, clean)
+            try {
+                artifactRepository.rename(id, clean)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                messagesFlow.tryEmit(context.getString(R.string.workflow_artifact_save_failed))
+            }
         }
     }
 
@@ -152,7 +186,18 @@ class ArtifactStageViewModel @Inject constructor(
         )
     }
 
-    fun exportHtml(uri: Uri, wrappedHtml: String) {
+    // The document picker may outlive composition (rotation or a replaced preview).
+    fun prepareExport(wrappedHtml: String) {
+        pendingExport = wrappedHtml
+    }
+
+    fun finishExport(uri: Uri?) {
+        val html = pendingExport
+        pendingExport = null
+        if (uri != null && html != null) exportHtml(uri, html)
+    }
+
+    private fun exportHtml(uri: Uri, wrappedHtml: String) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -174,7 +219,7 @@ class ArtifactStageViewModel @Inject constructor(
     fun iterateInChat(instruction: String) {
         val trimmed = instruction.trim()
         val current = state.value
-        if (trimmed.isEmpty() || !current.hasArtifact || current.conversationId <= 0L) return
+        if (trimmed.isEmpty() || !current.hasArtifact || !current.sourceAvailable || !stillCurrent(current)) return
         if (iteratingFlow.value) return
         val promptRes = when (current.kind) {
             ArtifactKind.HTML -> R.string.artifact_iterate_prompt
@@ -191,11 +236,16 @@ class ArtifactStageViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val reason = chatRepository.send(current.conversationId, prompt)
+                if (!stillCurrent(current)) return@launch
                 if (reason == null) {
                     navFlow.emit(ArtifactStageNav.OpenChat(current.conversationId))
                 } else {
                     messagesFlow.tryEmit(reason)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (stillCurrent(current)) messagesFlow.tryEmit(context.getString(R.string.request_failed))
             } finally {
                 iteratingFlow.value = false
             }

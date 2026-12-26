@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -44,7 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -68,7 +69,6 @@ import com.yuguang.lumo.ui.theme.AiTheme
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import com.yuguang.lumo.ui.theme.LumoIcons
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -105,9 +105,17 @@ class QuickOverlayActivity : ComponentActivity() {
             AiTheme(darkTheme = dark, skin = skin) {
                 val vm: QuickOverlayViewModel = hiltViewModel()
                 val state = vm.state
+                BackHandler(enabled = state.promoting) { /* finishing the local transaction */ }
                 val palette = LocalLumoPalette.current
                 val context = LocalContext.current
-                val scope = rememberCoroutineScope()
+                LaunchedEffect(state.promotedId) {
+                    val id = state.promotedId ?: return@LaunchedEffect
+                    startActivity(
+                        mainIntent(IncomingShareBus.ACTION_OPEN_CHAT)
+                            .putExtra(IncomingShareBus.EXTRA_CONVERSATION_ID, id),
+                    )
+                    finish()
+                }
                 val copiedLabel = stringResource(R.string.quick_overlay_copied)
 
                 Box(
@@ -117,7 +125,7 @@ class QuickOverlayActivity : ComponentActivity() {
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { finish() }
+                        ) { if (!state.promoting) finish() }
                         .statusBarsPadding()
                         .navigationBarsPadding()
                         .imePadding()
@@ -135,7 +143,8 @@ class QuickOverlayActivity : ComponentActivity() {
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) { /* 消费内部点击，避免误触遮罩关闭 */ }
-                            .padding(16.dp),
+                            .padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
@@ -166,16 +175,22 @@ class QuickOverlayActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             GlassChip(text = stringResource(R.string.quick_overlay_chat), selected = false, onClick = {
-                                startActivity(mainIntent())
-                                finish()
+                                if (!state.promoting) {
+                                    startActivity(mainIntent())
+                                    finish()
+                                }
                             })
                             GlassChip(text = stringResource(R.string.quick_overlay_voice), selected = false, onClick = {
-                                startActivity(mainIntent(IncomingShareBus.ACTION_OPEN_VOICE))
-                                finish()
+                                if (!state.promoting) {
+                                    startActivity(mainIntent(IncomingShareBus.ACTION_OPEN_VOICE))
+                                    finish()
+                                }
                             })
                             GlassChip(text = stringResource(R.string.quick_overlay_translate), selected = false, onClick = {
-                                startActivity(mainIntent(IncomingShareBus.ACTION_OPEN_TRANSLATE))
-                                finish()
+                                if (!state.promoting) {
+                                    startActivity(mainIntent(IncomingShareBus.ACTION_OPEN_TRANSLATE))
+                                    finish()
+                                }
                             })
                         }
                         Row(
@@ -197,24 +212,39 @@ class QuickOverlayActivity : ComponentActivity() {
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(
                                     onSend = {
-                                        if (state.query.isNotBlank() && !state.running) vm.send()
+                                        if (state.query.isNotBlank() && !state.running && !state.promoting && state.promotedId == null) vm.send()
                                     },
                                 ),
                                 modifier = Modifier.weight(1f),
                             )
                             Button(
-                                onClick = vm::send,
-                                enabled = state.query.isNotBlank() && !state.running,
+                                onClick = if (state.running) vm::stopReply else vm::send,
+                                enabled = state.running || (state.query.isNotBlank() && !state.promoting && state.promotedId == null),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             ) {
-                                Text(stringResource(R.string.quick_overlay_send), maxLines = 1)
+                                Text(stringResource(if (state.running) R.string.stop_generation else R.string.quick_overlay_send), maxLines = 1)
                             }
                         }
-                        if (state.running && state.answer.isEmpty()) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        if (state.lastQuestion.isNotEmpty()) {
+                            Text(
+                                state.lastQuestion, style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        state.error?.let { err ->
+                        if (state.running || state.promoting) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    stringResource(if (state.promoting) R.string.quick_reply_saving else R.string.quick_reply_receiving),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                        (state.error?.takeIf { it.isNotBlank() } ?: state.errorRes?.let { stringResource(it) })?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        if (!state.running && !state.canPromote && !state.promoting && state.promotedId == null && state.lastQuestion.isNotBlank()) {
+                            TextButton(onClick = vm::retryReply) { Text(stringResource(R.string.quick_reply_retry)) }
                         }
                         if (state.answer.isNotBlank()) {
                             Column(
@@ -249,20 +279,12 @@ class QuickOverlayActivity : ComponentActivity() {
                                     )
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val convId = vm.promoteToFullChat()
-                                            startActivity(
-                                                mainIntent(IncomingShareBus.ACTION_OPEN_CHAT)
-                                                    .putExtra(IncomingShareBus.EXTRA_CONVERSATION_ID, convId),
-                                            )
-                                            finish()
-                                        }
-                                    },
+                                    enabled = state.canPromote,
+                                    onClick = vm::promoteToFullChat,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
                                     Text(
-                                        stringResource(R.string.quick_overlay_continue),
+                                        stringResource(if (state.promoting) R.string.quick_reply_saving else R.string.quick_overlay_continue),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )

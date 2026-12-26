@@ -205,6 +205,13 @@ fun ProviderSettingsScreen(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
+                    if (provider == ProviderId.GEMINI) {
+                        Text(
+                            stringResource(R.string.gemini_setup_native_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     OutlinedTextField(
                         value = config.apiKey,
                         onValueChange = { viewModel.update(config.copy(apiKey = it)) },
@@ -231,12 +238,26 @@ fun ProviderSettingsScreen(
                             label = { Text(stringResource(R.string.base_url)) },
                             singleLine = true,
                         )
+                        if (provider == ProviderId.GEMINI) {
+                            Text(
+                                stringResource(R.string.gemini_setup_url_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Button(
                         onClick = { viewModel.save(provider) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.save_provider, stringResource(provider.nameRes)))
+                    }
+                    if (provider == ProviderId.GEMINI) {
+                        Text(
+                            stringResource(R.string.gemini_setup_verify_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

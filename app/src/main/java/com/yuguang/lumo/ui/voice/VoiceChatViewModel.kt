@@ -22,15 +22,11 @@ import com.yuguang.lumo.data.remote.DoubaoVoiceChatClient
 import com.yuguang.lumo.data.remote.VoiceChatEvent
 import com.yuguang.lumo.data.remote.VoiceSession
 import com.yuguang.lumo.data.remote.free.FreeAsrClient
-import com.yuguang.lumo.data.local.ConversationDao
-import com.yuguang.lumo.data.local.ConversationEntity
-import com.yuguang.lumo.data.local.MessageDao
-import com.yuguang.lumo.data.local.MessageEntity
+import com.yuguang.lumo.data.local.AppDatabase
 import com.yuguang.lumo.domain.LlmProvider
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.ChatRequest
-import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.domain.model.SpeechTier
@@ -84,6 +80,10 @@ data class VoiceChatUiState(
     val savedConversationId: Long? = null,
     /** 本场通话累计已记录的发言轮次。 */
     val turnCount: Int = 0,
+    val savedTurnCount: Int = 0,
+    val savingTranscript: Boolean = false,
+    val transcriptSaveFailed: Boolean = false,
+    val openSavedConversationId: Long? = null,
 )
 
 /**
@@ -97,8 +97,7 @@ class VoiceChatViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsRepository: SettingsRepository,
     private val modelCatalog: ModelCatalogRepository,
-    private val conversationDao: ConversationDao,
-    private val messageDao: MessageDao,
+    private val database: AppDatabase,
     private val client: DoubaoVoiceChatClient,
     private val speechReader: SpeechReader,
     private val speechRecognizer: DoubaoAsrClient,
@@ -122,6 +121,8 @@ class VoiceChatViewModel @Inject constructor(
     private val history = mutableListOf<WireMessage>()
     private val transcript = mutableListOf<Pair<Role, String>>()
     private var transcriptSaved = false
+    private var finalSaveQueued = false
+    private var rememberedSavedId: Long? = null
     private var lastRealtimeUserLogged = ""
     private var lastRealtimeReplyLogged = ""
     private var frameCaptureProvider: (() -> String?)? = null
@@ -173,57 +174,62 @@ class VoiceChatViewModel @Inject constructor(
         state = state.copy(turnCount = transcript.size)
     }
 
-    fun saveTranscriptNow(onSaved: (Long) -> Unit = {}) {
+    /** Manual save still opens a snapshot chat. Auto-save may publish a later snapshot at hangup. */
+    fun saveTranscriptNow(openChat: Boolean = true) {
+        if (state.savingTranscript) return
         viewModelScope.launch {
             val id = persistTranscriptLocked()
-            if (id != null) onSaved(id)
+            if (id != null && openChat) state = state.copy(openSavedConversationId = id)
         }
     }
 
+    fun consumeOpenSavedConversation() { state = state.copy(openSavedConversationId = null) }
+
     private suspend fun persistTranscriptLocked(): Long? {
-        if (transcriptSaved) return state.savedConversationId
+        if (transcriptSaved) return rememberedSavedId
+        if (state.savingTranscript) {
+            // Hangup can arrive during a manual save. If another turn arrived, save the final snapshot too.
+            finalSaveQueued = true
+            return null
+        }
+        val revision = transcript.size
         val turns = VoicePersonas.normalizeTranscript(transcript.toList())
         if (turns.isEmpty()) return null
-        transcriptSaved = true
-        return withContext(NonCancellable + Dispatchers.IO) {
-            val selected = settingsRepository.startingModel()
-            val personaMeta = state.persona
-            val personaLabel = if (isEnglishLocale()) personaMeta.badgeEn else personaMeta.badgeZh
-            val title = context.getString(R.string.voice_saved_title, personaLabel)
-            val now = System.currentTimeMillis()
-            val convId = conversationDao.insert(
-                ConversationEntity(
-                    title = title,
-                    provider = selected.provider.name,
-                    model = selected.model,
-                    systemPrompt = currentPersonaPrompt(),
-                    updatedAt = now,
-                ),
-            )
-            var parentId = 0L
-            turns.forEachIndexed { idx, (role, content) ->
-                val msgId = messageDao.insert(
-                    MessageEntity(
-                        conversationId = convId,
-                        role = role.name,
-                        content = content,
-                        status = MessageStatus.DONE.name,
-                        createdAt = now + idx,
-                        parentId = parentId,
-                    ),
+        val persona = state.persona
+        val personaPrompt = currentPersonaPrompt()
+        val personaLabel = if (isEnglishLocale()) persona.badgeEn else persona.badgeZh
+        val title = context.getString(R.string.voice_saved_title, personaLabel)
+        state = state.copy(savingTranscript = true, transcriptSaveFailed = false)
+        var id: Long? = null
+        try {
+            id = withContext(NonCancellable + Dispatchers.IO) {
+                val selected = settingsRepository.startingModel()
+                database.persistVoiceSnapshot(
+                    title, selected.provider.name, selected.model, personaPrompt, turns,
                 )
-                parentId = msgId
             }
-            if (parentId > 0L) conversationDao.setLeaf(convId, parentId)
-            withContext(Dispatchers.Main.immediate) {
-                state = state.copy(savedConversationId = convId)
-            }
-            convId
+            rememberedSavedId = id
+            transcriptSaved = transcript.size == revision
+            state = state.copy(savedConversationId = id, savedTurnCount = revision)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The transaction rolled back and the original transcript remains available for retry.
+            state = state.copy(transcriptSaveFailed = true)
+        } finally {
+            state = state.copy(savingTranscript = false)
         }
+        val saveFinal = finalSaveQueued
+        finalSaveQueued = false
+        if (saveFinal && id != null && !transcriptSaved) {
+            // Preserve the existing snapshot semantics, without conferring an incomplete save a success banner.
+            persistTranscriptLocked()
+        }
+        return id
     }
 
     fun startSession() {
-        if (state.connecting || session != null) return
+        if (state.connecting || state.savingTranscript || state.connected || session != null) return
         connectJob?.cancel()
         val generation = ++sessionGeneration
         state = state.copy(
@@ -235,6 +241,9 @@ class VoiceChatViewModel @Inject constructor(
             fallback = false,
             durationSec = 0,
             savedConversationId = null,
+            savedTurnCount = 0,
+            transcriptSaveFailed = false,
+            openSavedConversationId = null,
             turnCount = 0,
         )
         turnBase = ""
@@ -242,6 +251,8 @@ class VoiceChatViewModel @Inject constructor(
         history.clear()
         transcript.clear()
         transcriptSaved = false
+        finalSaveQueued = false
+        rememberedSavedId = null
         lastRealtimeUserLogged = ""
         lastRealtimeReplyLogged = ""
         connectJob = viewModelScope.launch(Dispatchers.IO) {
@@ -406,27 +417,31 @@ class VoiceChatViewModel @Inject constructor(
         state = state.copy(holding = false, amplitude = 0f)
     }
 
-    fun sendText(text: String) {
+    /** Returns false when no message was sent, so the UI can preserve the draft. */
+    fun sendText(text: String): Boolean {
         val content = text.trim()
-        if (content.isEmpty()) return
+        if (content.isEmpty()) return false
+        if (!state.connected) {
+            state = state.copy(error = context.getString(R.string.voice_need_start))
+            return false
+        }
         if (state.visionEyeEnabled) {
             val frame = frameCaptureProvider?.invoke()
             if (frame == null) {
                 state = state.copy(error = context.getString(R.string.vision_frame_failed))
-                sendLocal(content, frameDataUrl = null)
-            } else {
-                sendLocal(content, frameDataUrl = frame)
+                return false // Never silently send a text-only question when vision was requested.
             }
-            return
+            sendLocal(content, frameDataUrl = frame)
+            return true
         }
         if (state.fallback) {
             sendLocal(content, frameDataUrl = null)
-            return
+            return true
         }
         val current = session
         if (current == null) {
             state = state.copy(error = context.getString(R.string.voice_need_start))
-            return
+            return false
         }
         turnBase = state.assistantText
         reply = ""
@@ -438,7 +453,10 @@ class VoiceChatViewModel @Inject constructor(
             error = null,
         )
         current.sendText(content)
+        return true
     }
+
+    fun dismissError() { state = state.copy(error = null) }
 
     /** 兜底链路：豆包识别（返回 WAV 文本）；免费档走免费识别。 */
     fun recognize(wav: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit) {

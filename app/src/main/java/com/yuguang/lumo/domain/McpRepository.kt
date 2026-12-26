@@ -19,7 +19,10 @@ interface McpRepository {
 
     suspend fun enabledTools(): List<McpTool>
 
-    suspend fun resolveToolMeta(namespacedName: String): McpTool?
-
-    suspend fun callTool(namespacedName: String, argumentsJson: String): String
+    /** Authorize the resolved server/tool pair, then confirm it is still current before sending. */
+    suspend fun callTool(
+        namespacedName: String,
+        argumentsJson: String,
+        approve: suspend (tool: McpTool, approvalKey: String, destination: String) -> Boolean,
+    ): String
 }

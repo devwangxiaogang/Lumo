@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -48,6 +49,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,7 +97,7 @@ fun ArtifactStageScreen(
     var showRename by remember { mutableStateOf(false) }
     var showConsole by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
-    var iterateDraft by remember { mutableStateOf("") }
+    var iterateDraft by rememberSaveable(state.sandboxKey) { mutableStateOf("") }
     val consoleLogs = remember { mutableStateListOf<String>() }
 
     val copiedLabel = stringResource(R.string.artifact_copied_code)
@@ -103,10 +105,7 @@ fun ArtifactStageScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/html"),
     ) { uri ->
-        if (uri != null && state.hasArtifact) {
-            val wrapped = ArtifactShell.wrap(state.kind, state.code, themeTokens)
-            viewModel.exportHtml(uri, wrapped)
-        }
+        viewModel.finishExport(uri)
     }
 
     LaunchedEffect(Unit) {
@@ -115,11 +114,14 @@ fun ArtifactStageScreen(
     LaunchedEffect(Unit) {
         viewModel.nav.collect { event ->
             when (event) {
-                is ArtifactStageNav.OpenChat -> onOpenChat(event.conversationId)
+                is ArtifactStageNav.OpenChat -> {
+                    iterateDraft = ""
+                    onOpenChat(event.conversationId)
+                }
             }
         }
     }
-    LaunchedEffect(state.code, reloadKey) {
+    LaunchedEffect(state.sandboxKey, state.code, reloadKey) {
         consoleLogs.clear()
     }
 
@@ -144,8 +146,9 @@ fun ArtifactStageScreen(
                                     ),
                                 )
                             }
-                            IconButton(onClick = { viewModel.saveToWorkshop() }) {
-                                Icon(
+                            IconButton(onClick = { viewModel.saveToWorkshop() }, enabled = state.savedId == null && !state.saving) {
+                                if (state.saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Icon(
                                     imageVector = if (state.savedId != null) LumoIcons.CheckOn else LumoIcons.Craft,
                                     contentDescription = stringResource(
                                         if (state.savedId != null) R.string.artifact_saved else R.string.artifact_save,
@@ -200,6 +203,7 @@ fun ArtifactStageScreen(
                                         leadingIcon = { Icon(LumoIcons.Doc, contentDescription = null) },
                                         onClick = {
                                             showMenu = false
+                                            viewModel.prepareExport(ArtifactShell.wrap(state.kind, state.code, themeTokens))
                                             exportLauncher.launch("$exportName.html")
                                         },
                                     )
@@ -211,7 +215,7 @@ fun ArtifactStageScreen(
                                             reloadKey++
                                         },
                                     )
-                                    if (state.conversationId > 0L) {
+                                    if (state.sourceAvailable) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.artifact_open_chat)) },
                                             leadingIcon = { Icon(LumoIcons.Chat, contentDescription = null) },
@@ -228,7 +232,7 @@ fun ArtifactStageScreen(
                 )
             },
             bottomBar = {
-                if (state.hasArtifact && state.conversationId > 0L) {
+                if (state.hasArtifact && state.sourceAvailable) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -240,6 +244,7 @@ fun ArtifactStageScreen(
                     ) {
                         BasicTextField(
                             value = iterateDraft,
+                            enabled = !iterating,
                             onValueChange = { iterateDraft = it },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
@@ -269,15 +274,13 @@ fun ArtifactStageScreen(
                                     if (canSend) palette.cinnabar else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                                 )
                                 .clickable(enabled = canSend) {
-                                    val text = iterateDraft
-                                    iterateDraft = ""
-                                    viewModel.iterateInChat(text)
+                                    viewModel.iterateInChat(iterateDraft)
                                 }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = stringResource(R.string.artifact_iterate_send),
+                                text = stringResource(if (iterating) R.string.workflow_starting else R.string.artifact_iterate_send),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (canSend) palette.sealInk else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -294,7 +297,8 @@ fun ArtifactStageScreen(
                         .navigationBarsPadding(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    EmptyState(
+                    if (!state.loaded) CircularProgressIndicator()
+                    else EmptyState(
                         icon = LumoIcons.Craft,
                         title = stringResource(R.string.artifact_stage_empty),
                     )
@@ -306,7 +310,7 @@ fun ArtifactStageScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .then(if (state.conversationId <= 0L) Modifier.navigationBarsPadding() else Modifier),
+                    .then(if (!state.sourceAvailable) Modifier.navigationBarsPadding() else Modifier),
             ) {
                 // 断网沙盒提示条 + 控制台日志折叠栏
                 Row(
@@ -385,7 +389,7 @@ fun ArtifactStageScreen(
                     ArtifactWebSandbox(
                         kind = state.kind,
                         code = state.code,
-                        originKey = (state.savedId ?: state.messageId).toString(),
+                        originKey = state.sandboxKey,
                         themeTokens = themeTokens,
                         reloadKey = reloadKey,
                         onConsoleMessage = { msg ->

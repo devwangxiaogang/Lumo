@@ -15,6 +15,8 @@ import com.yuguang.lumo.domain.rag.KnowledgeHit
 import com.yuguang.lumo.domain.rag.KnowledgeRetriever
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -54,16 +56,8 @@ class KnowledgeRepositoryImpl @Inject constructor(
                 enabled = true,
                 createdAt = now,
             )
-            val docId = dao.insertDoc(entity)
-            dao.insertChunks(
-                chunks.mapIndexed { idx, content ->
-                    KnowledgeChunkEntity(
-                        docId = docId,
-                        chunkIndex = idx,
-                        content = content,
-                    )
-                },
-            )
+            currentCoroutineContext().ensureActive()
+            val docId = dao.insertDocument(entity, chunks)
             entity.copy(id = docId).toDomain()
         }
     }
@@ -87,7 +81,8 @@ class KnowledgeRepositoryImpl @Inject constructor(
                 content = row.content,
             )
         }
-        KnowledgeRetriever.search(query, rows, topK = limit)
+        val scope = currentCoroutineContext()
+        KnowledgeRetriever.search(query, rows, topK = limit) { scope.ensureActive() }
     }
 
     override suspend fun retrievePromptBlock(query: String, limit: Int, maxChars: Int): String {

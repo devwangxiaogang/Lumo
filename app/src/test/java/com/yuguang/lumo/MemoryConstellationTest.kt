@@ -39,6 +39,16 @@ class MemoryConstellationTest {
     }
 
     @Test
+    fun `deleted source is unlinked without removing its memory`() {
+        val memory = MemoryEntity(id = 41, content = "Example", sourceConversationId = 22, createdAt = 1, enabled = true)
+        val map = MemoryConstellation.build(listOf(memory), emptyMap(), "Unlinked")
+        assertEquals(41L, map.stars.single().memoryId)
+        assertTrue(map.stars.single().enabled)
+        assertEquals(0L, map.stars.single().sourceConversationId)
+        assertEquals("Unlinked", map.hubs.single().title)
+    }
+
+    @Test
     fun `large hub expands onto outer ring deterministically`() {
         val items = (1L..12L).map { idx ->
             MemoryEntity(id = idx, content = "Fact $idx", sourceConversationId = 5L, createdAt = idx, enabled = true)

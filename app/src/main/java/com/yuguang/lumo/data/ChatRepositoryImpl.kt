@@ -35,16 +35,15 @@ import com.yuguang.lumo.domain.model.BranchPath
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.ChatRequest
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.MessageAttachment
 import com.yuguang.lumo.domain.model.MessageStatus
-import com.yuguang.lumo.domain.model.ModelCapabilities
 import com.yuguang.lumo.domain.model.ProviderConfig
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.domain.model.StreamEvent
 import com.yuguang.lumo.domain.model.ToolCallRequest
 import com.yuguang.lumo.domain.model.WireMessage
-import com.yuguang.lumo.domain.model.defaultImageGenModel
 import com.yuguang.lumo.domain.model.freeFallbackChain
 import com.yuguang.lumo.domain.model.historyStartIndex
 import com.yuguang.lumo.domain.model.overlayStreaming
@@ -209,6 +208,7 @@ class ChatRepositoryImpl @Inject constructor(
         text: String,
         imageUris: List<Uri>,
         drawMode: Boolean,
+        expectedImageRoute: ImageGenerationRoute?,
     ): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && imageUris.isEmpty()) return context.getString(R.string.enter_message)
@@ -220,12 +220,13 @@ class ChatRepositoryImpl @Inject constructor(
         val (conversation, provider, config) = prepared
         // 仅显式画图模式触发生图，避免「画一张…」等口语误劫持普通聊天。
         val shouldDraw = drawMode
+        val imageTarget = if (shouldDraw) {
+            resolveImageTarget(provider) ?: return context.getString(R.string.need_doubao_for_draw)
+        } else null
         if (shouldDraw) {
-            val doubao = settingsRepository.get(ProviderId.DOUBAO)
-            val gemini = settingsRepository.get(ProviderId.GEMINI)
-            // 生图支持豆包 Seedream 与 Gemini Nano Banana：均未填 Key 时给出明确说明。
-            if (doubao.apiKey.isBlank() && gemini.apiKey.isBlank()) {
-                return context.getString(R.string.need_doubao_for_draw)
+            // UI 看到的目的地若已变化，保留草稿，禁止静默发给另一个服务商。
+            if (expectedImageRoute != null && expectedImageRoute != imageTarget?.route) {
+                return context.getString(R.string.draw_route_changed)
             }
         } else {
             val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
@@ -248,6 +249,7 @@ class ChatRepositoryImpl @Inject constructor(
                         imported = imported,
                         insertUser = true,
                         parentId = conversation.leafMessageId,
+                        target = requireNotNull(imageTarget),
                     )
                 } else {
                     generate(conversation, provider, config, trimmed, imported, conversation.leafMessageId)
@@ -274,13 +276,10 @@ class ChatRepositoryImpl @Inject constructor(
         val user = last.parentId.takeIf { it > 0L }?.let { messageDao.byId(it) }
         val prompt = user?.content.orEmpty()
         val drawRetry = last.error.startsWith(DRAW_ERROR_PREFIX)
-        if (drawRetry) {
-            val doubao = settingsRepository.get(ProviderId.DOUBAO)
-            val gemini = settingsRepository.get(ProviderId.GEMINI)
-            if (doubao.apiKey.isBlank() && gemini.apiKey.isBlank()) {
-                return context.getString(R.string.need_doubao_for_draw)
-            }
-        } else {
+        val retryTarget = if (drawRetry) {
+            resolveImageTarget(provider) ?: return context.getString(R.string.need_doubao_for_draw)
+        } else null
+        if (!drawRetry) {
             val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
             if (rejected != null) return rejected
         }
@@ -298,6 +297,7 @@ class ChatRepositoryImpl @Inject constructor(
                         imported = refs,
                         insertUser = false,
                         parentId = last.parentId,
+                        target = requireNotNull(retryTarget),
                     )
                 } else {
                     // 当前 leaf 还是那条失败的助手消息，直接在这种位置补一条兄弟回复。
@@ -616,6 +616,7 @@ class ChatRepositoryImpl @Inject constructor(
                 emptyList()
             }
             val toolSchemas = localSchemas + mcpSchemas
+            val offeredNames = toolSchemas.mapNotNull { it["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull }.toSet()
             var lastFlush = 0L
             var lastStream = 0L
             var pendingTools: List<ToolCallRequest> = emptyList()
@@ -702,7 +703,7 @@ class ChatRepositoryImpl @Inject constructor(
                 val imageCall = pendingTools.firstOrNull { call ->
                     call.name.equals(DoubaoProvider.GENERATE_IMAGE_TOOL, ignoreCase = true)
                 }
-                if (imageCall != null) {
+                if (enableTool && imageCall != null) {
                     val body = content.ifBlank {
                         if (reasoning.isNotBlank()) context.getString(R.string.thinking_only_reply) else ""
                     }
@@ -716,7 +717,7 @@ class ChatRepositoryImpl @Inject constructor(
                 }
 
                 val executable = pendingTools.filter {
-                    toolRegistry.spec(it.name) != null || McpProtocol.isMcpToolName(it.name)
+                    it.name in offeredNames && (toolRegistry.spec(it.name) != null || McpProtocol.isMcpToolName(it.name))
                 }
                 if (executable.isEmpty() || round >= MAX_TOOL_ROUNDS) {
                     val body = content.ifBlank {
@@ -741,17 +742,15 @@ class ChatRepositoryImpl @Inject constructor(
                 )
                 executable.forEach { call ->
                     val result = if (McpProtocol.isMcpToolName(call.name)) {
-                        val meta = mcpRepository.resolveToolMeta(call.name)
-                        val decision = toolApprovalBus.requestApproval(
-                            conversationId = conversation.id,
-                            toolName = meta?.name ?: call.name,
-                            serverName = meta?.serverName ?: "MCP",
-                            argumentsJson = call.argumentsJson,
-                        )
-                        if (decision == ToolApprovalDecision.DENY) {
-                            "User denied MCP tool execution: ${call.name}"
-                        } else {
-                            mcpRepository.callTool(call.name, call.argumentsJson)
+                        mcpRepository.callTool(call.name, call.argumentsJson) { tool, approvalKey, destination ->
+                            toolApprovalBus.requestApproval(
+                                conversationId = conversation.id,
+                                toolName = tool.name,
+                                serverName = tool.serverName,
+                                approvalKey = approvalKey,
+                                argumentsJson = call.argumentsJson,
+                                destination = destination,
+                            ) != ToolApprovalDecision.DENY
                         }
                     } else {
                         toolRegistry.execute(call.name, call.argumentsJson)
@@ -895,6 +894,7 @@ class ChatRepositoryImpl @Inject constructor(
         imported: List<ChatMediaStore.ImportedImage>,
         insertUser: Boolean,
         parentId: Long,
+        target: ImageTarget,
     ) {
         var assistantId = 0L
         var userId = 0L
@@ -947,7 +947,7 @@ class ChatRepositoryImpl @Inject constructor(
                     parentId = if (userId != 0L) userId else parentId,
                 ),
             )
-            val usedGemini = attachGeneratedImage(assistantId, conversation, prompt, imported)
+            val usedGemini = attachGeneratedImage(assistantId, conversation, prompt, imported, target)
             val doneRes = if (usedGemini) R.string.draw_done_gemini else R.string.draw_done_seedream
             messageDao.updateBody(
                 assistantId,
@@ -977,33 +977,43 @@ class ChatRepositoryImpl @Inject constructor(
         }
     }
 
+    private data class ImageTarget(val route: ImageGenerationRoute, val config: ProviderConfig)
+
+    private suspend fun resolveImageTarget(provider: ProviderId): ImageTarget? {
+        val doubao = settingsRepository.get(ProviderId.DOUBAO)
+        val gemini = settingsRepository.get(ProviderId.GEMINI)
+        val route = ImageGenerationRoute.select(provider, gemini.apiKey.isNotBlank(), doubao.apiKey.isNotBlank())
+            ?: return null
+        return ImageTarget(route, if (route == ImageGenerationRoute.GEMINI) gemini else doubao)
+    }
+
     /** 返回 true 表示由 Gemini Nano Banana 生成，false 表示由豆包 Seedream 生成。 */
     private suspend fun attachGeneratedImage(
         assistantId: Long,
         conversation: ConversationEntity,
         prompt: String,
         imported: List<ChatMediaStore.ImportedImage>,
+        target: ImageTarget? = null,
     ): Boolean {
-        val doubao = settingsRepository.get(ProviderId.DOUBAO)
-        val gemini = settingsRepository.get(ProviderId.GEMINI)
-        val useGemini = (conversation.provider == ProviderId.GEMINI.name && gemini.apiKey.isNotBlank()) ||
-            (doubao.apiKey.isBlank() && gemini.apiKey.isNotBlank())
+        val selected = target ?: resolveImageTarget(ProviderId.valueOf(conversation.provider))
+            ?: error(context.getString(R.string.need_doubao_for_draw))
+        val useGemini = selected.route == ImageGenerationRoute.GEMINI
         val refs = imported.mapNotNull { mediaStore.toDataUrl(it.path, it.mime) }
         val result = if (useGemini) {
-            val geminiImageModel = conversation.model.takeIf {
-                ModelCapabilities.inferImageGen(it)
-            } ?: ProviderId.GEMINI.defaultImageGenModel()
+            val geminiImageModel = ImageGenerationRoute.geminiModel(
+                ProviderId.valueOf(conversation.provider), conversation.model,
+            )
             geminiImageClient.generate(
-                apiKey = gemini.apiKey,
-                baseUrl = gemini.baseUrl,
+                apiKey = selected.config.apiKey,
+                baseUrl = selected.config.baseUrl,
                 model = geminiImageModel,
                 prompt = prompt,
                 referenceDataUrls = refs,
             )
         } else {
             seedreamClient.generate(
-                apiKey = doubao.apiKey,
-                baseUrl = doubao.baseUrl,
+                apiKey = selected.config.apiKey,
+                baseUrl = selected.config.baseUrl,
                 model = modelCatalog.preferredImageGenModel(),
                 prompt = prompt,
                 referenceDataUrls = refs,

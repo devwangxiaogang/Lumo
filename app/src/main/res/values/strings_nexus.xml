@@ -2,7 +2,7 @@
     <string name="settings_section_nexus">灵枢 · 扩展</string>
     <string name="mcp_title">MCP 工具服务</string>
     <string name="mcp_subtitle">连接 Streamable HTTP / SSE 外部工具（默认关闭，调用须审批）</string>
-    <string name="mcp_security_note">安全提示：新添加的 MCP 服务默认关闭；模型每次调用外部工具前都会弹出确认，你可以选择拒绝、仅本次允许或本会话信任。</string>
+    <string name="mcp_security_note">新添加的服务默认关闭。外部工具调用需审批；如对某工具选择本会话信任，其后续调用不再重复确认。</string>
     <string name="mcp_add">添加服务</string>
     <string name="mcp_edit">编辑</string>
     <string name="mcp_delete">删除</string>
@@ -25,9 +25,9 @@
     <string name="mcp_approval_trust">本会话信任</string>
 
     <string name="rag_title">本地知识库</string>
-    <string name="rag_subtitle">离线 BM25 + 中文双字索引 · 零上传</string>
+    <string name="rag_subtitle">本机索引与检索 · 可选对话引用</string>
     <string name="rag_enable_title">在对话中自动检索引用</string>
-    <string name="rag_enable_note">开启后，提问时仅在本机检索最相关片段注入上下文（免费与收费档均可用）。</string>
+    <string name="rag_enable_note">导入和测试召回只在本机进行。开启后，提问时匹配的文件名和片段会随对话发送给所选模型服务。</string>
     <string name="rag_import">导入文档</string>
     <string name="rag_import_hint">支持 TXT / MD / CSV / JSON / HTML / DOCX / EPUB / 含文字层 PDF</string>
     <string name="rag_import_ok">已导入「%1$s」（%2$d 片段）</string>
@@ -41,6 +41,49 @@
     <string name="rag_test_empty">未命中相关片段</string>
     <string name="rag_delete">删除</string>
 
+    <string name="mcp_approval_destination">服务器地址：%1$s（不含路径或令牌）</string>
+    <string name="mcp_approval_risk">允许后，下列参数会发送给外部服务。工具可能读取数据、提交信息或执行有副作用的操作；结果也会返回模型。请确认目标与参数。</string>
+    <string name="mcp_approval_trust_note">信任此工具后，本会话内它的后续调用将直接执行，无需再次确认。只对确实信任的工具使用。</string>
+    <string name="mcp_approval_timeout">关闭弹窗或 60 秒内未选择会自动拒绝。</string>
+    <string name="mcp_added_next">服务已保存。先同步工具，再启用。</string>
+    <string name="mcp_saved">服务设置已保存</string>
+    <string name="mcp_save_failed">无法保存服务设置，请重试</string>
+    <string name="mcp_sync_cancelled">工具同步已取消</string>
+    <string name="mcp_delete_title">删除 MCP 服务？</string>
+    <string name="mcp_delete_note">将从本机移除「%1$s」及其工具配置，不会删除远端服务。</string>
+    <string name="mcp_invalid_endpoint">请输入有效的 HTTP(S) 地址；不要在 URL 中填写账号密码或片段。</string>
+    <string name="mcp_endpoint_help">填写服务提供的完整 MCP Endpoint。建议使用 HTTPS。</string>
+    <string name="mcp_http_warning">普通 HTTP 不加密，令牌和工具数据可能被旁人读取。若非可信本地网络，请改用 HTTPS。</string>
+    <string name="mcp_first_setup">保存后先同步工具；只有手动启用，模型才能使用该服务。</string>
+    <string name="mcp_edit_note">修改地址或令牌将关闭该服务并清除已发现工具，需重新同步和启用。</string>
+    <string name="mcp_enabled">已启用</string>
+    <string name="mcp_disabled">已停用</string>
+    <string name="mcp_enable_server">启用 %1$s</string>
+    <string name="mcp_syncing">正在连接并同步工具…</string>
+    <string name="mcp_sync_error_status">同步失败，请检查地址、令牌或网络后重试。</string>
+    <string name="mcp_not_synced">尚未同步，请先同步工具。</string>
+    <string name="mcp_no_tools">服务已响应，但未返回可用工具。</string>
+    <string name="mcp_ready_enabled">工具可供模型调用，首次调用须审批。</string>
+    <string name="mcp_ready_disabled">同步成功。启用后才可供模型调用。</string>
+    <string name="mcp_cached_active">同步前的工具仍可用；请关闭服务以立即停止调用。</string>
+    <string name="mcp_cached_inactive">下方是上一次成功同步的工具；重新同步成功后可启用。</string>
+    <string name="rag_enable_confirm">开启自动引用</string>
+    <string name="rag_delete_title">删除知识库文档？</string>
+    <string name="rag_delete_note">将移除「%1$s」的本机索引和片段，不会删除原始文件。</string>
+    <string name="rag_deleted">已移除知识库文档</string>
+    <string name="rag_edit_failed">无法更新知识库，请重试</string>
+    <string name="rag_search_failed">离线检索失败，请重试</string>
+    <string name="rag_importing">正在导入并建立索引…</string>
+    <string name="rag_import_limit">每份文档最多读取 12 MiB、索引 400 个片段。建议拆分大文件。</string>
+    <string name="rag_enabled_count">%1$d / %2$d 份文档已启用检索</string>
+    <string name="rag_test_title">离线召回测试</string>
+    <string name="rag_test_local_note">仅搜索本机启用文档，与对话自动引用开关无关。</string>
+    <string name="rag_searching">正在本机搜索…</string>
+    <string name="rag_search_import_first">请先导入一份文档，再尝试搜索。</string>
+    <string name="rag_all_disabled">所有文档已停用，请先启用需要检索的文档。</string>
+    <string name="rag_result_count">展示 %1$d 条相关片段</string>
+    <string name="rag_enable_doc">启用文档 %1$s</string>
+
     <string name="quick_tile_label">语光灵犀条</string>
     <string name="quick_tile_subtitle">浮窗快问 / 语音 / 翻译</string>
     <string name="quick_overlay_title">语光灵犀</string>
@@ -52,4 +95,5 @@
     <string name="quick_overlay_continue">转入完整对话继续聊</string>
     <string name="quick_overlay_copy">复制</string>
     <string name="quick_overlay_copied">已复制</string>
+    <string name="gemini_incomplete_stream">Gemini 未完整返回结果，未执行本轮工具调用。</string>
 </resources>

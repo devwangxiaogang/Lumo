@@ -205,7 +205,7 @@ object GeminiInteractionsProtocol {
             "interaction.completed" -> {
                 val interaction = root["interaction"] as? JsonObject
                 val usage = (interaction?.get("usage") as? JsonObject) ?: (root["usage"] as? JsonObject)
-                val status = interaction?.string("status") ?: "completed"
+                val status = interaction?.string("status").orEmpty()
                 if (status == "failed") {
                     val msg = (interaction?.get("error") as? JsonObject)?.string("message")
                         ?.takeIf { it.isNotBlank() }

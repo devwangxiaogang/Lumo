@@ -1,0 +1,5 @@
+<resources>
+    <string name="gemini_setup_native_note">此处使用 Google Gemini 原生 Interactions API。填写 Gemini API 密钥；普通 OpenAI 兼容地址不适用于此处。</string>
+    <string name="gemini_setup_url_note">默认地址：https://generativelanguage.googleapis.com/v1。若使用自定义网关，请确认它支持原生 Interactions 接口，且仅将密钥发送给可信服务。</string>
+    <string name="gemini_setup_verify_note">已保存密钥或看到模型目录，不代表连接成功：目录可能使用本地内置推荐。要验证实际对话，请保存后选择 Gemini 模型，发送一条不含敏感信息的简短测试消息（可能消耗额度）。</string>
+</resources>

@@ -206,28 +206,24 @@ fun TranslateScreen(
     val needCameraText = stringResource(R.string.vision_need_camera)
     val cameraUnavailableText = stringResource(R.string.photo_camera_unavailable)
     val photoCopiedText = stringResource(R.string.photo_copied)
-    var pendingCaptureUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingCaptureUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     val takePhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { success ->
         val uri = pendingCaptureUri
-        if (success && uri != null) {
-            viewModel.selectPhoto(uri)
-            viewModel.translatePhoto()
-        }
+        pendingCaptureUri = null
+        if (success && uri != null) viewModel.acceptCapture(uri)
+        else viewModel.discardCapture(uri)
     }
-    val launchCameraCapture: () -> Unit = {
+    val launchCameraCapture: () -> Unit = capture@{
+        if (pendingCaptureUri != null) return@capture
         runCatching {
-            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-            val file = java.io.File(dir, "capture_${System.currentTimeMillis()}.jpg")
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
+            val uri = viewModel.newCaptureUri()
             pendingCaptureUri = uri
             takePhoto.launch(uri)
         }.onFailure {
+            viewModel.discardCapture(pendingCaptureUri)
+            pendingCaptureUri = null
             android.widget.Toast.makeText(context, cameraUnavailableText, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -263,13 +259,19 @@ fun TranslateScreen(
         onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
     DisposableEffect(Unit) {
-        onDispose { viewModel.leaveLive() }
+        onDispose {
+            viewModel.leaveLive()
+            if (!view.context.findActivity().isChangingConfigurations) viewModel.clearPhoto()
+        }
     }
     SectionScaffold(
         section = AppSection.Translate,
         title = stringResource(R.string.nav_translate),
         onNavigate = { section ->
-            if (section != AppSection.Translate) viewModel.leaveLive()
+            if (section != AppSection.Translate) {
+                viewModel.leaveLive()
+                viewModel.clearPhoto()
+            }
             onNavigate(section)
         },
         actions = {
@@ -389,6 +391,9 @@ fun TranslateScreen(
                             }
                         },
                         onTranslate = viewModel::translatePhoto,
+                        onCancel = viewModel::cancelPhoto,
+                        onClear = viewModel::clearPhoto,
+                        onPickTarget = { picking = PickTarget.TextTarget },
                         onCopy = { text ->
                             scope.launch {
                                 clipboard.setClipEntry(ClipData.newPlainText(clipLabel, text).toClipEntry())

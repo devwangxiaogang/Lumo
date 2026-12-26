@@ -53,6 +53,7 @@ object KnowledgeRetriever {
         query: String,
         chunks: List<KnowledgeChunk>,
         topK: Int = 5,
+        checkActive: () -> Unit = {},
     ): List<KnowledgeHit> {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty() || chunks.isEmpty() || topK <= 0) return emptyList()
@@ -60,11 +61,12 @@ object KnowledgeRetriever {
         if (qTokens.isEmpty()) return emptyList()
         val qUnique = qTokens.toSet()
 
-        val tokenizedDocs = chunks.map { chunk -> tokenize(chunk.content) }
+        val tokenizedDocs = chunks.map { chunk -> checkActive(); tokenize(chunk.content) }
         val docCount = chunks.size
         val avgLen = tokenizedDocs.sumOf { it.size }.toDouble() / docCount.coerceAtLeast(1)
         val df = HashMap<String, Int>()
         tokenizedDocs.forEach { docTokens ->
+            checkActive()
             val seen = docTokens.toSet()
             for (term in qUnique) {
                 if (term in seen) df[term] = (df[term] ?: 0) + 1
@@ -77,6 +79,7 @@ object KnowledgeRetriever {
         val hits = ArrayList<KnowledgeHit>()
 
         chunks.forEachIndexed { idx, chunk ->
+            checkActive()
             val docTokens = tokenizedDocs[idx]
             if (docTokens.isEmpty()) return@forEachIndexed
             val tf = HashMap<String, Int>()

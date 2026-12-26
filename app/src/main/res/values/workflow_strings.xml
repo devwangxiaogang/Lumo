@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_starting">正在准备…</string>
+    <string name="workflow_council_cancel_board">取消生成画卷</string>
+    <string name="workflow_council_no_entries">暂无发言，可以开始下一轮。</string>
+    <string name="workflow_council_delete_title">删除这场圆桌？</string>
+    <string name="workflow_council_delete_body">该场辩论的全部发言和裁决将被删除，无法撤销。</string>
+    <string name="workflow_artifact_save_failed">未能保存作品，请重试。</string>
+    <string name="workflow_workshop_no_matches">没有符合条件的作品</string>
+    <string name="workflow_workshop_clear_filters">清除筛选</string>
+    <string name="workflow_memory_list">记忆列表</string>
+    <string name="workflow_memory_group">%1$s（%2$d 条记忆）</string>
+    <string name="workflow_memory_delete_title">删除这条记忆？</string>
+    <string name="workflow_memory_delete_body">该记忆将被删除，无法撤销。</string>
+    <string name="workflow_mindmap_nodes">节点列表</string>
+</resources>

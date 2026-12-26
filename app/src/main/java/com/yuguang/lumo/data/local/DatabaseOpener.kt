@@ -4,6 +4,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.yuguang.lumo.R
 import com.yuguang.lumo.data.prefs.RecoveryNotice
 import java.io.File
 
@@ -52,8 +55,20 @@ object DatabaseOpener {
     internal fun newInstance(context: Context): AppDatabase = Room
         .databaseBuilder(context, AppDatabase::class.java, DB_NAME)
         .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        .addCallback(recoverInterruptedCouncil(context))
         // 显式不给破坏性兜底：迁移缺失就交给上面的 catch，旧文件一定留住。
         .build()
+
+    internal fun recoverInterruptedCouncil(context: Context): RoomDatabase.Callback =
+        object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                // The previous process's jobs no longer exist. Keep the last saved partial text.
+                db.execSQL(
+                    "UPDATE council_entries SET status = 'FAILED', error = ? WHERE status = 'STREAMING'",
+                    arrayOf(context.getString(R.string.generation_interrupted)),
+                )
+            }
+        }
 
     /** 只读探测已有库的版本；没有库（首次安装）时返回 null。 */
     fun existingVersion(path: File): Int? {

@@ -196,11 +196,18 @@ fun VoiceChatScreen(
     viewModel: VoiceChatViewModel = hiltViewModel(),
 ) {
     val state = viewModel.state
+    LaunchedEffect(state.openSavedConversationId) {
+        state.openSavedConversationId?.let { id ->
+            viewModel.consumeOpenSavedConversation()
+            onOpenChat(id)
+        }
+    }
     val palette = rememberVoicePalette()
     val context = LocalContext.current
     // 组合期取一次：回调里读 resources 不会随系统语言切换刷新。
     val needMicText = stringResource(R.string.need_mic_live)
     val needCameraText = stringResource(R.string.vision_need_camera)
+    val noFrameText = stringResource(R.string.vision_frame_failed)
     val cameraController = rememberCameraEyeController()
     var input by remember { mutableStateOf("") }
     var voicePhase by remember { mutableStateOf(VoicePhase.Idle) }
@@ -233,7 +240,12 @@ fun VoiceChatScreen(
     val speech = remember {
         SpeechInput(
             context = context,
-            onText = { spoken -> viewModel.sendText(spoken) },
+            onText = { spoken ->
+                if (!viewModel.sendText(spoken)) {
+                    input = spoken
+                    showTextInput = true
+                }
+            },
             onPhase = { phase -> voicePhase = phase },
             onError = { message -> localError = message },
             recognize = viewModel::recognize,
@@ -344,8 +356,24 @@ fun VoiceChatScreen(
             }
 
             // 通话结束后自动沉淀为对话的快捷横幅
+            if (state.savingTranscript) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(vertical = 8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(stringResource(R.string.voice_saving_transcript), color = palette.textDim, fontSize = 13.sp)
+                }
+            }
+            if (state.transcriptSaveFailed && !state.savingTranscript) {
+                com.yuguang.lumo.ui.components.ErrorCard(
+                    message = stringResource(R.string.voice_transcript_save_failed),
+                    onRetry = { viewModel.saveTranscriptNow(openChat = false) },
+                )
+            }
             val savedId = state.savedConversationId
-            if (!state.connected && savedId != null) {
+            if (!state.connected && !state.savingTranscript && !state.transcriptSaveFailed && savedId != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -360,7 +388,7 @@ fun VoiceChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        stringResource(R.string.voice_saved_banner, state.turnCount.coerceAtLeast(1)),
+                        stringResource(R.string.voice_saved_banner, state.savedTurnCount.coerceAtLeast(1)),
                         color = palette.text,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -419,7 +447,7 @@ fun VoiceChatScreen(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                StartButton(connecting = state.connecting, palette = palette) { viewModel.startSession() }
+                StartButton(connecting = state.connecting, saving = state.savingTranscript, palette = palette) { viewModel.startSession() }
                 Spacer(Modifier.height(12.dp))
                 QuickChips(
                     state = state,
@@ -456,7 +484,7 @@ fun VoiceChatScreen(
                         ) {
                             Box(Modifier.size(7.dp).background(palette.accent, CircleShape))
                             Text(
-                                stringResource(R.string.vision_eye_live),
+                                stringResource(if (cameraController.frameReady) R.string.vision_eye_live else R.string.vision_preparing_camera),
                                 color = palette.text,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -478,6 +506,11 @@ fun VoiceChatScreen(
                             )
                         }
                     }
+                    Text(
+                        stringResource(R.string.vision_frame_send_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textDim,
+                    )
                 }
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -514,7 +547,8 @@ fun VoiceChatScreen(
                             )
                             if (state.turnCount > 0) {
                                 TextButton(
-                                    onClick = { viewModel.saveTranscriptNow { id -> onOpenChat(id) } },
+                                    onClick = { viewModel.saveTranscriptNow() },
+                                    enabled = !state.savingTranscript,
                                     modifier = Modifier.heightIn(min = 28.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
@@ -618,7 +652,9 @@ fun VoiceChatScreen(
                         item {
                             com.yuguang.lumo.ui.components.ErrorCard(
                                 message = error,
-                                onRetry = { localError = null },
+                                onRetry = if (error == noFrameText && state.visionEyeEnabled && input.isNotBlank()) {
+                                    { if (viewModel.sendText(input)) { input = ""; localError = null } }
+                                } else null,
                             )
                         }
                     }
@@ -644,8 +680,7 @@ fun VoiceChatScreen(
                         keyboardActions = KeyboardActions(
                             onSend = {
                                 if (input.isNotBlank()) {
-                                    viewModel.sendText(input)
-                                    input = ""
+                                    if (viewModel.sendText(input)) input = ""
                                 }
                             },
                         ),
@@ -659,8 +694,7 @@ fun VoiceChatScreen(
                         trailingIcon = {
                             IconButton(
                                 onClick = {
-                                    viewModel.sendText(input)
-                                    input = ""
+                                    if (viewModel.sendText(input)) input = ""
                                 },
                                 enabled = input.isNotBlank(),
                             ) {
@@ -953,7 +987,8 @@ private fun Bubble(
 }
 
 @Composable
-private fun StartButton(connecting: Boolean, palette: VoicePalette, onClick: () -> Unit) {
+private fun StartButton(connecting: Boolean, saving: Boolean, palette: VoicePalette, onClick: () -> Unit) {
+    val busy = connecting || saving
     // 墨押按钮：宣纸玻璃底 + 一圈朱砂边，不再是整宽实心色条。
     val shape = RoundedCornerShape(999.dp)
     val accent = palette.accent
@@ -961,14 +996,14 @@ private fun StartButton(connecting: Boolean, palette: VoicePalette, onClick: () 
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
-            .glass(shape = shape, level = if (connecting) 0.55f else 0.95f)
-            .border(1.dp, accent.copy(alpha = if (connecting) 0.32f else 0.78f), shape)
+            .glass(shape = shape, level = if (busy) 0.55f else 0.95f)
+            .border(1.dp, accent.copy(alpha = if (busy) 0.32f else 0.78f), shape)
             .clip(shape)
-            .pointerInput(connecting) { detectTapGestures { if (!connecting) onClick() } },
+            .clickable(enabled = !busy, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            if (connecting) {
+            if (busy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(15.dp),
                     strokeWidth = 2.dp,
@@ -980,7 +1015,7 @@ private fun StartButton(connecting: Boolean, palette: VoicePalette, onClick: () 
                 Spacer(Modifier.width(10.dp))
             }
             Text(
-                stringResource(if (connecting) R.string.voice_connecting else R.string.voice_start),
+                stringResource(when { saving -> R.string.voice_saving_transcript; connecting -> R.string.voice_connecting; else -> R.string.voice_start }),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 color = accent,

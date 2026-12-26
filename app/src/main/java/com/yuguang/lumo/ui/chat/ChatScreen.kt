@@ -112,6 +112,7 @@ import com.yuguang.lumo.domain.artifact.ExtractedArtifact
 import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
+import com.yuguang.lumo.domain.model.ImageGenerationRoute
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.ui.localizedSummary
@@ -121,6 +122,7 @@ import com.yuguang.lumo.ui.components.TierBadge
 import com.yuguang.lumo.domain.model.SpeechTier
 import com.yuguang.lumo.domain.model.ProviderId
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import java.io.File
 import android.content.ClipData
 import androidx.compose.ui.platform.LocalClipboard
@@ -168,6 +170,10 @@ fun ChatScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
+    val drawRoute by viewModel.drawRoute.collectAsStateWithLifecycle()
+    val searchFocus by viewModel.searchFocus.collectAsStateWithLifecycle()
+    val searchNotice by viewModel.searchFocusNotice.collectAsStateWithLifecycle()
+    var highlightedSearchMessage by remember { mutableStateOf(0L) }
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -267,12 +273,33 @@ fun ChatScreen(
     }
     val tail = state.messages.lastOrNull()
     var previousCount by remember { mutableStateOf(0) }
-    LaunchedEffect(state.messages.size, tail?.content?.length, tail?.reasoning?.length, tail?.attachments?.size) {
+    val searchIndex = if (searchFocus > 0L) state.messages.asReversed().indexOfFirst { it.id == searchFocus } else -1
+    LaunchedEffect(searchFocus, searchIndex, state.messages.size, tail?.content?.length, tail?.reasoning?.length, tail?.attachments?.size) {
         val grew = state.messages.size > previousCount
         previousCount = state.messages.size
         if (state.messages.isEmpty()) return@LaunchedEffect
+        if (searchFocus > 0L) {
+            if (searchIndex >= 0) {
+                listState.scrollToItem(searchIndex)
+                highlightedSearchMessage = searchFocus
+                viewModel.finishSearchFocus()
+            }
+            return@LaunchedEffect
+        }
         if (grew || !listState.canScrollBackward) {
             listState.animateScrollToItem(0)
+        }
+    }
+    LaunchedEffect(searchNotice) {
+        searchNotice?.let {
+            snackbar.showSnackbar(it)
+            viewModel.clearSearchFocusNotice()
+        }
+    }
+    LaunchedEffect(highlightedSearchMessage) {
+        if (highlightedSearchMessage > 0L) {
+            delay(3_000)
+            highlightedSearchMessage = 0L
         }
     }
 
@@ -466,6 +493,7 @@ fun ChatScreen(
                     input = state.input,
                     pendingImages = state.pendingImages,
                     drawMode = state.drawMode,
+                    drawRoute = drawRoute,
                     generating = state.generating,
                     voiceMode = voiceMode,
                     voicePhase = voicePhase,
@@ -529,6 +557,7 @@ fun ChatScreen(
                         MessageBubble(
                             message = message,
                             speaking = state.speakingId == message.id,
+                            highlightedSearch = highlightedSearchMessage == message.id,
                             branch = state.branches[message.id],
                             onBranchPrev = { id -> viewModel.switchBranch(id) },
                             onBranchNext = { id -> viewModel.switchBranch(id) },
@@ -653,59 +682,74 @@ fun ChatScreen(
             onDismiss = { showUsage = false },
         )
     }
-    pendingApproval?.let { req ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) },
-            title = { Text(stringResource(R.string.mcp_approval_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(R.string.mcp_approval_server, req.serverName),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        stringResource(R.string.mcp_approval_tool, req.toolName),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        stringResource(R.string.mcp_approval_args),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+    pendingApproval?.takeIf { it.conversationId == conversation?.id }?.let { req ->
+        androidx.compose.runtime.key(req.id) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) },
+                title = { Text(stringResource(R.string.mcp_approval_title)) },
+                text = {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 160.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
                     ) {
                         Text(
-                            req.argumentsJson.ifBlank { "{}" }.take(1_200),
+                            stringResource(R.string.mcp_approval_server, req.serverName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_destination, req.destination),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_tool, req.toolName),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_risk),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            stringResource(R.string.mcp_approval_args),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Text(
+                            req.argumentsJson.ifBlank { "{}" },
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
                         )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        TextButton(
-                            onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) },
-                        ) { Text(stringResource(R.string.mcp_approval_deny)) }
+                        Text(
+                            stringResource(R.string.mcp_approval_trust_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         TextButton(
                             onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.TRUST_CONVERSATION) },
+                            modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.mcp_approval_trust)) }
+                        Text(
+                            stringResource(R.string.mcp_approval_timeout),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.ALLOW_ONCE) },
-                ) { Text(stringResource(R.string.mcp_approval_once)) }
-            },
-        )
+                },
+                confirmButton = {
+                    Button(onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.ALLOW_ONCE) }) {
+                        Text(stringResource(R.string.mcp_approval_once))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.resolveApproval(req.id, ToolApprovalDecision.DENY) }) {
+                        Text(stringResource(R.string.mcp_approval_deny))
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -893,6 +937,7 @@ private fun ChatComposer(
     input: String,
     pendingImages: List<Uri>,
     drawMode: Boolean,
+    drawRoute: ImageGenerationRoute?,
     generating: Boolean,
     voiceMode: Boolean,
     voicePhase: VoicePhase,
@@ -993,9 +1038,14 @@ private fun ChatComposer(
                     }
                 }
             }
-            if (drawMode) {
+            if (drawMode || ChatCommand.parse(input) is ChatCommand.Draw) {
+                val destinationRes = when (drawRoute) {
+                    ImageGenerationRoute.GEMINI -> R.string.draw_route_gemini
+                    ImageGenerationRoute.SEEDREAM -> R.string.draw_route_seedream
+                    null -> R.string.need_doubao_for_draw
+                }
                 Text(
-                    stringResource(R.string.draw_hint),
+                    stringResource(destinationRes),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
@@ -1391,6 +1441,7 @@ private fun ChatHoldPad(
 private fun MessageBubble(
     message: ChatMessage,
     speaking: Boolean,
+    highlightedSearch: Boolean = false,
     branch: BranchEntry?,
     onBranchPrev: (Long) -> Unit,
     onBranchNext: (Long) -> Unit,
@@ -1428,6 +1479,15 @@ private fun MessageBubble(
                     .combinedClickable(onClick = {}, onLongClick = { menuOpen = true }),
             ) {
                 Column(horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
+                    if (highlightedSearch) {
+                        Text(
+                            stringResource(R.string.home_search_message_found),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     if (!isUser) {
                         Text(
                             stringResource(R.string.voice_assistant),

@@ -20,6 +20,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yuguang.lumo.R
 import com.yuguang.lumo.data.PhotoTranslator
+import com.yuguang.lumo.data.TranslationPhotoFiles
 import com.yuguang.lumo.data.SpeechReader
 import com.yuguang.lumo.data.SpeechRouter
 import com.yuguang.lumo.data.TranslateSeedBus
@@ -45,6 +46,7 @@ import com.yuguang.lumo.ui.chat.VoicePhase
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -53,6 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import java.io.File
 
 enum class TranslateTab { Text, Live, Photo, Face }
 
@@ -87,6 +90,7 @@ data class TranslateUiState(
     val photoUri: android.net.Uri? = null,
     val photoLines: List<com.yuguang.lumo.data.PhotoLine> = emptyList(),
     val photoRunning: Boolean = false,
+    val photoPreparing: Boolean = false,
     val photoModel: String = "",
     val photoElapsed: Long = 0,
     val photoFallback: Boolean = false,
@@ -131,7 +135,11 @@ class TranslateViewModel @Inject constructor(
     private var textJob: Job? = null
     private val generation = TranslationGeneration()
     private var lastTranslatedInput: String? = null
-    private var photoJob: Job? = null
+    private val photoRequests = LatestPhotoRequest()
+    private val photoFiles = TranslationPhotoFiles(context)
+    private var photoPreparation: Job? = null
+    private var photoSelection = 0L
+    private var preparedPhoto: File? = null
     private var faceJob: Job? = null
     private var faceAudio: Channel<ByteArray>? = null
     private val player = LivePlayer()
@@ -140,8 +148,10 @@ class TranslateViewModel @Inject constructor(
     private var routeChanged = false
 
     init {
+        viewModelScope.launch { photoFiles.sweepExpired() }
         viewModelScope.launch {
             settingsRepository.observeSpeech().collect { preferences ->
+                if (preferences.textTarget != state.textTarget) invalidatePhotoResult()
                 state = state.copy(
                     tier = preferences.tier,
                     textSource = preferences.textSource,
@@ -173,36 +183,94 @@ class TranslateViewModel @Inject constructor(
             state = state.copy(message = context.getString(R.string.end_live_first))
             return
         }
+        if (tab != TranslateTab.Photo && state.tab == TranslateTab.Photo) clearPhoto()
         state = state.copy(tab = tab, message = null)
     }
 
-    /** 图片翻译：选定图片（只预览，不立即请求，省额度也省等待）。 */
+    /** Gallery selection prepares a preview only; a camera action explicitly requests translation. */
     fun selectPhoto(uri: android.net.Uri?) {
-        if (uri == null) return
+        if (uri != null) {
+            selectTab(TranslateTab.Photo)
+            preparePhoto(uri, captured = false)
+        }
+    }
+
+    fun newCaptureUri(): android.net.Uri = photoFiles.newCapture()
+    fun discardCapture(uri: android.net.Uri?) { if (uri != null) photoFiles.deleteCapture(uri) }
+    fun acceptCapture(uri: android.net.Uri) {
+        selectTab(TranslateTab.Photo)
+        preparePhoto(uri, captured = true)
+    }
+
+    private fun preparePhoto(uri: android.net.Uri, captured: Boolean) {
+        clearPhoto()
+        if (state.tab != TranslateTab.Photo) {
+            if (captured) photoFiles.deleteCapture(uri)
+            return
+        }
+        val token = photoSelection
+        val destination = photoFiles.newPreview()
+        state = state.copy(photoPreparing = true, message = null)
+        photoPreparation = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                if (!photoFiles.prepare(uri, destination)) error(context.getString(R.string.photo_image_missing))
+                if (token != photoSelection) return@launch
+                preparedPhoto = destination
+                state = state.copy(photoUri = android.net.Uri.fromFile(destination), photoPreparing = false)
+                if (captured) translatePhoto()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (token == photoSelection) {
+                    state = state.copy(photoPreparing = false, message = context.getString(R.string.photo_image_missing))
+                }
+            } finally {
+                if (preparedPhoto != destination) destination.delete()
+                if (captured) photoFiles.deleteCapture(uri)
+            }
+        }
+    }
+
+    fun clearPhoto() {
+        ++photoSelection
+        photoPreparation?.cancel()
+        photoPreparation = null
+        invalidatePhotoResult()
+        preparedPhoto?.delete()
+        preparedPhoto = null
+        state = state.copy(photoUri = null, photoPreparing = false, message = null)
+    }
+
+    fun cancelPhoto() {
+        if (state.photoPreparing) clearPhoto()
+        else invalidatePhotoResult()
+    }
+
+    private fun invalidatePhotoResult() {
+        photoRequests.invalidate()
         state = state.copy(
-            photoUri = uri,
+            photoRunning = false,
             photoLines = emptyList(),
             photoModel = "",
             photoElapsed = 0,
             photoFallback = false,
-            message = null,
         )
     }
 
     /** 图片翻译：发起一次视觉模型请求，并把结果写入翻译记录。 */
     fun translatePhoto() {
-        val uri = state.photoUri
-        if (uri == null) {
+        val photo = preparedPhoto
+        if (photo == null) {
             state = state.copy(message = context.getString(R.string.photo_need_image))
             return
         }
-        if (state.photoRunning) return
+        if (state.photoRunning || state.photoPreparing) return
         val target = state.textTarget.ifBlank { "en" }
         val label = languageLabel(target)
-        photoJob?.cancel()
-        photoJob = viewModelScope.launch {
-            state = state.copy(photoRunning = true, message = null)
-            photoTranslator.translate(uri, target, label).fold(
+        invalidatePhotoResult()
+        state = state.copy(photoRunning = true, message = null)
+        photoRequests.start(viewModelScope, load = { photoTranslator.translate(photo, label) }) { response ->
+            response.fold(
                 onSuccess = { result ->
                     state = state.copy(
                         photoRunning = false,
@@ -894,7 +962,7 @@ class TranslateViewModel @Inject constructor(
     override fun onCleared() {
         faceAudio?.close()
         faceJob?.cancel()
-        photoJob?.cancel()
+        clearPhoto()
         liveAudio?.close()
         liveJob?.cancel()
         restoreAudioRoute()

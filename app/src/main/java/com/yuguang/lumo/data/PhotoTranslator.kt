@@ -1,7 +1,6 @@
 package com.yuguang.lumo.data
 
 import android.content.Context
-import android.net.Uri
 import com.yuguang.lumo.R
 import com.yuguang.lumo.data.local.ChatMediaStore
 import com.yuguang.lumo.domain.LlmProvider
@@ -17,6 +16,7 @@ import com.yuguang.lumo.domain.model.freeVisionChain
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -49,11 +49,10 @@ class PhotoTranslator @Inject constructor(
     private val json: Json,
 ) {
     suspend fun translate(
-        uri: Uri,
-        targetLanguage: String,
+        photo: File,
         languageLabel: String,
     ): Result<PhotoTranslation> = try {
-        Result.success(translateOnce(uri, languageLabel))
+        Result.success(translateOnce(photo, languageLabel))
     } catch (cancelled: CancellationException) {
         // 用户切页/取消时要让协程正常结束，不能包装成「翻译失败」弹给用户看。
         throw cancelled
@@ -61,26 +60,21 @@ class PhotoTranslator @Inject constructor(
         Result.failure(error)
     }
 
-    private suspend fun translateOnce(uri: Uri, languageLabel: String): PhotoTranslation {
-        val image = mediaStore.importUserImage(uri)
+    private suspend fun translateOnce(photo: File, languageLabel: String): PhotoTranslation {
+        // The caller owns the already-upright scratch JPEG; no second import/re-encode.
+        val pick = pickModel()
+        val dataUrl = mediaStore.toDataUrl(photo.absolutePath, "image/jpeg")
             ?: error(context.getString(R.string.photo_image_missing))
-        try {
-            val pick = pickModel()
-            val dataUrl = mediaStore.toDataUrl(image.path, image.mime)
-                ?: error(context.getString(R.string.photo_image_missing))
-            val started = System.currentTimeMillis()
-            val raw = request(pick, dataUrl, languageLabel)
-            val parsed = PhotoLines.parse(raw, json)
-            if (parsed.lines.isEmpty()) error(context.getString(R.string.photo_translate_failed))
-            return PhotoTranslation(
-                lines = parsed.lines,
-                model = pick.model,
-                elapsedMs = System.currentTimeMillis() - started,
-                fallback = parsed.fallback,
-            )
-        } finally {
-            mediaStore.deletePaths(listOf(image.path))
-        }
+        val started = System.currentTimeMillis()
+        val raw = request(pick, dataUrl, languageLabel)
+        val parsed = PhotoLines.parse(raw, json)
+        if (parsed.lines.isEmpty()) error(context.getString(R.string.photo_no_text))
+        return PhotoTranslation(
+            lines = parsed.lines,
+            model = pick.model,
+            elapsedMs = System.currentTimeMillis() - started,
+            fallback = parsed.fallback,
+        )
     }
 
     /** 挑一个视觉模型：免费档用公共池，收费档按 Gemini → 豆包 → DeepSeek 顺序。 */
