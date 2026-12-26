@@ -15,7 +15,8 @@ import (
 const usage = `lumo-gateway COMMAND [flags]
   init                            create master key and SQLite database (first run only)
   serve --listen 127.0.0.1:8787   API server (loopback only)
-  provider-set --id ID --base HTTPS_ROOT --models CSV   read upstream key FROM STDIN
+  provider-set --id ID [--base HTTPS_ROOT] [--models "*" or CSV]   read upstream key FROM STDIN
+                                  new known provider: official HTTPS root and all models; existing: omitted fields preserved
   provider-list                   show provider roots/model allowlists (no keys)
   device-create --id ID --providers CSV [--models provider:model,...] [--rpm 12 --daily 120 --parallel 2]
   device-list                     show devices and quotas (no credentials)
@@ -81,15 +82,15 @@ func run(args []string, in io.Reader, out, errOut io.Writer) error {
 		return serve(s, *listen, *parallel)
 	case "provider-set":
 		id := fs.String("id", "", "provider ID")
-		base := fs.String("base", "", "HTTPS API root")
-		models := fs.String("models", "", "allowed upstream model IDs, comma-separated")
+		base := fs.String("base", "", "HTTPS API root (new known provider: official root; existing: omitted preserves stored root; custom: explicit on first setup)")
+		models := fs.String("models", "", "all models (*) or comma-separated model IDs (new: all; existing: omitted preserves stored policy)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
 			return errors.New("unexpected arguments")
 		}
-		allowed, err := parseCSV(*models, modelID.MatchString)
+		allowed, err := parseProviderModels(*models)
 		if err != nil {
 			return err
 		}

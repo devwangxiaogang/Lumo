@@ -24,7 +24,16 @@ import (
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,179}$`)
-var providerIDs = map[string]bool{"deepseek": true, "gemini": true, "doubao": true, "custom": true}
+var providerIDs = map[string]bool{"deepseek": true, "gemini": true, "doubao": true, "openai": true, "custom": true}
+
+const allProviderModels = "*"
+
+var officialProviderRoots = map[string]string{
+	"deepseek": "https://api.deepseek.com/v1",
+	"gemini":   "https://generativelanguage.googleapis.com/v1",
+	"doubao":   "https://ark.cn-beijing.volces.com/api/v3",
+	"openai":   "https://api.openai.com/v1",
+}
 var errQuota = errors.New("request allowance exceeded")
 var errMissing = errors.New("not configured or revoked")
 
@@ -155,6 +164,44 @@ func contains(values []string, want string) bool {
 	}
 	return false
 }
+
+// An omitted field is distinct from an explicit "*": omission preserves an existing
+// provider's settings and defaults to all only when creating a new provider.
+func parseProviderModels(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if raw == allProviderModels {
+		return []string{allProviderModels}, nil
+	}
+	return parseCSV(raw, modelID.MatchString)
+}
+func validateProviderModels(models []string) error {
+	if len(models) == 1 && models[0] == allProviderModels {
+		return nil
+	}
+	if len(models) == 0 || len(models) > 100 {
+		return errors.New("invalid provider model policy")
+	}
+	seen := map[string]bool{}
+	for _, id := range models {
+		if !modelID.MatchString(id) || seen[id] {
+			return errors.New("invalid provider model policy")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+func (p provider) allowsModel(id string) bool {
+	if !modelID.MatchString(id) {
+		return false
+	}
+	if contains(p.models, allProviderModels) {
+		return len(p.models) == 1
+	}
+	return contains(p.models, id)
+}
 func normalizeBase(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || (u.Port() != "" && u.Port() != "443") {
@@ -170,10 +217,39 @@ func normalizeBase(raw string) (string, error) {
 	return u.String(), nil
 }
 func (s *store) setProvider(ctx context.Context, id, base, key string, models []string) error {
-	if !providerIDs[id] || len(key) < 1 || len(key) > 4096 || strings.ContainsAny(key, "\r\n\t ") || len(models) == 0 {
-		return errors.New("invalid provider, key or model allowlist")
+	if !providerIDs[id] || len(key) < 1 || len(key) > 4096 || strings.ContainsAny(key, "\r\n\t ") {
+		return errors.New("invalid provider or key")
 	}
-	var err error
+	// Resolve defaults and update inside one transaction. No migration changes pre-existing
+	// explicit lists or custom roots, and a key rotation omitting either field preserves it.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var oldBase, oldModels string
+	err = tx.QueryRowContext(ctx, `SELECT base,models FROM providers WHERE id=?`, id).Scan(&oldBase, &oldModels)
+	existing := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if strings.TrimSpace(base) == "" {
+		if existing {
+			base = oldBase
+		} else {
+			base = officialProviderRoots[id]
+		}
+	}
+	if models == nil {
+		if existing {
+			models = strings.Split(oldModels, ",")
+		} else {
+			models = []string{allProviderModels}
+		}
+	}
+	if err = validateProviderModels(models); err != nil {
+		return err
+	}
 	base, err = normalizeBase(base)
 	if err != nil {
 		return err
@@ -183,8 +259,10 @@ func (s *store) setProvider(ctx context.Context, id, base, key string, models []
 		return err
 	}
 	ciphertext := s.aead.Seal(nil, nonce, []byte(key), []byte(id+"\x00"+base))
-	_, err = s.db.ExecContext(ctx, `INSERT INTO providers(id,base,nonce,secret,models) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET base=excluded.base,nonce=excluded.nonce,secret=excluded.secret,models=excluded.models`, id, base, nonce, ciphertext, strings.Join(models, ","))
-	return err
+	if _, err = tx.ExecContext(ctx, `INSERT INTO providers(id,base,nonce,secret,models) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET base=excluded.base,nonce=excluded.nonce,secret=excluded.secret,models=excluded.models`, id, base, nonce, ciphertext, strings.Join(models, ",")); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *store) provider(ctx context.Context, id string) (provider, error) {
 	p := provider{id: id}
@@ -207,6 +285,9 @@ func (s *store) provider(ctx context.Context, id string) (provider, error) {
 	defer clear(plain)
 	p.key = string(plain)
 	p.models = strings.Split(models, ",")
+	if err = validateProviderModels(p.models); err != nil {
+		return provider{id: id}, err
+	}
 	return p, nil
 }
 func (d device) allowsModel(p, m string) bool {

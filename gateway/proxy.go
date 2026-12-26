@@ -19,10 +19,12 @@ import (
 )
 
 const (
-	maxRequest  = 8 << 20
-	maxResponse = 32 << 20
-	maxCatalog  = 2 << 20
-	maxOutput   = 16384
+	maxRequest      = 8 << 20
+	maxResponse     = 32 << 20
+	maxCatalog      = 2 << 20
+	maxCatalogPages = 5
+	maxCatalogItems = 10000
+	maxOutput       = 16384
 )
 
 type route struct {
@@ -34,6 +36,7 @@ var providerRoutes = map[string]map[string]string{
 	"deepseek": {"models": http.MethodGet, "chat/completions": http.MethodPost},
 	"gemini":   {"models": http.MethodGet, "interactions": http.MethodPost},
 	"doubao":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
+	"openai":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
 	"custom":   {"models": http.MethodGet, "chat/completions": http.MethodPost, "images/generations": http.MethodPost, "responses": http.MethodPost},
 }
 
@@ -332,7 +335,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusBadRequest, "invalid JSON model request or output token limit")
 			return
 		}
-		if !contains(p.models, model) || !d.allowsModel(p.id, model) {
+		if !p.allowsModel(model) || !d.allowsModel(p.id, model) {
 			respondError(w, http.StatusForbidden, "model not allowed")
 			return
 		}
@@ -360,6 +363,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target.RawQuery = route.query
+	if p.id == "gemini" && route.operation == "models" {
+		target.RawQuery = url.Values{"pageSize": {"1000"}}.Encode()
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	var reader io.Reader
@@ -402,12 +408,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if route.operation == "models" {
-		raw, e := io.ReadAll(io.LimitReader(resp.Body, maxCatalog+1))
-		if e != nil || len(raw) > maxCatalog {
-			respondError(w, http.StatusBadGateway, "upstream catalog unavailable")
-			return
-		}
-		filtered, e := filterCatalog(raw, p, d)
+		filtered, e := g.fetchCatalog(resp, req, p, d)
 		if e != nil {
 			respondError(w, http.StatusBadGateway, "upstream catalog unavailable")
 			return
@@ -473,20 +474,26 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-func filterCatalog(raw []byte, p provider, d device) ([]byte, error) {
+
+type catalogItem struct {
+	id  string
+	raw json.RawMessage
+}
+
+func parseCatalog(raw []byte, p provider, d device) ([]catalogItem, string, error) {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil {
-		return nil, errors.New("invalid catalog")
+		return nil, "", errors.New("invalid catalog")
 	}
 	listKey, idKey := "data", "id"
 	if p.id == "gemini" {
 		listKey, idKey = "models", "name"
 	}
 	var items []json.RawMessage
-	if len(obj[listKey]) == 0 || json.Unmarshal(obj[listKey], &items) != nil {
-		return nil, errors.New("invalid catalog list")
+	if len(obj[listKey]) == 0 || json.Unmarshal(obj[listKey], &items) != nil || items == nil || len(items) > maxCatalogItems {
+		return nil, "", errors.New("invalid catalog list")
 	}
-	result := make([]json.RawMessage, 0, len(items))
+	result := make([]catalogItem, 0, len(items))
 	for _, item := range items {
 		var entry map[string]json.RawMessage
 		var id string
@@ -496,16 +503,74 @@ func filterCatalog(raw []byte, p provider, d device) ([]byte, error) {
 		if p.id == "gemini" {
 			id = strings.TrimPrefix(id, "models/")
 		}
-		if contains(p.models, id) && d.allowsModel(p.id, id) {
-			result = append(result, item)
+		if p.allowsModel(id) && d.allowsModel(p.id, id) {
+			result = append(result, catalogItem{id, item})
 		}
 	}
-	// Do not forward arbitrary response metadata or pagination tokens.
-	payload := map[string]any{listKey: result}
-	if p.id != "gemini" {
-		payload["object"] = "list"
+	next := ""
+	if p.id == "gemini" && len(obj["nextPageToken"]) > 0 {
+		if json.Unmarshal(obj["nextPageToken"], &next) != nil || len(next) > 2048 {
+			return nil, "", errors.New("invalid catalog page token")
+		}
 	}
-	return json.Marshal(payload)
+	return result, next, nil
+}
+func (g *gateway) fetchCatalog(first *http.Response, request *http.Request, p provider, d device) ([]byte, error) {
+	remaining := int64(maxCatalog)
+	seen := map[string]bool{}
+	seenTokens := map[string]bool{}
+	result := make([]json.RawMessage, 0)
+	response := first
+	for page := 1; page <= maxCatalogPages; page++ {
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			response.Body.Close()
+			return nil, errors.New("catalog page failed")
+		}
+		raw, e := io.ReadAll(io.LimitReader(response.Body, remaining+1))
+		response.Body.Close()
+		if e != nil || int64(len(raw)) > remaining {
+			return nil, errors.New("catalog too large")
+		}
+		remaining -= int64(len(raw))
+		items, next, e := parseCatalog(raw, p, d)
+		if e != nil {
+			return nil, e
+		}
+		for _, item := range items {
+			if !seen[item.id] {
+				seen[item.id] = true
+				result = append(result, item.raw)
+				if len(result) > maxCatalogItems {
+					return nil, errors.New("catalog item limit")
+				}
+			}
+		}
+		if next == "" {
+			payload := map[string]any{"data": result, "object": "list"}
+			if p.id == "gemini" {
+				payload = map[string]any{"models": result}
+			}
+			encoded, e := json.Marshal(payload)
+			if e != nil || len(encoded) > maxCatalog {
+				return nil, errors.New("catalog too large")
+			}
+			return encoded, nil
+		}
+		if seenTokens[next] || page == maxCatalogPages || remaining == 0 {
+			return nil, errors.New("catalog pagination limit")
+		}
+		seenTokens[next] = true
+		// Copy only the already-authenticated fixed upstream request. The client cannot supply pagination tokens.
+		nextReq := request.Clone(request.Context())
+		nextURL := *request.URL
+		nextURL.RawQuery = url.Values{"pageSize": {"1000"}, "pageToken": {next}}.Encode()
+		nextReq.URL = &nextURL
+		response, e = g.http.Do(nextReq)
+		if e != nil {
+			return nil, e
+		}
+	}
+	return nil, errors.New("catalog pagination limit")
 }
 func serve(s *store, listen string, slots int) error {
 	host, _, err := net.SplitHostPort(listen)

@@ -166,7 +166,15 @@ func TestActualCatalogFilteredAndUpstreamErrorsSanitized(t *testing.T) {
 		case 1:
 			return reply(200, "application/json", `{"data":[{"id":"approved","name":"OK"},{"id":"other"},{"id":"secret-model"}]}`), nil
 		case 2:
+			if r.URL.Query().Get("pageSize") != "1000" {
+				t.Fatal("missing bounded page size")
+			}
 			return reply(200, "application/json", `{"models":[{"name":"models/gemini-approved"},{"name":"models/gemini-hidden"}],"nextPageToken":"hidden"}`), nil
+		case 3:
+			if r.URL.Query().Get("pageToken") != "hidden" || r.URL.Host != "generativelanguage.googleapis.com" {
+				t.Fatal("unsafe or missing pagination")
+			}
+			return reply(200, "application/json", `{"models":[{"name":"models/gemini-approved"},{"name":"models/gemini-hidden-page2"}]}`), nil
 		default:
 			res := reply(403, "application/json", `{"error":"server-only-secret-deepseek"}`)
 			res.Header.Set("X-Internal-Secret", "server-only-secret-deepseek")
@@ -458,5 +466,273 @@ func TestOversizedUpstreamResponseRejected(t *testing.T) {
 	g.ServeHTTP(w, req("POST", "/providers/deepseek/v1/chat/completions", token, `{"model":"approved"}`))
 	if w.Code != 502 || strings.Contains(w.Body.String(), "unused") {
 		t.Fatal("oversize response was not rejected")
+	}
+}
+
+func TestProviderDefaultsAndKeyRotationPreserveExplicitSettings(t *testing.T) {
+	s, _, dir := fixture(t)
+	ctx := context.Background()
+	// Existing explicit roots and policies survive omission during key rotation.
+	if e := s.setProvider(ctx, "deepseek", "https://trusted.example.com/v2", "rotation-one", []string{"approved"}); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.setProvider(ctx, "deepseek", "", "rotation-two", nil); e != nil {
+		t.Fatal(e)
+	}
+	p, e := s.provider(ctx, "deepseek")
+	if e != nil || p.base != "https://trusted.example.com/v2" || p.key != "rotation-two" || !p.allowsModel("approved") || p.allowsModel("other") {
+		t.Fatal("rotation widened explicit policy or changed root")
+	}
+	// Missing provider works without base/model on first setup, via the actual CLI.
+	t.Setenv("LUMO_GATEWAY_DATA_DIR", dir)
+	if e = run([]string{"provider-set", "--id", "openai"}, strings.NewReader("openai-only-key"), io.Discard, io.Discard); e != nil {
+		t.Fatal(e)
+	}
+	p, e = s.provider(ctx, "openai")
+	if e != nil || p.base != "https://api.openai.com/v1" || p.key != "openai-only-key" || len(p.models) != 1 || p.models[0] != "*" || !p.allowsModel("gpt-new") || p.allowsModel("*") || p.allowsModel("not valid") {
+		t.Fatal("incorrect new OpenAI defaults")
+	}
+	// Check all known roots even if no provider existed in a pre-upgrade DB.
+	for id, root := range map[string]string{"deepseek": "https://api.deepseek.com/v1", "gemini": "https://generativelanguage.googleapis.com/v1", "doubao": "https://ark.cn-beijing.volces.com/api/v3"} {
+		if _, e = s.db.ExecContext(ctx, `DELETE FROM providers WHERE id=?`, id); e != nil {
+			t.Fatal(e)
+		}
+		if e = s.setProvider(ctx, id, "", "synthetic-key", nil); e != nil {
+			t.Fatal(e)
+		}
+		p, e = s.provider(ctx, id)
+		if e != nil || p.base != root || !p.allowsModel("model-new") {
+			t.Fatalf("bad defaults for %s", id)
+		}
+	}
+	// The custom slot has no implicit remote root. Once configured, omitted base stays put.
+	if _, e = s.db.ExecContext(ctx, `DELETE FROM providers WHERE id='custom'`); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.setProvider(ctx, "custom", "", "synthetic-key", nil); e == nil {
+		t.Fatal("custom without explicit root accepted")
+	}
+	if e = s.setProvider(ctx, "custom", "https://openrouter.ai/api/v1", "synthetic-key", nil); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.setProvider(ctx, "custom", "", "rotated", nil); e != nil {
+		t.Fatal(e)
+	}
+	p, e = s.provider(ctx, "custom")
+	if e != nil || p.base != "https://openrouter.ai/api/v1" || !p.allowsModel("provider/new-model") {
+		t.Fatal("custom root/policy lost")
+	}
+	// Only explicit wildcard widens an existing restricted policy; rejecting malformed mixed lists is fail-closed.
+	if e = s.setProvider(ctx, "openai", "", "one", []string{"gpt-approved"}); e != nil {
+		t.Fatal(e)
+	}
+	if e = run([]string{"provider-set", "--id", "openai"}, strings.NewReader("two"), io.Discard, io.Discard); e != nil {
+		t.Fatal(e)
+	}
+	p, e = s.provider(ctx, "openai")
+	if e != nil || p.allowsModel("gpt-new") {
+		t.Fatal("omitted CLI flag widened existing policy")
+	}
+	if e = s.setProvider(ctx, "openai", "", "three", []string{"*", "gpt-approved"}); e == nil {
+		t.Fatal("mixed wildcard accepted")
+	}
+	if e = run([]string{"provider-set", "--id", "openai", "--models", "*"}, strings.NewReader("four"), io.Discard, io.Discard); e != nil {
+		t.Fatal(e)
+	}
+	p, e = s.provider(ctx, "openai")
+	if e != nil || !p.allowsModel("gpt-new") {
+		t.Fatal("explicit wildcard not applied")
+	}
+	for _, corrupt := range []string{"", "*,gpt-approved", " gpt-approved", "??"} {
+		if _, e = s.db.ExecContext(ctx, `UPDATE providers SET models=? WHERE id='openai'`, corrupt); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = s.provider(ctx, "openai"); e == nil {
+			t.Fatalf("corrupt stored policy accepted: %q", corrupt)
+		}
+		if e = s.setProvider(ctx, "openai", "", "rotation", nil); e == nil {
+			t.Fatal("omission repaired malformed config by widening it")
+		}
+	}
+}
+func TestWildcardOpenAICatalogAndIndependentDeviceScopes(t *testing.T) {
+	s, oldToken, _ := fixture(t)
+	ctx := context.Background()
+	if e := s.setProvider(ctx, "openai", "", "openai-only-key", nil); e != nil {
+		t.Fatal(e)
+	}
+	unlimited, e := s.newDevice(ctx, device{id: "openai-device", providers: []string{"openai"}, rpm: 100, daily: 100, parallel: 2})
+	if e != nil {
+		t.Fatal(e)
+	}
+	scoped, e := s.newDevice(ctx, device{id: "openai-restricted-device", providers: []string{"openai"}, modelScopes: []string{"openai:gpt-approved"}, rpm: 100, daily: 100, parallel: 2})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.newDevice(ctx, device{id: "invalid-wildcard-device", providers: []string{"openai"}, modelScopes: []string{"openai:*"}, rpm: 100, daily: 100, parallel: 2}); e == nil {
+		t.Fatal("implicit device wildcard accepted")
+	}
+	var calls int
+	g := newGateway(s, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Scheme != "https" || r.URL.Host != "api.openai.com" || r.Header.Get("Authorization") != "Bearer openai-only-key" || r.Header.Get("X-Goog-Api-Key") != "" {
+			t.Fatal("OpenAI route used wrong upstream or credentials")
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			return reply(200, "application/json", `{"data":[{"id":"gpt-approved"},{"id":"gpt-new"},{"id":"gpt-new"},{"id":"gpt invalid"},{"id":"*"},{"id":5}]}`), nil
+		case "/v1/responses":
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), "gpt-upstream-denied") {
+				return reply(403, "application/json", `{"error":"openai-only-key"}`), nil
+			}
+			return reply(200, "application/json", `{"status":"completed"}`), nil
+		case "/v1/chat/completions", "/v1/images/generations":
+			return reply(200, "application/json", `{"ok":true}`), nil
+		default:
+			t.Fatalf("unexpected route %s", r.URL.Path)
+			return nil, errors.New("unexpected")
+		}
+	})}, 2)
+	get := func(token string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, req("GET", "/providers/openai/v1/models", token, ""))
+		return w
+	}
+	w := get(unlimited)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "gpt-approved") || strings.Count(w.Body.String(), "gpt-new") != 1 || strings.Contains(w.Body.String(), "gpt invalid") || strings.Contains(w.Body.String(), `"*"`) {
+		t.Fatalf("wildcard catalog wrong: %d %s", w.Code, w.Body.String())
+	}
+	w = get(scoped)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "gpt-approved") || strings.Contains(w.Body.String(), "gpt-new") {
+		t.Fatalf("device scope not applied: %d %s", w.Code, w.Body.String())
+	}
+	post := func(token, path, model string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, req("POST", path, token, fmt.Sprintf(`{"model":%q}`, model)))
+		return w
+	}
+	for _, path := range []string{"responses", "chat/completions", "images/generations"} {
+		if w = post(unlimited, "/providers/openai/v1/"+path, "gpt-new"); w.Code != 200 {
+			t.Fatalf("allowed route %s returned %d", path, w.Code)
+		}
+	}
+	if w = post(unlimited, "/providers/openai/v1/responses", "gpt-upstream-denied"); w.Code != 403 || strings.Contains(w.Body.String(), "openai-only-key") {
+		t.Fatal("upstream account denial not respected/redacted")
+	}
+	before := calls
+	for _, x := range []struct {
+		token, path, model string
+		status             int
+	}{
+		{scoped, "/providers/openai/v1/responses", "gpt-new", 403},
+		{unlimited, "/providers/custom/v1/chat/completions", "custom-approved", 403},
+		{oldToken, "/providers/openai/v1/responses", "gpt-approved", 403},
+		{unlimited, "/providers/openai/v1/responses?url=https://evil.example", "gpt-new", 404},
+		{unlimited, "/providers/openai/v1/responses", "*", 400},
+	} {
+		if w = post(x.token, x.path, x.model); w.Code != x.status {
+			t.Fatalf("authorization boundary %s: got %d expected %d", x.path, w.Code, x.status)
+		}
+	}
+	if calls != before {
+		t.Fatal("denied request contacted upstream")
+	}
+}
+
+func TestAdminProviderPrefillsAndExplicitPolicyPreservation(t *testing.T) {
+	s, _, _ := fixture(t)
+	ctx := context.Background()
+	if e := s.setProvider(ctx, "deepseek", "https://trusted.example.com/v2", "prior-secret", []string{"approved"}); e != nil {
+		t.Fatal(e)
+	}
+	rows, e := s.listProviders(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	forms := providerForms(rows)
+	for _, f := range forms {
+		switch f.ID {
+		case "openai":
+			if f.Configured || f.Base != "https://api.openai.com/v1" || f.Models != "*" {
+				t.Fatal("new OpenAI prefill invalid")
+			}
+		case "deepseek":
+			if !f.Configured || f.Base != "https://trusted.example.com/v2" || f.Models != "approved" {
+				t.Fatal("configured provider prefill reset")
+			}
+		}
+	}
+	a := &adminHandler{s: s, host: "127.0.0.1:8788", pass: "password", csrf: "nonce"}
+	web := func(method, path string, values url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1:8788"+path, strings.NewReader(values.Encode()))
+		r.SetBasicAuth("admin", "password")
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://127.0.0.1:8788")
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		return w
+	}
+	w := web("GET", "/", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `name="id" value="openai"`) || !strings.Contains(w.Body.String(), `value="https://api.openai.com/v1"`) || !strings.Contains(w.Body.String(), `value="https://trusted.example.com/v2"`) || strings.Contains(w.Body.String(), "prior-secret") {
+		t.Fatal("admin prefilled HTML incorrect or credential exposed")
+	}
+	w = web("POST", "/provider", url.Values{"csrf": {"nonce"}, "id": {"openai"}, "base": {""}, "models": {""}, "key": {"new-openai-secret"}})
+	if w.Code != 200 || strings.Contains(w.Body.String(), "new-openai-secret") {
+		t.Fatal("admin new provider default save failed or exposed secret")
+	}
+	p, e := s.provider(ctx, "openai")
+	if e != nil || p.base != "https://api.openai.com/v1" || !p.allowsModel("gpt-new") {
+		t.Fatal("admin defaults not saved")
+	}
+	w = web("POST", "/provider", url.Values{"csrf": {"nonce"}, "id": {"deepseek"}, "base": {""}, "models": {""}, "key": {"rotated-secret"}})
+	if w.Code != 200 {
+		t.Fatal("admin rotation failed")
+	}
+	p, e = s.provider(ctx, "deepseek")
+	if e != nil || p.base != "https://trusted.example.com/v2" || p.allowsModel("other") {
+		t.Fatal("admin omitted fields widened existing policy")
+	}
+}
+func TestGeminiWildcardCatalogPaginatedAndBounded(t *testing.T) {
+	s, _, _ := fixture(t)
+	ctx := context.Background()
+	if e := s.setProvider(ctx, "gemini", "", "rotated-gemini", []string{"*"}); e != nil {
+		t.Fatal(e)
+	}
+	token, e := s.newDevice(ctx, device{id: "gemini-all", providers: []string{"gemini"}, rpm: 100, daily: 100, parallel: 2})
+	if e != nil {
+		t.Fatal(e)
+	}
+	mode := 0
+	calls := 0
+	g := newGateway(s, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "generativelanguage.googleapis.com" || r.URL.Path != "/v1/models" || r.Header.Get("X-Goog-Api-Key") != "rotated-gemini" {
+			t.Fatal("catalog pagination not bound to configured upstream")
+		}
+		if mode == 1 {
+			return reply(200, "application/json", `{"models":[{"name":"models/gemini-loop"}],"nextPageToken":"repeated"}`), nil
+		}
+		switch r.URL.Query().Get("pageToken") {
+		case "":
+			return reply(200, "application/json", `{"models":[{"name":"models/gemini-first"}],"nextPageToken":"opaque/+&?"}`), nil
+		case "opaque/+&?":
+			return reply(200, "application/json", `{"models":[{"name":"models/gemini-first"},{"name":"models/gemini-second"},{"name":"models/*"}]}`), nil
+		default:
+			return nil, errors.New("unexpected page")
+		}
+	})}, 2)
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, req("GET", "/providers/gemini/v1/models", token, ""))
+	if w.Code != 200 || calls != 2 || strings.Count(w.Body.String(), "gemini-first") != 1 || !strings.Contains(w.Body.String(), "gemini-second") || strings.Contains(w.Body.String(), "opaque") || strings.Contains(w.Body.String(), "models/*") {
+		t.Fatalf("Gemini wildcard paging wrong %d %s", w.Code, w.Body.String())
+	}
+	mode = 1
+	calls = 0
+	w = httptest.NewRecorder()
+	g.ServeHTTP(w, req("GET", "/providers/gemini/v1/models", token, ""))
+	if w.Code != 502 || calls != 2 || strings.Contains(w.Body.String(), "gemini-loop") {
+		t.Fatal("repeated page token did not fail closed")
 	}
 }

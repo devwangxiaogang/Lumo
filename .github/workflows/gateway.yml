@@ -44,7 +44,7 @@ jobs:
             GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/lumo-gateway-linux-$arch" .
             GOARCH="$arch" go test -c -trimpath -ldflags="-s -w" -o "dist/lumo-gateway-selftest-linux-$arch" .
           done
-          cp deploy/preflight.sh deploy/install-first.sh deploy/lumo-gateway.service dist/deploy/
+          cp deploy/preflight.sh deploy/install-first.sh deploy/upgrade-verified.sh deploy/lumo-gateway.service dist/deploy/
           cp README.md dist/
           (cd dist && sha256sum lumo-gateway-linux-* lumo-gateway-selftest-linux-* > SHA256SUMS)
       - name: Upload gateway binaries
