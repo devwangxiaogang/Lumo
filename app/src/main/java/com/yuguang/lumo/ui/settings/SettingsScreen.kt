@@ -76,7 +76,10 @@ fun SettingsHomeScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
     appearance: AppearanceViewModel = hiltViewModel(),
 ) {
-    val configs = viewModel.configs
+    val configs by viewModel.savedConfigs.collectAsStateWithLifecycle()
+    val memoryOn by viewModel.memoryOn.collectAsStateWithLifecycle()
+    val ragEnabled by viewModel.ragEnabled.collectAsStateWithLifecycle()
+    val mcpEnabledCount by viewModel.mcpEnabledCount.collectAsStateWithLifecycle()
     val gateway by viewModel.gateway.collectAsStateWithLifecycle()
     val catalogs by viewModel.catalogs.collectAsStateWithLifecycle()
     var gatewayDialog by remember { mutableStateOf(false) }
@@ -141,14 +144,23 @@ fun SettingsHomeScreen(
                 ) {
                     SettingsRow(
                         title = stringResource(R.string.gateway_title),
-                        value = stringResource(if (gateway.enabled) R.string.gateway_mode_enabled else R.string.gateway_mode_direct),
-                        valueColor = statusColor(gateway.enabled),
+                        subtitle = if (gateway.enabled && gateway.ready) {
+                            if (viewModel.gatewayChecking) stringResource(R.string.gateway_check_running)
+                            else viewModel.gatewayCheckMessage ?: stringResource(R.string.gateway_check_unverified)
+                        } else null,
+                        value = stringResource(when {
+                            !gateway.enabled -> R.string.gateway_mode_direct
+                            gateway.ready -> R.string.gateway_mode_enabled
+                            else -> R.string.gateway_mode_incomplete
+                        }),
+                        valueColor = statusColor(gateway.enabled && gateway.ready),
                         onClick = { gatewayDialog = true },
                     )
                     InkDivider(alpha = 0.45f)
-                    configs?.get(ProviderId.DEEPSEEK)?.let { config ->
+                    configs.get(ProviderId.DEEPSEEK)?.let { config ->
                         SettingsRow(
                             title = stringResource(ProviderId.DEEPSEEK.nameRes),
+                            subtitle = config.model,
                             value = stringResource(
                                 if (gateway.enabled) R.string.gateway_managed
                                 else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
@@ -159,9 +171,10 @@ fun SettingsHomeScreen(
                         )
                         InkDivider(alpha = 0.45f)
                     }
-                    configs?.get(ProviderId.DOUBAO)?.let { config ->
+                    configs.get(ProviderId.DOUBAO)?.let { config ->
                         SettingsRow(
                             title = stringResource(ProviderId.DOUBAO.nameRes),
+                            subtitle = config.model,
                             value = stringResource(
                                 if (gateway.enabled) R.string.gateway_managed
                                 else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
@@ -172,9 +185,10 @@ fun SettingsHomeScreen(
                         )
                         InkDivider(alpha = 0.45f)
                     }
-                    configs?.get(ProviderId.GEMINI)?.let { config ->
+                    configs.get(ProviderId.GEMINI)?.let { config ->
                         SettingsRow(
                             title = stringResource(ProviderId.GEMINI.nameRes),
+                            subtitle = config.model,
                             value = stringResource(
                                 if (gateway.enabled) R.string.gateway_managed
                                 else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
@@ -185,9 +199,10 @@ fun SettingsHomeScreen(
                         )
                         InkDivider(alpha = 0.45f)
                     }
-                    configs?.get(ProviderId.OPENAI)?.let { config ->
+                    configs.get(ProviderId.OPENAI)?.let { config ->
                         SettingsRow(
                             title = stringResource(ProviderId.OPENAI.nameRes),
+                            subtitle = config.model,
                             value = stringResource(
                                 if (gateway.enabled) R.string.gateway_managed
                                 else if (config.apiKey.isNotBlank()) R.string.settings_status_configured
@@ -202,13 +217,14 @@ fun SettingsHomeScreen(
                     if (gateway.enabled) {
                         SettingsRow(
                             title = stringResource(ProviderId.CUSTOM.nameRes),
+                            subtitle = configs[ProviderId.CUSTOM]?.model,
                             value = stringResource(R.string.gateway_managed),
                             onClick = { onOpenProvider(ProviderId.CUSTOM) },
                         )
                         InkDivider(alpha = 0.45f)
                     }
                     // 免费车道单独一行：不需要 Key，状态显示可用模型数。
-                    configs?.get(ProviderId.FREE)?.let { _ ->
+                    configs.get(ProviderId.FREE)?.let { _ ->
                         SettingsRow(
                             title = stringResource(ProviderId.FREE.nameRes),
                             value = if (gateway.enabled) {
@@ -255,10 +271,10 @@ fun SettingsHomeScreen(
                     SettingsRow(
                         title = stringResource(R.string.memory_title),
                         value = stringResource(
-                            if (viewModel.memoryOn) R.string.settings_status_on
+                            if (memoryOn) R.string.settings_status_on
                             else R.string.settings_status_off,
                         ),
-                        valueColor = statusColor(viewModel.memoryOn),
+                        valueColor = statusColor(memoryOn),
                         onClick = onOpenMemory,
                     )
                     InkDivider(alpha = 0.45f)
@@ -278,12 +294,15 @@ fun SettingsHomeScreen(
                     SettingsRow(
                         title = stringResource(R.string.mcp_title),
                         subtitle = stringResource(R.string.mcp_subtitle),
+                        value = mcpEnabledCount?.let { stringResource(R.string.settings_mcp_enabled_count, it) },
                         onClick = onOpenMcp,
                     )
                     InkDivider(alpha = 0.45f)
                     SettingsRow(
                         title = stringResource(R.string.rag_title),
                         subtitle = stringResource(R.string.rag_subtitle),
+                        value = stringResource(if (ragEnabled) R.string.settings_status_on else R.string.settings_status_off),
+                        valueColor = statusColor(ragEnabled),
                         onClick = onOpenKnowledge,
                     )
                 }

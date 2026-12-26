@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="gateway_title">Private API gateway</string>
-    <string name="gateway_mode_enabled">Gateway mode</string>
+    <string name="gateway_mode_enabled">Enabled</string>
     <string name="gateway_mode_direct">Direct mode</string>
     <string name="gateway_enable">Use private gateway</string>
     <string name="gateway_origin">Gateway HTTPS origin</string>
@@ -24,4 +24,18 @@
     <string name="gateway_request_blocked">Private gateway blocked an unauthorized route. Check its configuration or select an authorized model.</string>
     <string name="gateway_redirect_blocked">Private gateway refused a redirect. Check the HTTPS origin.</string>
     <string name="gateway_catalog_empty">No server-authorized models loaded yet. Test the provider gateway connection in Settings.</string>
+    <string name="gateway_mode_incomplete">Enabled · needs setup</string>
+    <string name="gateway_saved_mode">Saved mode: %1$s</string>
+    <string name="gateway_unsaved">Unsaved changes. Turn the switch on and save to activate the gateway.</string>
+    <string name="gateway_origin_invalid">Enter the HTTPS origin with host and optional port, without /healthz or /v1.</string>
+    <string name="gateway_token_invalid">Enter the complete server-issued token (lumo_ prefix, 48 characters), not a device name or API key.</string>
+    <string name="gateway_saving">Saving…</string>
+    <string name="gateway_saved">Gateway settings saved.</string>
+    <string name="gateway_close">Close</string>
+    <string name="gateway_check_running">Checking device authentication and model catalogs…</string>
+    <string name="gateway_check_unverified">Settings saved; server connection not yet verified.</string>
+    <string name="gateway_check_result">Model catalog checks: %1$d succeeded, %2$d unavailable or unauthorized.</string>
+    <string name="gateway_check_failed">Connection check failed. Check the network and device token.</string>
+    <string name="gateway_recheck">Check connection again</string>
+    <string name="settings_mcp_enabled_count">%1$d enabled</string>
 </resources>

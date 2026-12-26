@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="gateway_title">私有 API 网关</string>
-    <string name="gateway_mode_enabled">网关模式</string>
+    <string name="gateway_mode_enabled">已启用</string>
     <string name="gateway_mode_direct">直连模式</string>
     <string name="gateway_enable">启用私有网关</string>
     <string name="gateway_origin">网关 HTTPS 地址</string>
@@ -24,4 +24,18 @@
     <string name="gateway_request_blocked">私有网关已阻止非授权请求，请检查网关配置或选择已授权模型。</string>
     <string name="gateway_redirect_blocked">私有网关拒绝重定向，请检查 HTTPS 地址。</string>
     <string name="gateway_catalog_empty">暂未获取服务端授权模型。请在设置中测试对应服务商的网关连接。</string>
+    <string name="gateway_mode_incomplete">已启用 · 待配置</string>
+    <string name="gateway_saved_mode">当前已保存模式：%1$s</string>
+    <string name="gateway_unsaved">当前有未保存的修改。开启开关后，需保存才能生效。</string>
+    <string name="gateway_origin_invalid">请输入 HTTPS 根地址，仅主机和可选端口，不含 /healthz 或 /v1。</string>
+    <string name="gateway_token_invalid">请输入服务器签发的完整设备令牌（lumo_ 开头，共 48 个字符）。不是设备名称或 API Key。</string>
+    <string name="gateway_saving">正在保存…</string>
+    <string name="gateway_saved">网关设置已保存。</string>
+    <string name="gateway_close">关闭</string>
+    <string name="gateway_check_running">正在验证设备令牌和模型目录…</string>
+    <string name="gateway_check_unverified">设置已保存，尚未验证服务器连接。</string>
+    <string name="gateway_check_result">模型目录验证：%1$d 家成功，%2$d 家不可用或未授权。</string>
+    <string name="gateway_check_failed">连接检测失败，请检查网络和设备令牌。</string>
+    <string name="gateway_recheck">重新检测连接</string>
+    <string name="settings_mcp_enabled_count">已启用 %1$d 个</string>
 </resources>

@@ -11,6 +11,7 @@ import com.yuguang.lumo.domain.model.SpeechPreferences
 import com.yuguang.lumo.domain.model.SpeechTier
 import com.yuguang.lumo.domain.model.TtsEngine
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,6 +21,37 @@ class GatewaySettingsTest {
     private val token = "lumo_" + "b".repeat(43)
     private val prefs = InMemorySharedPreferences()
     private val repo = SettingsRepositoryImpl(prefs)
+
+    @Test fun sharedSettingsSummariesReflectSavedValuesWithoutRecreatingRepository() = runBlocking {
+        val savedProviders = repo.observeDirectAll()
+        val memory = repo.observeMemoryEnabled()
+        val autoTitle = repo.observeAutoTitleEnabled()
+        val rag = repo.observeRagEnabled()
+        val provider = ProviderId.DEEPSEEK
+        assertTrue(savedProviders.value.getValue(provider).apiKey.isEmpty())
+        repo.save(savedProviders.value.getValue(provider).copy(apiKey = " synthetic-key ", model = "model-a"))
+        assertEquals("synthetic-key", savedProviders.value.getValue(provider).apiKey)
+        assertEquals("model-a", savedProviders.value.getValue(provider).model)
+        repo.editSpeech { it.copy(engine = TtsEngine.LOCAL) }
+        assertEquals(TtsEngine.LOCAL, repo.observeSpeech().first().engine)
+        repo.setMemoryEnabled(true)
+        repo.setAutoTitleEnabled(false)
+        repo.setRagEnabled(true)
+        assertTrue(memory.value)
+        assertFalse(autoTitle.value)
+        assertTrue(rag.value)
+        repo.saveGateway(GatewayConfig(true, "https://192.0.2.1:9443", token))
+        assertTrue(repo.observeGateway().value.ready)
+        assertEquals(token, repo.get(provider).apiKey)
+        assertEquals("synthetic-key", savedProviders.value.getValue(provider).apiKey)
+        repo.clearDirectCredentials()
+        assertTrue(savedProviders.value.getValue(provider).apiKey.isEmpty())
+        val reopened = SettingsRepositoryImpl(prefs)
+        assertTrue(reopened.observeGateway().value.ready)
+        assertTrue(reopened.observeMemoryEnabled().value)
+        assertFalse(reopened.observeAutoTitleEnabled().value)
+        assertTrue(reopened.observeRagEnabled().value)
+    }
 
     @Test fun migrationKeepsDirectSettingsIsolatedUntilExplicitRemoval() = runBlocking {
         val provider = ProviderId.DOUBAO

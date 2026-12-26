@@ -443,6 +443,7 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     val speech = viewModel.speech
+    val autoTitleEnabled by viewModel.autoTitleEnabled.collectAsStateWithLifecycle()
     val gateway by viewModel.gateway.collectAsStateWithLifecycle()
     val config = viewModel.configs?.get(ProviderId.DOUBAO)
 
@@ -542,7 +543,7 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
                             )
                         }
                         Switch(
-                            checked = viewModel.autoTitleEnabled,
+                            checked = autoTitleEnabled,
                             onCheckedChange = viewModel::setAutoTitle,
                         )
                     }
@@ -1339,6 +1340,7 @@ fun MemoryScreen(
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     var draft by remember { mutableStateOf("") }
+    val memoryOn by viewModel.memoryOn.collectAsStateWithLifecycle()
     SettingPageScaffold(
         title = stringResource(R.string.memory_title),
         onBack = onBack,
@@ -1362,7 +1364,7 @@ fun MemoryScreen(
                             Text(stringResource(R.string.memory_enable), style = MaterialTheme.typography.bodyLarge)
                         }
                         androidx.compose.material3.Switch(
-                            checked = viewModel.memoryOn,
+                            checked = memoryOn,
                             onCheckedChange = { viewModel.setMemoryEnabled(it) },
                         )
                     }
@@ -1379,7 +1381,7 @@ fun MemoryScreen(
                     onClick = onOpenMemoryMap,
                 )
             }
-            if (viewModel.memoryOn) {
+            if (memoryOn) {
                 SettingsGroup(stringResource(R.string.memory_add), mark = "数") {
                     Column(
                         modifier = Modifier.padding(16.dp),

@@ -32,8 +32,7 @@ class KnowledgeViewModel @Inject constructor(
     val docs: StateFlow<List<KnowledgeDoc>> = repository.observeDocs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val ragEnabledFlow = MutableStateFlow(false)
-    val ragEnabled: StateFlow<Boolean> = ragEnabledFlow
+    val ragEnabled: StateFlow<Boolean> = settingsRepository.observeRagEnabled()
 
     private val importingFlow = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = importingFlow
@@ -55,12 +54,7 @@ class KnowledgeViewModel @Inject constructor(
     private val messagesFlow = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val messages = messagesFlow.asSharedFlow()
 
-    init {
-        viewModelScope.launch { ragEnabledFlow.value = settingsRepository.ragEnabled() }
-    }
-
     fun setRagEnabled(enabled: Boolean) {
-        ragEnabledFlow.value = enabled
         viewModelScope.launch { settingsRepository.setRagEnabled(enabled) }
     }
 

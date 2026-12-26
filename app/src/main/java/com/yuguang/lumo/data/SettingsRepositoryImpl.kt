@@ -36,6 +36,9 @@ class SettingsRepositoryImpl @Inject constructor(
     private val speechEdit = Mutex()
     private val gatewayState = MutableStateFlow(readGateway())
     private val providerEdit = Mutex()
+    private val memoryState = MutableStateFlow(runCatching { prefs.getBoolean(MEMORY_ENABLED, false) }.getOrDefault(false))
+    private val autoTitleState = MutableStateFlow(runCatching { prefs.getBoolean(AUTO_TITLE, true) }.getOrDefault(true))
+    private val ragState = MutableStateFlow(runCatching { prefs.getBoolean(RAG_ENABLED, false) }.getOrDefault(false))
 
     override fun observeGateway(): StateFlow<GatewayConfig> = gatewayState
 
@@ -89,6 +92,7 @@ class SettingsRepositoryImpl @Inject constructor(
         gatewayState.value.effective(state.value.getValue(provider))
 
     override suspend fun getDirect(provider: ProviderId): ProviderConfig = state.value.getValue(provider)
+    override fun observeDirectAll(): StateFlow<Map<ProviderId, ProviderConfig>> = state
 
     override suspend fun save(config: ProviderConfig) = providerEdit.withLock {
         // In gateway mode never persist the effective token/URL as a direct provider key.
@@ -156,22 +160,28 @@ class SettingsRepositoryImpl @Inject constructor(
         writeSpeech(transform(speechState.value))
     }
 
-    override suspend fun memoryEnabled(): Boolean = prefs.getBoolean(MEMORY_ENABLED, false)
+    override fun observeMemoryEnabled(): StateFlow<Boolean> = memoryState
+    override suspend fun memoryEnabled(): Boolean = memoryState.value
 
     override suspend fun setMemoryEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(MEMORY_ENABLED, enabled).apply()
+        memoryState.value = enabled
     }
 
-    override suspend fun autoTitleEnabled(): Boolean = prefs.getBoolean(AUTO_TITLE, true)
+    override fun observeAutoTitleEnabled(): StateFlow<Boolean> = autoTitleState
+    override suspend fun autoTitleEnabled(): Boolean = autoTitleState.value
 
     override suspend fun setAutoTitleEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(AUTO_TITLE, enabled).apply()
+        autoTitleState.value = enabled
     }
 
-    override suspend fun ragEnabled(): Boolean = prefs.getBoolean(RAG_ENABLED, false)
+    override fun observeRagEnabled(): StateFlow<Boolean> = ragState
+    override suspend fun ragEnabled(): Boolean = ragState.value
 
     override suspend fun setRagEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(RAG_ENABLED, enabled).apply()
+        ragState.value = enabled
     }
 
     private fun writeSpeech(preferences: SpeechPreferences) {
