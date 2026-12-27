@@ -56,6 +56,17 @@ class UiPreferences @Inject constructor(
     private val _motion = MutableStateFlow(prefs.getBoolean(KEY_MOTION, true))
     val motion: StateFlow<Boolean> = _motion.asStateFlow()
 
+    // Null follows the size of the library until the first explicit selection.
+    private val _denseList = MutableStateFlow(
+        if (prefs.contains(KEY_DENSE_LIST)) prefs.getBoolean(KEY_DENSE_LIST, false) else null,
+    )
+    val denseList: StateFlow<Boolean?> = _denseList.asStateFlow()
+
+    fun setDenseList(value: Boolean) {
+        _denseList.value = value
+        prefs.edit().putBoolean(KEY_DENSE_LIST, value).apply()
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         _themeMode.value = mode
         prefs.edit().putString(KEY_THEME, mode.name).apply()
@@ -90,6 +101,7 @@ class UiPreferences @Inject constructor(
     }
 
     private companion object {
+        const val KEY_DENSE_LIST = "conversation_dense_list"
         const val KEY_THEME = "theme_mode"
         const val KEY_SKIN = "skin"
         const val KEY_ONBOARDED = "onboarded"

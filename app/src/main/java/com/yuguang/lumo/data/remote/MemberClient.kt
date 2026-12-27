@@ -12,6 +12,10 @@ import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -50,6 +54,10 @@ class MemberClient @Inject constructor(
     @Serializable private class SignedIn(val session: String, val name: String)
     @Serializable private class Cards(val cards: List<StudyCard>)
 
+    /** Session switches can keep the same device credential. This process-local stamp contains no identity. */
+    private val sessionChanges = MutableStateFlow(0L)
+    val sessionRevision: StateFlow<Long> = sessionChanges.asStateFlow()
+
     private val client = http.newBuilder()
         .followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(16, TimeUnit.SECONDS).build()
@@ -80,6 +88,7 @@ class MemberClient @Inject constructor(
             settings.saveGateway(previous)
         }
         prefs.edit { remove(key(config)) }
+        if (session != null) sessionChanges.update { it + 1 }
     }
 
     private suspend fun request(
@@ -117,14 +126,17 @@ class MemberClient @Inject constructor(
         val effective = if (config.enabled) config else GatewayConfig(
             enabled = true, origin = requireNotNull(accountOrigin(config)), token = "lumo_" + auth.session,
         )
+        val sessionKey = key(effective)
+        val changed = prefs.getString(sessionKey, null) != auth.session
         prefs.edit {
             if (!config.enabled) {
                 putString("account_previous_origin", config.origin)
                 putString("account_previous_token", config.token)
                 putBoolean("account_previous_speech", config.speechEnabled)
             }
-            putString(key(effective), auth.session)
+            putString(sessionKey, auth.session)
         }
+        if (changed) sessionChanges.update { it + 1 }
         if (!config.enabled) settings.saveGateway(effective)
     }
 

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_back_to_reading">回到刚才的位置</string>
+    <string name="chat_unseen_content">有新内容 · 查看最新</string>
+    <string name="chat_ask_heading">只问这一段</string>
+    <string name="chat_ask_short">问这段</string>
+    <string name="chat_ask_action">边读边问</string>
+    <string name="chat_reply_action">帮我回</string>
+    <string name="chat_ask_button">提交追问</string>
+    <string name="chat_stop_ask">停止追问</string>
+    <string name="chat_ask_answer">这次追问的回答</string>
+    <string name="chat_ask_hint">想进一步了解什么？</string>
+    <string name="chat_ask_scope">仅发送选段和问题给 %1$s，沿用当前服务，可能产生模型费用。</string>
+    <string name="chat_close_reader">返回原处</string>
+    <string name="chat_choose_passage">选择段落</string>
+    <string name="chat_passage_number">第 %1$d / %2$d 段</string>
+    <string name="chat_passage_selected">当前段落</string>
+    <string name="chat_full_passage">展开选中的全文</string>
+    <string name="chat_fewer_lines">收起原文</string>
+    <string name="chat_question_limit">问题最多 %1$d 个字符，请缩短后提交。</string>
+    <string name="chat_asking">正在回答，原对话仍在原处。</string>
+    <string name="chat_ask_empty">没有收到回答，问题已保留。</string>
+    <string name="chat_ask_failed">暂时没有完成追问。请检查网络或当前模型。</string>
+    <string name="chat_keep_note">留在原文旁</string>
+    <string name="chat_ask_note_scope">只在本次对话页面暂留，不会写入聊天记录或带入下一轮。</string>
+    <string name="chat_note_title">第 %1$d 段 · %2$s</string>
+    <string name="chat_remove_note">移除追问备注</string>
+    <string name="chat_preserved_input">原输入已保留，请先处理输入框里的内容。</string>
+    <string name="chat_missing_position">原消息已移除，或已切换到其他分支。</string>
+    <string name="chat_reply_unavailable">原文或当前服务有变化，请重新选择。</string>
+    <string name="chat_empty_suggestion_hint">点一个例子填入输入框，确认后再发送。</string>
+    <string name="chat_pause_following">暂停自动滚动</string>
+    <string name="chat_resume_following">继续跟随最新回答</string>
+    <string name="chat_message_menu">打开这条消息的操作</string>
+    <string name="chat_question_unavailable">原文或服务已经变化，追问已停止。</string>
+    <string name="chat_edit_failed">暂时不能发送，已保留这次编辑。</string>
+</resources>

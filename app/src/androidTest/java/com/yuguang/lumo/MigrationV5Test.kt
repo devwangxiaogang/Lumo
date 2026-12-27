@@ -12,6 +12,7 @@ import com.yuguang.lumo.data.local.MIGRATION_3_4
 import com.yuguang.lumo.data.local.MIGRATION_4_5
 import com.yuguang.lumo.data.local.MIGRATION_5_6
 import com.yuguang.lumo.data.local.MIGRATION_6_7
+import com.yuguang.lumo.data.local.MIGRATION_7_8
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -49,7 +50,7 @@ class MigrationV5Test {
     @Test
     fun migrate4To5AddsUsageColumnsAndFullTextIndex() {
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .build()
         try {
             db.openHelper.writableDatabase

@@ -9,7 +9,7 @@ import androidx.room.RoomDatabase
  * 单独提出来是为了让 [DatabaseOpener] 能在不改 Room 注解的前提下判断「库比代码新」；
  * `@Database(version = ...)` 只接受编译期常量，两者必须一致（有 migration 测试守着）。
  */
-const val DATABASE_VERSION = 7
+const val DATABASE_VERSION = 8
 
 /** 会话、消息、附件和翻译记录存在本机。删除会话时消息与附件级联删除。 */
 @Database(

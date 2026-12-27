@@ -64,6 +64,9 @@ class ChatBackupManager @Inject constructor(
                     model = conversation.model,
                     systemPrompt = conversation.systemPrompt,
                     updatedAt = conversation.updatedAt,
+                    pinned = conversation.pinned,
+                    archived = conversation.archived,
+                    thinking = conversation.thinking,
                     // 1.3：备份保存整棵消息树（leaf 游标 + 每条消息的 parentId），
                     // 导入后分支可以原样还原，不像导出那样只留激活路径。
                     leafMessageId = conversation.leafMessageId,
@@ -232,6 +235,9 @@ class ChatBackupManager @Inject constructor(
                         model = conversation.model,
                         systemPrompt = conversation.systemPrompt,
                         updatedAt = conversation.updatedAt,
+                        pinned = conversation.pinned,
+                        archived = conversation.archived,
+                        thinking = conversation.thinking,
                     ),
                 )
                 // 备份里的 id 是新库不存在的旧 id：先落一条 id 映射，再把 parentId 换成本库的 id。
@@ -349,6 +355,9 @@ class ChatBackupManager @Inject constructor(
         val model: String,
         val systemPrompt: String,
         val updatedAt: Long,
+        val pinned: Boolean = false,
+        val archived: Boolean = false,
+        val thinking: Boolean = false,
         /** 当前激活分支的叶子；老备份没有这个字段，导入后按单链处理。 */
         val leafMessageId: Long = 0,
         val messages: List<BackupMessage> = emptyList(),

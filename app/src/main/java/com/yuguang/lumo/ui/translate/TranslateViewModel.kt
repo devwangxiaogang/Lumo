@@ -13,6 +13,8 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -37,6 +39,7 @@ import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.DEFAULT_TRANSLATION_MODEL
 import com.yuguang.lumo.domain.model.GatewayConfig
 import com.yuguang.lumo.data.remote.GatewaySpeechClient
+import com.yuguang.lumo.data.remote.MemberClient
 import com.yuguang.lumo.data.remote.ManagedSpeechFeature
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.SpeechPreferences
@@ -67,13 +70,22 @@ enum class TranslateTab { Text, Live, Photo, Face }
 enum class LivePhase { Idle, Connecting, Listening, Ended }
 
 data class TranslateUiState(
-    val tab: TranslateTab = TranslateTab.Live,
+    val tab: TranslateTab = TranslateTab.Text,
     val textSource: String = "zh",
     val textTarget: String = "en",
     val model: String = DEFAULT_TRANSLATION_MODEL,
-    val input: String = "",
+    val editor: TextFieldValue = TextFieldValue(),
     val output: String = "",
+    internal val onResultDrawn: (() -> Unit)? = null,
+    val previewEnabled: Boolean = false,
+    val previewLoaded: Boolean = false,
+    val previewPending: Boolean = false,
     val translating: Boolean = false,
+    val savePending: Boolean = false,
+    val saved: Boolean = false,
+    val canUndoWord: Boolean = false,
+    val deletingRecords: Boolean = false,
+    val historyNotice: String? = null,
     val liveSourceLang: String = "zh",
     val liveTargetLang: String = "en",
     val liveVoice: VoiceChoice = VoiceChoice.FEMALE,
@@ -113,7 +125,12 @@ data class TranslateUiState(
     val faceLocked: Boolean = false,
     /** 正在识别/翻译、还没定稿的一句。 */
     val facePending: FaceTurn? = null,
-)
+) {
+    val input: String get() = editor.text
+    val composing: Boolean get() = editor.composition != null
+}
+
+private fun editorAtEnd(text: String) = TextFieldValue(text, TextRange(text.length))
 
 @HiltViewModel
 class TranslateViewModel @Inject constructor(
@@ -123,6 +140,7 @@ class TranslateViewModel @Inject constructor(
     private val translator: DoubaoTranslateClient,
     private val interpreter: DoubaoAstClient,
     private val speechGateway: GatewaySpeechClient,
+    private val memberClient: MemberClient,
     private val speechRecognizer: DoubaoAsrClient,
     private val freeRecognizer: FreeAsrClient,
     private val freeTranslator: FreeTranslateClient,
@@ -133,6 +151,9 @@ class TranslateViewModel @Inject constructor(
 ) : ViewModel() {
     var state by mutableStateOf(TranslateUiState())
         private set
+    private var replySource by mutableStateOf<TranslationReplySource?>(null)
+    internal val pendingReply: TranslationReplySource?
+        get() = replySource?.takeIf { it.matches(memberClient.sessionRevision.value, speechRouteRevision()) }
 
     private var liveJob: Job? = null
     @Volatile private var liveAudio: Channel<ByteArray>? = null
@@ -140,11 +161,24 @@ class TranslateViewModel @Inject constructor(
     private var autoTranslateJob: Job? = null
     /** 在飞的文字翻译；换输入/清空时取消，结果回写前还要比一次代次。 */
     private var textJob: Job? = null
-    private val generation = TranslationGeneration()
+    private val queue = TranslationQueue()
+    private val cadence = TranslationCadence()
     private var lastTranslation: TranslationKey? = null
     private val previews = TranslationPreviewCache()
+    private var textRoute = settingsRepository.observeGateway().value
+    private var textSession = memberClient.sessionRevision.value
+    private var directProviders = settingsRepository.observeDirectAll().value
+    private var manualDirection = false
+    private var undoWord: Pair<String, Boolean>? = null
+    private var editorVersion = 0L
+    private var inputConfirmedAt = 0L
+    private var previewTriggeredAt = 0L
+    private var explicitTab = false
+    private var editedBeforePreviewLoaded = false
+    private val uiPreferences by lazy { context.getSharedPreferences("translation_ui", Context.MODE_PRIVATE) }
     private fun key(text: String) = TranslationKey(
         text, state.textSource, state.textTarget, state.model, state.tier, speechRouteRevision(),
+        memberClient.sessionRevision.value,
     )
     private val photoRequests = LatestPhotoRequest()
     private val photoFiles = TranslationPhotoFiles(context)
@@ -162,8 +196,24 @@ class TranslateViewModel @Inject constructor(
     init {
         viewModelScope.launch { photoFiles.sweepExpired() }
         viewModelScope.launch {
+            val (enablePreview, restoredTab) = withContext(Dispatchers.IO) {
+                val stored = uiPreferences.getString("last_tab", null)
+                uiPreferences.getBoolean("preview", true) to TranslateTab.entries.find { it.name == stored }
+            }
+            // An explicit tab tap, camera action or /translate must win over a slow preferences read.
+            val restore = !explicitTab && state.input.isBlank() && state.voicePhase == VoicePhase.Idle
+            state = state.copy(
+                previewEnabled = enablePreview,
+                previewLoaded = true,
+                tab = if (restore) restoredTab ?: state.tab else state.tab,
+            )
+            if (editedBeforePreviewLoaded && !state.translating && state.output.isBlank()) {
+                scheduleAutoTranslate()
+            }
+        }
+        viewModelScope.launch {
             settingsRepository.observeGateway().collect { gateway ->
-                previews.clear()
+                refreshTextRoute()
                 if (liveGateway?.let { it != gateway } == true) {
                     stopLive()
                     state = state.copy(message = context.getString(R.string.gateway_speech_changed))
@@ -175,8 +225,21 @@ class TranslateViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            settingsRepository.observeDirectAll().collect { refreshTextRoute() }
+        }
+        viewModelScope.launch {
+            memberClient.sessionRevision.collect { refreshTextRoute() }
+        }
+        val seed = translateSeedBus.consume()
+        if (!seed.isNullOrBlank()) explicitTab = true
+        viewModelScope.launch {
+            var first = true
             settingsRepository.observeSpeech().collect { preferences ->
                 if (preferences.textTarget != state.textTarget) invalidatePhotoResult()
+                if (preferences.tier != state.tier || preferences.translationModel != state.model ||
+                    preferences.textSource != state.textSource || preferences.textTarget != state.textTarget) {
+                    invalidateText()
+                }
                 state = state.copy(
                     tier = preferences.tier,
                     textSource = preferences.textSource,
@@ -186,6 +249,15 @@ class TranslateViewModel @Inject constructor(
                     liveTargetLang = preferences.liveTarget,
                     liveVoice = preferences.liveVoice,
                 )
+                if (first) {
+                    first = false
+                    // Resolve the current speech tier and direction before consuming the command.
+                    if (!seed.isNullOrBlank() && state.input.isBlank()) {
+                        inputConfirmedAt = SystemClock.elapsedRealtime()
+                        state = state.copy(tab = TranslateTab.Text, editor = editorAtEnd(seed), message = null)
+                        translate(save = true)
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -194,19 +266,18 @@ class TranslateViewModel @Inject constructor(
         viewModelScope.launch {
             speechReader.speaking.collect { state = state.copy(speakingKey = it) }
         }
-        // 斜杠指令 /translate 预填：只消费一次，并立即翻译。
-        val seed = translateSeedBus.consume()
-        if (!seed.isNullOrBlank()) {
-            state = state.copy(tab = TranslateTab.Text, input = seed, output = "", message = null)
-            matchLanguagesFromText(seed)
-            translate(save = true)
-        }
     }
 
-    fun selectTab(tab: TranslateTab) {
-        if (state.livePhase.active) {
+    fun selectTab(tab: TranslateTab, rememberChoice: Boolean = true) {
+        if (state.livePhase.active || state.facePhase.active) {
             state = state.copy(message = context.getString(R.string.end_live_first))
             return
+        }
+        explicitTab = true
+        if (rememberChoice) uiPreferences.edit().putString("last_tab", tab.name).apply()
+        if (tab != TranslateTab.Text && state.tab == TranslateTab.Text) {
+            closeReply()
+            pausePreview()
         }
         if (tab != TranslateTab.Photo && state.tab == TranslateTab.Photo) clearPhoto()
         state = state.copy(tab = tab, message = null)
@@ -215,7 +286,8 @@ class TranslateViewModel @Inject constructor(
     /** Gallery selection prepares a preview only; a camera action explicitly requests translation. */
     fun selectPhoto(uri: android.net.Uri?) {
         if (uri != null) {
-            selectTab(TranslateTab.Photo)
+            selectTab(TranslateTab.Photo, rememberChoice = false)
+            if (state.tab != TranslateTab.Photo) return
             preparePhoto(uri, captured = false)
         }
     }
@@ -337,6 +409,7 @@ class TranslateViewModel @Inject constructor(
     }
 
     fun leaveLive() {
+        pausePreview()
         stopLive()
         if (state.facePhase.active) stopFace()
         // 对话页的朗读（手动与流式）不属于翻译页，离开时不要顺手掐掉。
@@ -345,25 +418,109 @@ class TranslateViewModel @Inject constructor(
         if (!ownedByChat) speechReader.stop()
     }
 
-    fun updateInput(value: String) {
-        if (state.input.trim() != value.trim()) {
-            textJob?.cancel()
-            generation.invalidate()
-            state = state.copy(input = value, translating = false, output = "", message = null)
-        } else state = state.copy(input = value)
-        scheduleAutoTranslate(value)
+    /** Direct credential swaps also invalidate a translation even though gateway revision stays at zero. */
+    private fun refreshTextRoute() {
+        val route = settingsRepository.observeGateway().value
+        val providers = settingsRepository.observeDirectAll().value
+        val session = memberClient.sessionRevision.value
+        val identityChanged = session != textSession ||
+            (textRoute.ready && route.ready && (textRoute.origin != route.origin || textRoute.token != route.token))
+        val changed = route != textRoute || (!route.enabled && providers != directProviders)
+        textSession = session
+        directProviders = providers
+        textRoute = route
+        if (!identityChanged && !changed) return
+        previews.clear()
+        if (identityChanged) clearInput() else invalidateText()
+    }
+
+    private fun stopTextSpeech() {
+        val key = speechReader.speaking.value
+        if (key == "text-output" || (state.tab == TranslateTab.Text && key == "local-once")) speechReader.stop()
+    }
+
+    fun stopPresentationAudio() {
+        speechReader.stop()
+        state = state.copy(message = null, offerLocalFor = null)
+    }
+
+    fun openReply() {
+        refreshTextRoute()
+        if (state.tab != TranslateTab.Text || state.input.isBlank() || state.output.isBlank() ||
+            state.composing || state.translating || state.voicePhase != VoicePhase.Idle) return
+        stopTextSpeech()
+        replySource = TranslationReplySource(
+            state.input.trim(), state.textSource, memberClient.sessionRevision.value, speechRouteRevision(),
+        )
+    }
+
+    fun closeReply() {
+        replySource = null
+    }
+
+    private fun invalidateText() {
+        closeReply()
+        autoTranslateJob?.cancel()
+        queue.invalidate()
+        textJob?.cancel()
+        stopTextSpeech()
+        editorVersion++
+        inputConfirmedAt = 0L
+        lastTranslation = null
+        undoWord = null
+        state = state.copy(
+            output = "", onResultDrawn = null, translating = false, previewPending = false, savePending = false,
+            saved = false, canUndoWord = false, offerLocalFor = null,
+        )
+    }
+
+    fun pausePreview() {
+        autoTranslateJob?.cancel()
+        if (queue.active?.saveRequested == false) invalidateText()
+        if (state.previewPending) state = state.copy(previewPending = false)
+    }
+
+    fun setPreviewEnabled(enabled: Boolean) {
+        if (!state.previewLoaded || state.previewEnabled == enabled) return
+        state = state.copy(previewEnabled = enabled)
+        uiPreferences.edit().putBoolean("preview", enabled).apply()
+        if (enabled) scheduleAutoTranslate() else pausePreview()
+    }
+
+    fun cancelTranslation() {
+        if (queue.active != null || state.previewPending) invalidateText()
+    }
+
+    fun updateInput(text: String) = editInput(editorAtEnd(text))
+
+    fun editInput(value: TextFieldValue) {
+        val acceptedAt = SystemClock.elapsedRealtime()
+        val old = state.editor
+        if (value == old) return
+        val change = TranslationInputChange.classify(
+            old.text, old.composition != null, value.text, value.composition != null,
+        )
+        if (change == TranslationInputChange.Selection) {
+            state = state.copy(editor = value)
+            return
+        }
+        if (change != TranslationInputChange.Composing || old.composition == null) invalidateText()
+        state = state.copy(editor = value, message = null)
+        if (change == TranslationInputChange.Cleared) manualDirection = false
+        if (change != TranslationInputChange.Committed) return
+        inputConfirmedAt = acceptedAt
+        if (!state.previewLoaded) editedBeforePreviewLoaded = true
+        scheduleAutoTranslate()
     }
 
     fun clearInput() {
-        autoTranslateJob?.cancel()
-        // 作废在飞的请求：清空输入后旧译文不该再回来。
-        textJob?.cancel()
-        generation.invalidate()
-        lastTranslation = null
-        state = state.copy(input = "", output = "", message = null, offerLocalFor = null)
+        invalidateText()
+        manualDirection = false
+        state = state.copy(editor = TextFieldValue(), message = null)
     }
 
     fun setVoicePhase(phase: VoicePhase) {
+        if (phase != VoicePhase.Idle) pausePreview()
         state = state.copy(voicePhase = phase)
     }
 
@@ -379,20 +536,20 @@ class TranslateViewModel @Inject constructor(
     fun applyVoiceInput(spoken: String) {
         val text = spoken.trim()
         if (text.isEmpty()) return
-        autoTranslateJob?.cancel()
-        lastTranslation = null
+        invalidateText()
+        inputConfirmedAt = SystemClock.elapsedRealtime()
         state = state.copy(
-            input = text,
+            editor = editorAtEnd(text),
             message = null,
             offerLocalFor = null,
             voicePhase = VoicePhase.Idle,
         )
-        matchLanguagesFromText(text)
         translate(save = true)
     }
 
     /** 按输入文本脚本自动匹配源/目标语；目标语与源语冲突时回落到中↔英。 */
     private fun matchLanguagesFromText(text: String) {
+        if (manualDirection) return
         val sample = text.trim()
         if (sample.isEmpty() || !hasLanguageSignal(sample)) return
         val detected = detectScriptLanguage(sample)
@@ -469,30 +626,42 @@ class TranslateViewModel @Inject constructor(
 
     fun swapTextLanguages() {
         if (state.textSource.isEmpty()) return
-        textJob?.cancel()
-        generation.invalidate()
-        state = state.copy(translating = false)
         val source = state.textSource
         val target = state.textTarget
-        val hasOutput = state.output.isNotBlank()
-        autoTranslateJob?.cancel()
-        lastTranslation = null
+        val old = state
+        val hasOutput = old.output.isNotBlank()
+        invalidateText()
+        manualDirection = true
         state = state.copy(
-            input = if (hasOutput) state.output else state.input,
-            output = if (hasOutput) state.input else state.output,
+            editor = if (hasOutput) editorAtEnd(old.output) else old.editor,
+            output = if (hasOutput) old.input else "",
+            textSource = target,
+            textTarget = source,
             message = null,
         )
+        if (hasOutput) lastTranslation = key(state.input.trim())
         updateSpeech { it.copy(textSource = target, textTarget = source) }
     }
 
     fun selectTextLanguage(source: Boolean, code: String) {
+        if (source) manualDirection = true
+        if (code == (if (source) state.textSource else state.textTarget)) return
+        invalidateText()
+        if (!source) invalidatePhotoResult()
+        state = if (source) state.copy(textSource = code, message = null)
+            else state.copy(textTarget = code, message = null)
         updateSpeech {
             if (source) it.copy(textSource = code) else it.copy(textTarget = code)
         }
+        scheduleAutoTranslate()
     }
 
     fun selectModel(id: String) {
+        if (id.trim() == state.model) return
+        invalidateText()
+        state = state.copy(model = id.trim(), message = null)
         updateSpeech { it.copy(translationModel = id.trim()) }
+        scheduleAutoTranslate()
     }
 
     fun selectLiveLanguage(source: Boolean, code: String) {
@@ -515,30 +684,34 @@ class TranslateViewModel @Inject constructor(
     }
 
     fun translate(save: Boolean = true) {
+        if (state.composing || state.voicePhase != VoicePhase.Idle) return
+        val triggeredAt = if (save) SystemClock.elapsedRealtime() else previewTriggeredAt
+        refreshTextRoute()
         val text = state.input.trim()
         if (text.isEmpty()) return
+        autoTranslateJob?.cancel()
+        state = state.copy(previewPending = false)
         matchLanguagesFromText(text)
         if (state.textTarget.isBlank() || state.textSource == state.textTarget) {
             state = state.copy(message = context.getString(R.string.choose_different_target))
             return
         }
-        if (save) autoTranslateJob?.cancel()
         val currentKey = key(text)
-        if (save && currentKey == lastTranslation && state.output.isNotBlank()) {
-            val output = state.output
-            viewModelScope.launch { saveTextRecord(currentKey, output) }
+        if (currentKey == lastTranslation && state.output.isNotBlank()) {
+            if (save) saveCurrentResult(currentKey)
             return
         }
-        startTranslation(
-            TranslationRequest(
-                text = text,
-                source = state.textSource,
-                target = state.textTarget,
-                model = state.model,
-                generation = generation.next(),
-                save = save,
-            ),
-        )
+        val running = queue.active
+        if (running == null && showCachedPreview(currentKey, triggeredAt, save)) {
+            if (save) saveCurrentResult(currentKey)
+            return
+        }
+        val ticket = queue.acquire(currentKey, save)
+        if (running === ticket) {
+            if (save) state = state.copy(savePending = true)
+            return
+        }
+        startTranslation(ticket, triggeredAt)
     }
 
     /** Overlap a throttled, text-free permission GET with translation, including
@@ -558,30 +731,56 @@ class TranslateViewModel @Inject constructor(
     }
 
     // Cancel the previous network request and reject any late result.
-    private fun startTranslation(request: TranslationRequest) {
+    private fun startTranslation(ticket: TranslationQueue.Ticket, triggeredAt: Long) {
         textJob?.cancel()
+        stopTextSpeech()
+        val request = ticket.request
+        val requested = ticket.key
+        lastTranslation = null
+        undoWord = null
+        editorVersion++
         state = state.copy(
             translating = true,
+            savePending = ticket.saveRequested,
+            saved = false,
+            canUndoWord = false,
             message = null,
-            output = if (request.save) "" else state.output,
+            offerLocalFor = null,
+            output = "",
+            onResultDrawn = null,
         )
-        val requested = key(request.text)
-        val route = settingsRepository.observeGateway().value
+        val route = textRoute
+        val confirmedAt = inputConfirmedAt
         textJob = viewModelScope.launch {
             try {
+                val preferences = settingsRepository.speech()
+                refreshTextRoute()
+                if (queue.active !== ticket) return@launch
+                if (preferences.tier != requested.tier) {
+                    invalidateText()
+                    return@launch
+                }
+                if (!request.save) cadence.dispatched(SystemClock.elapsedRealtime())
                 if (route.speechReady && request.text.isNotBlank() && request.text.length <= 60 &&
                     speechGateway.currentStatus(route)?.tts != false) {
                     launch { warmReadAloud(route) }
                 }
-                val translated = when (SpeechRouter.translate(settingsRepository.speech())) {
-                    SpeechRouter.TranslateRoute.FREE -> freeTranslator.translate(
-                        text = request.text,
-                        sourceLanguage = request.source,
-                        targetLanguage = request.target,
-                    )
+                val dispatchedAt: Long
+                val translated = when (SpeechRouter.translate(preferences)) {
+                    SpeechRouter.TranslateRoute.FREE -> {
+                        dispatchedAt = SystemClock.elapsedRealtime()
+                        freeTranslator.translate(
+                            text = request.text,
+                            sourceLanguage = request.source,
+                            targetLanguage = request.target,
+                        )
+                    }
                     else -> {
                         val doubao = settingsRepository.get(ProviderId.DOUBAO)
+                        refreshTextRoute()
+                        if (queue.active !== ticket) return@launch
                         if (doubao.apiKey.isBlank()) error(context.getString(R.string.need_ark_key))
+                        dispatchedAt = SystemClock.elapsedRealtime()
                         translator.translate(
                             apiKey = doubao.apiKey,
                             baseUrl = doubao.baseUrl,
@@ -592,57 +791,132 @@ class TranslateViewModel @Inject constructor(
                         )
                     }
                 }
-                // 过期结果直接丢弃：这段时间用户可能已经改了输入或切了语种。
-                if (!generation.isCurrent(request.generation)) return@launch
-                if (route != settingsRepository.observeGateway().value || key(state.input.trim()) != requested) {
-                    state = state.copy(translating = false)
+                val receivedAt = SystemClock.elapsedRealtime()
+                refreshTextRoute()
+                if (translated.isBlank()) error(context.getString(R.string.translate_failed))
+                if (!queue.finish(ticket)) return@launch
+                if (route != textRoute || key(state.input.trim()) != requested || state.composing) {
+                    state = state.copy(translating = false, savePending = false)
                     return@launch
                 }
                 lastTranslation = requested
-                if (route.enabled && route.ready) previews.put(requested, translated, android.os.SystemClock.elapsedRealtime())
-                state = state.copy(output = translated, translating = false)
-                if (request.save) saveTextRecord(requested, translated)
+                if (route.enabled && route.ready) previews.put(requested, translated, SystemClock.elapsedRealtime())
+                state = state.copy(
+                    output = translated, translating = false, savePending = false,
+                    onResultDrawn = translationDrawProbe(
+                        confirmedAt, triggeredAt, dispatchedAt, receivedAt,
+                        explicit = request.save, promoted = !request.save && ticket.saveRequested,
+                    ),
+                )
+                if (ticket.saveRequested) saveCurrentResult(requested)
             } catch (cancelled: CancellationException) {
-                // 被新请求顶掉时不要动 translating：新请求已经把它置为 true。
+                if (queue.finish(ticket)) state = state.copy(translating = false, savePending = false)
                 throw cancelled
             } catch (error: Exception) {
-                if (!generation.isCurrent(request.generation)) return@launch
+                if (!queue.finish(ticket)) return@launch
                 state = state.copy(
                     translating = false,
+                    savePending = false,
                     message = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.translate_failed),
                 )
             }
         }
     }
 
-    private fun scheduleAutoTranslate(value: String) {
+    private fun showCachedPreview(current: TranslationKey, triggeredAt: Long, explicit: Boolean): Boolean {
+        if (!textRoute.enabled || !textRoute.ready) return false
+        val output = previews.get(current, SystemClock.elapsedRealtime()) ?: return false
+        // Never bypass auto-detection by reusing a manual translation in the wrong direction.
+        if (!manualDirection && hasLanguageSignal(current.text) &&
+            detectScriptLanguage(current.text) != current.source) return false
+        lastTranslation = current
+        state = state.copy(
+            output = output, translating = false, previewPending = false, message = null,
+            onResultDrawn = translationDrawProbe(
+                inputConfirmedAt, triggeredAt, null, SystemClock.elapsedRealtime(), explicit,
+            ),
+        )
+        return true
+    }
+
+    private fun scheduleAutoTranslate() {
+        if (!state.previewEnabled || state.tab != TranslateTab.Text || state.composing ||
+            state.voicePhase != VoicePhase.Idle || state.translating || state.output.isNotBlank()) return
+        refreshTextRoute()
+        val trimmed = state.input.trim()
+        if (trimmed.isEmpty()) return
         autoTranslateJob?.cancel()
-        val trimmed = value.trim()
-        if (trimmed.isEmpty()) {
-            lastTranslation = null
-            textJob?.cancel()
-            generation.invalidate()
-            state = state.copy(output = "", translating = false)
-            return
-        }
-        val route = settingsRepository.observeGateway().value
         val current = key(trimmed)
-        if (current == lastTranslation && state.output.isNotBlank()) return
-        if (route.enabled && route.ready) {
-            previews.get(current, android.os.SystemClock.elapsedRealtime())?.let { cached ->
-                lastTranslation = current
-                state = state.copy(output = cached, translating = false, message = null)
-                if (com.yuguang.lumo.BuildConfig.DEBUG) android.util.Log.d("LumoPerf", "translation=reused")
-                return
-            }
-        }
+        previewTriggeredAt = SystemClock.elapsedRealtime()
+        if (showCachedPreview(current, previewTriggeredAt, explicit = false)) return
+        val wait = cadence.delayMs(trimmed, SystemClock.elapsedRealtime())
+        state = state.copy(previewPending = true)
         autoTranslateJob = viewModelScope.launch {
-            delay(AUTO_TRANSLATE_DELAY_MS)
-            if (state.input.trim() != trimmed) return@launch
-            matchLanguagesFromText(trimmed)
-            // 这里不再看 `translating`：新输入本来就该顶掉上一次还没回来的请求。
+            delay(wait)
+            refreshTextRoute()
+            if (!state.previewPending || !state.previewEnabled || state.composing ||
+                key(state.input.trim()) != current || state.tab != TranslateTab.Text) return@launch
+            autoTranslateJob = null
             translate(save = false)
         }
+    }
+
+    /** A visible save affordance can promote an existing request, never start another paid call. */
+    fun saveDisplayedTranslation() {
+        refreshTextRoute()
+        val current = key(state.input.trim())
+        val ticket = queue.active
+        if (ticket != null && ticket.key == current) {
+            ticket.saveRequested = true
+            state = state.copy(savePending = true)
+        } else if (current == lastTranslation) {
+            saveCurrentResult(current)
+        }
+    }
+
+    private fun saveCurrentResult(key: TranslationKey) {
+        if (state.saved || state.savePending || state.output.isBlank()) return
+        val version = editorVersion
+        val output = state.output
+        state = state.copy(savePending = true, message = null)
+        viewModelScope.launch {
+            try {
+                saveTextRecord(key, output)
+                if (version == editorVersion) state = state.copy(saved = true, savePending = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (version == editorVersion) state = state.copy(
+                    savePending = false,
+                    message = context.getString(R.string.ux_translation_save_error),
+                )
+            }
+        }
+    }
+
+    internal fun replaceWord(edit: TranslationWordEdit) {
+        if (state.savePending || state.translating) return
+        val next = edit.applyTo(state.output) ?: return
+        stopTextSpeech()
+        editorVersion++
+        undoWord = state.output to state.saved
+        lastTranslation = key(state.input.trim())
+        state = state.copy(
+            output = next, onResultDrawn = null, canUndoWord = true,
+            message = null, offerLocalFor = null, saved = false,
+        )
+    }
+
+    fun undoReplaceWord() {
+        val (text, saved) = undoWord ?: return
+        if (state.savePending) return
+        stopTextSpeech()
+        editorVersion++
+        undoWord = null
+        state = state.copy(
+            output = text, onResultDrawn = null, canUndoWord = false,
+            message = null, offerLocalFor = null, saved = saved,
+        )
     }
 
     private suspend fun saveTextRecord(request: TranslationKey, translated: String) {
@@ -1102,21 +1376,63 @@ class TranslateViewModel @Inject constructor(
     }
     fun reuseTextRecord(record: TranslationEntity) {
         if (record.kind != "TEXT") return
-        autoTranslateJob?.cancel()
-        textJob?.cancel()
-        generation.invalidate()
-        lastTranslation = null
+        invalidateText()
+        manualDirection = true
+        explicitTab = true
         state = state.copy(
             tab = TranslateTab.Text,
-            input = record.sourceText,
+            textSource = record.sourceLang,
+            textTarget = record.targetLang,
+            editor = editorAtEnd(record.sourceText),
             output = record.targetText,
+            saved = true,
             message = null,
             offerLocalFor = null,
         )
+        lastTranslation = key(record.sourceText.trim())
+        updateSpeech { it.copy(textSource = record.sourceLang, textTarget = record.targetLang) }
     }
 
     fun deleteRecord(id: Long) {
-        viewModelScope.launch { translations.delete(id) }
+        deleteRecords(setOf(id))
+    }
+
+    fun openHistory() {
+        closeReply()
+        pausePreview()
+        state = state.copy(historyNotice = null)
+    }
+
+    fun deleteRecords(ids: Set<Long>) {
+        if (state.deletingRecords || ids.isEmpty()) return
+        val kind = state.tab.name.uppercase(java.util.Locale.ROOT)
+        val rows = state.records.filter { it.kind == kind && it.id in ids }
+        if (rows.isEmpty()) return
+        val playing = speechReader.speaking.value?.removePrefix("record:")?.toLongOrNull()
+        if (playing != null && playing in ids) stopRecordSpeech()
+        state = state.copy(deletingRecords = true, historyNotice = null)
+        viewModelScope.launch {
+            try {
+                val count = translations.deleteSelected(kind, rows.map { it.id })
+                if (kind == "TEXT") {
+                    previews.clear()
+                    if (rows.any { it.sourceText == state.input.trim() && it.targetText == state.output }) {
+                        state = state.copy(saved = false)
+                    }
+                }
+                state = state.copy(
+                    deletingRecords = false,
+                    historyNotice = context.getString(R.string.ux_translation_removed, count),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                state = state.copy(
+                    deletingRecords = false,
+                    historyNotice = context.getString(R.string.ux_translation_remove_failed),
+                )
+            }
+        }
     }
 
     fun speak(key: String, text: String, forceLocal: Boolean = false) {
@@ -1141,6 +1457,9 @@ class TranslateViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        closeReply()
+        queue.invalidate()
+        previews.clear()
         faceAudio?.close()
         faceJob?.cancel()
         clearPhoto()
@@ -1305,7 +1624,6 @@ class TranslateViewModel @Inject constructor(
     private companion object {
         const val SAMPLE_RATE = 16_000
         const val CHUNK_BYTES = 2560
-        const val AUTO_TRANSLATE_DELAY_MS = 600L
     }
 }
 

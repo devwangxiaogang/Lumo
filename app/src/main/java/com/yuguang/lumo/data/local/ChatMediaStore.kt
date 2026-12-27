@@ -92,6 +92,24 @@ class ChatMediaStore @Inject constructor(
         file.absolutePath
     }
 
+    /** Only private files owned by this app may be removed after a committed purge. */
+    internal fun deleteUnreferenced(paths: Collection<String>): Int {
+        if (paths.isEmpty()) return 0
+        // Android may spell the app directory /data/user/0 or /data/data. Compare like
+        // with like, and unlink only a direct child of our own private media directory.
+        val base = root.absoluteFile
+        val realBase = runCatching { base.canonicalFile }.getOrElse { return paths.size }
+        return paths.count { path ->
+            !runCatching {
+                val reference = File(path)
+                val file = File(base, reference.name)
+                if (reference.parentFile != base && reference.parentFile != realBase) return@runCatching false
+                if (file.canonicalFile.parentFile != realBase || !reference.isAbsolute) return@runCatching false
+                !file.exists() || (file.isFile && file.delete())
+            }.getOrDefault(false)
+        }
+    }
+
     fun deletePaths(paths: List<String>) {
         paths.forEach { path ->
             runCatching { File(path).takeIf { it.isFile }?.delete() }

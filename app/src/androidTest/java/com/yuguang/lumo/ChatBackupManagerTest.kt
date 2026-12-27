@@ -63,6 +63,25 @@ class ChatBackupManagerTest {
     }
 
     @Test
+    fun backupExcludesTrashAndRetainsPinArchiveAndThinking() = runBlocking {
+        val dao = db.conversationDao()
+        val row = ConversationEntity(title = "archive", provider = "DEEPSEEK", model = "test", systemPrompt = "",
+            updatedAt = 15L, pinned = true, thinking = true, archived = true)
+        val original = dao.insert(row)
+        dao.insert(row.copy(title = "trash", trashedAt = 100L))
+        val file = File.createTempFile("archive-test", ".zip", context.cacheDir)
+        try {
+            val uri = Uri.fromFile(file)
+            assertEquals(1, manager.exportTo(uri))
+            assertEquals(1, manager.importFrom(uri))
+            val restored = dao.all().single { it.id != original }
+            assertEquals("archive", restored.title)
+            assertEquals(true, restored.pinned && restored.thinking && restored.archived)
+            assertEquals(0L, restored.trashedAt)
+        } finally { file.delete() }
+    }
+
+    @Test
     fun exportThenImportRestoresTreeAndLeaf() = runBlocking {
         val conversationId = db.conversationDao().insert(
             ConversationEntity(

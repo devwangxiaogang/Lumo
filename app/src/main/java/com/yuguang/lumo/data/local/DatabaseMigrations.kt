@@ -3,6 +3,16 @@ package com.yuguang.lumo.data.local
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+/** 保留所有旧对话；只有用户主动整理才改变分区。索引避免逐行排序取最后一条消息。 */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE conversations ADD COLUMN trashedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_conversationId_createdAt_id ON messages(conversationId, createdAt, id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_message_attachments_localPath ON message_attachments(localPath)")
+    }
+}
+
 val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(

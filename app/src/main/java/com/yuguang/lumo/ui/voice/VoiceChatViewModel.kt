@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +13,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yuguang.lumo.BuildConfig
 import com.yuguang.lumo.R
+import com.yuguang.lumo.ui.voice.VoiceTurnTiming.Stage
 import com.yuguang.lumo.data.SpeechReader
 import com.yuguang.lumo.data.SpeechRouter
 import com.yuguang.lumo.data.local.AppDatabase
@@ -62,11 +64,10 @@ data class VoiceChatUiState(
     val micReady: Boolean = false,
     val waitingForAnswer: Boolean = false,
     val recoveryEnabled: Boolean = false,
-    val recovering: Boolean = false,
+    val recoveryStep: VoiceRecoveryStep = VoiceRecoveryStep.IDLE,
     val speaking: Boolean = false,
-    /** 当前音频电平 0..1，用来驱动光球与声波。 */
-    val amplitude: Float = 0f,
     val turns: List<Pair<Role, String>> = emptyList(),
+    val interruptedTurns: Set<Int> = emptySet(),
     val partialUserText: String = "",
     val partialAnswer: String = "",
     val error: String? = null,
@@ -88,8 +89,15 @@ data class VoiceChatUiState(
     val savedTurnCount: Int = 0,
     val savingTranscript: Boolean = false,
     val transcriptSaveFailed: Boolean = false,
+    val transcriptSaveConflict: Boolean = false,
     val openSavedConversationId: Long? = null,
-)
+) {
+    val recovering get() = recoveryStep != VoiceRecoveryStep.IDLE
+    val canInterrupt get() = connected && !holding &&
+        (recovering || waitingForAnswer || speaking || partialAnswer.isNotEmpty())
+}
+
+enum class VoiceRecoveryStep { IDLE, TRANSCRIBING, ANSWERING, PREPARING_AUDIO }
 
 /**
  * 语音对话（含语光灵瞳 + 角色剧场 + 通话自动沉淀）：
@@ -113,6 +121,24 @@ class VoiceChatViewModel @Inject constructor(
 ) : ViewModel() {
     var state by mutableStateOf(VoiceChatUiState())
         private set
+    // Survives a configuration change, never serialized to saved state / Bundle.
+    private var reviewSelection by mutableStateOf<Pair<Long, String>?>(null)
+
+    fun selectReplySource(text: String) {
+        if (state.connected || state.connecting || text.isBlank()) return
+        if (state.turns.indices.none { it !in state.interruptedTurns && state.turns[it].second == text }) return
+        reviewSelection = speechRouteRevision() to text
+    }
+
+    fun replySource(revision: Long): String? = reviewSelection?.takeIf {
+        !state.connected && !state.connecting && it.first == revision && revision == speechRouteRevision()
+    }?.second
+
+    fun dismissReply() { reviewSelection = null }
+    /** Light and waveform read this independently. Audio frames must not refresh the transcript. */
+    private val meter = androidx.compose.runtime.mutableFloatStateOf(0f)
+    val level: State<Float> get() = meter
+    private var lastOutputMeter = 0L
 
     private var session: VoiceSession? = null
     private var sessionGateway: GatewayConfig? = null
@@ -129,9 +155,22 @@ class VoiceChatViewModel @Inject constructor(
     private var readingRecovered = false
     private var lastProgress = 0L
     private var localJob: Job? = null
+    private var localRun = 0L
+    private val cancelledReply = VoiceReplyBoundary()
+    private var pressNumber = 0
+    private var timing: VoiceTurnTiming? = null
+
+    private fun mark(stage: Stage) {
+        if (BuildConfig.DEBUG) {
+            timing?.mark(stage, SystemClock.elapsedRealtime())?.let { Log.d("LumoVoice", it) }
+        }
+    }
+
     private val player = VoicePlayback(viewModelScope) { success ->
+        mark(if (success) Stage.PLAYER_DRAINED else Stage.PLAYBACK_FAILED)
+        meter.value = 0f
         state = state.copy(
-            speaking = false, amplitude = 0f,
+            speaking = false,
             error = if (success) state.error else context.getString(R.string.voice_output_failed),
         )
     }
@@ -144,13 +183,14 @@ class VoiceChatViewModel @Inject constructor(
     private val transcript get() = state.turns
     private var transcriptSaved = false
     private var finalSaveQueued = false
-    private var rememberedSavedId: Long? = null
+    private var savedSnapshot: VoiceSnapshotLink? = null
     private var lastRealtimeUserLogged = ""
     private var frameCaptureProvider: (() -> String?)? = null
 
     init {
         viewModelScope.launch {
             settingsRepository.observeGateway().collect { gateway ->
+                if (reviewSelection?.first != gateway.revision) dismissReply()
                 state = state.copy(recoveryEnabled = gateway.speechReady &&
                     recoveryPrefs.getBoolean(recoveryPreference(gateway), false))
                 val active = sessionGateway
@@ -194,6 +234,7 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     fun toggleVisionEye(enabled: Boolean) {
+        if (!state.connected || state.holding || state.recovering) return
         state = state.copy(visionEyeEnabled = enabled)
     }
 
@@ -202,6 +243,7 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     fun clearSavedBanner() {
+        dismissReply()
         state = state.copy(savedConversationId = null)
     }
 
@@ -211,12 +253,13 @@ class VoiceChatViewModel @Inject constructor(
     private fun currentPersonaPrompt(): String =
         VoicePersonas.of(state.persona).systemPrompt(isEnglishLocale())
 
-    private fun recordTurn(role: Role, text: String) {
+    private fun recordTurn(role: Role, text: String, interrupted: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         transcriptSaved = false
         state = state.copy(
             turns = transcript + (role to clean),
+            interruptedTurns = if (interrupted) state.interruptedTurns + transcript.size else state.interruptedTurns,
             partialUserText = if (role == Role.USER) "" else state.partialUserText,
             partialAnswer = if (role == Role.ASSISTANT) "" else state.partialAnswer,
         )
@@ -224,7 +267,7 @@ class VoiceChatViewModel @Inject constructor(
 
     /** Manual save still opens a snapshot chat. Auto-save may publish a later snapshot at hangup. */
     fun saveTranscriptNow(openChat: Boolean = true) {
-        if (state.savingTranscript) return
+        if (state.savingTranscript || state.connecting) return
         viewModelScope.launch {
             val id = persistTranscriptLocked()
             if (id != null && openChat) state = state.copy(openSavedConversationId = id)
@@ -233,15 +276,24 @@ class VoiceChatViewModel @Inject constructor(
 
     fun consumeOpenSavedConversation() { state = state.copy(openSavedConversationId = null) }
 
+    fun saveTranscriptAsNew() {
+        if (!state.transcriptSaveConflict || state.savingTranscript) return
+        savedSnapshot = null
+        state = state.copy(transcriptSaveConflict = false, savedConversationId = null, savedTurnCount = 0)
+        saveTranscriptNow(openChat = false)
+    }
+
     private suspend fun persistTranscriptLocked(): Long? {
-        if (transcriptSaved) return rememberedSavedId
+        if (transcriptSaved) return savedSnapshot?.conversationId
+        if (state.transcriptSaveConflict) return null
         if (state.savingTranscript) {
             // Hangup can arrive during a manual save. If another turn arrived, save the final snapshot too.
             finalSaveQueued = true
             return null
         }
         val revision = transcript.size
-        val turns = VoicePersonas.normalizeTranscript(transcript.toList())
+        val turns = VoicePersonas.normalizeTranscript(transcript)
+        val previous = savedSnapshot
         if (turns.isEmpty()) return null
         val persona = state.persona
         val personaPrompt = currentPersonaPrompt()
@@ -253,14 +305,19 @@ class VoiceChatViewModel @Inject constructor(
             id = withContext(NonCancellable + Dispatchers.IO) {
                 val selected = settingsRepository.startingModel()
                 database.persistVoiceSnapshot(
-                    title, selected.provider.name, selected.model, personaPrompt, turns,
+                    title, selected.provider.name, selected.model, personaPrompt, turns, previous,
                 )
             }
-            rememberedSavedId = id
+            savedSnapshot = VoiceSnapshotLink(id, turns.size)
             transcriptSaved = transcript.size == revision
             state = state.copy(savedConversationId = id, savedTurnCount = revision)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: VoiceSnapshotChanged) {
+            state = state.copy(
+                savedConversationId = null, savedTurnCount = 0,
+                transcriptSaveFailed = true, transcriptSaveConflict = true,
+            )
         } catch (_: Exception) {
             // The transaction rolled back and the original transcript remains available for retry.
             state = state.copy(transcriptSaveFailed = true)
@@ -278,6 +335,7 @@ class VoiceChatViewModel @Inject constructor(
 
     fun startSession() {
         if (state.connecting || state.savingTranscript || state.connected || session != null) return
+        dismissReply()
         connectJob?.cancel()
         val generation = ++sessionGeneration
         val openingGateway = settingsRepository.observeGateway().value
@@ -285,22 +343,12 @@ class VoiceChatViewModel @Inject constructor(
         state = state.copy(
             connecting = true,
             error = null,
-            turns = emptyList(),
             partialUserText = "",
             partialAnswer = "",
             fallback = false,
             durationSec = 0,
-            savedConversationId = null,
-            savedTurnCount = 0,
-            transcriptSaveFailed = false,
             openSavedConversationId = null,
         )
-        reply = ""
-        history.clear()
-        transcriptSaved = false
-        finalSaveQueued = false
-        rememberedSavedId = null
-        lastRealtimeUserLogged = ""
         connectJob = viewModelScope.launch(Dispatchers.IO) {
             var pendingSession: VoiceSession? = null
             try {
@@ -318,7 +366,7 @@ class VoiceChatViewModel @Inject constructor(
                             if (generation != sessionGeneration) return@withContext
                             state = state.copy(connecting = false, connected = true, fallback = true,
                                 freeTier = false, error = context.getString(R.string.gateway_realtime_staged_note))
-                            startTicker()
+                            activateCall()
                         }
                         return@launch
                     }
@@ -335,7 +383,7 @@ class VoiceChatViewModel @Inject constructor(
                             freeTier = true,
                             error = null,
                         )
-                        startTicker()
+                        activateCall()
                     }
                     return@launch
                 }
@@ -371,7 +419,7 @@ class VoiceChatViewModel @Inject constructor(
                     session = created
                     pendingSession = null
                     state = state.copy(connecting = false, connected = true, fallback = false, freeTier = false)
-                    startTicker()
+                    activateCall()
                 }
             } catch (timeout: TimeoutCancellationException) {
                 // 建连超时是失败而不是用户取消：必须让用户看见，并落到兜底链路。
@@ -385,7 +433,7 @@ class VoiceChatViewModel @Inject constructor(
                         fallback = !openingGateway.enabled,
                         error = context.getString(R.string.voice_connect_timeout),
                     )
-                    if (openingGateway.enabled) sessionGateway = null else startTicker()
+                    if (openingGateway.enabled) sessionGateway = null else activateCall()
                 }
             } catch (cancelled: CancellationException) {
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
@@ -407,7 +455,7 @@ class VoiceChatViewModel @Inject constructor(
                         fallback = !openingGateway.enabled,
                         error = detail,
                     )
-                    if (openingGateway.enabled) sessionGateway = null else startTicker()
+                    if (openingGateway.enabled) sessionGateway = null else activateCall()
                 }
             } finally {
                 pendingSession?.close()
@@ -430,9 +478,8 @@ class VoiceChatViewModel @Inject constructor(
         stopCapture()
         clearExchange()
         stopTicker()
-        localJob?.cancel()
-        localJob = null
-        speechReader.stop()
+        cancelLocal()
+        cancelledReply.clear()
         if (userRequested) session?.hangUp() else session?.close()
         session = null
         player.cancel()
@@ -445,7 +492,6 @@ class VoiceChatViewModel @Inject constructor(
             partialUserText = "",
             durationSec = 0,
             error = if (userRequested) null else state.error,
-            amplitude = 0f,
             fallback = false,
             visionEyeEnabled = false,
         )
@@ -474,7 +520,20 @@ class VoiceChatViewModel @Inject constructor(
         current.updateAudio(speaker, state.speed)
     }
 
-    private fun startTicker() {
+    /** A failed redial still leaves the previous call available for review and saving. */
+    private fun activateCall() {
+        pressNumber = 0
+        reply = ""
+        history.clear()
+        transcriptSaved = false
+        finalSaveQueued = false
+        savedSnapshot = null
+        cancelledReply.clear()
+        lastRealtimeUserLogged = ""
+        state = state.copy(
+            turns = emptyList(), interruptedTurns = emptySet(), savedConversationId = null, savedTurnCount = 0,
+            transcriptSaveFailed = false, transcriptSaveConflict = false,
+        )
         stopTicker()
         tickerJob = viewModelScope.launch {
             while (currentCoroutineContext().isActive) {
@@ -491,45 +550,67 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     private fun clearExchange() {
+        timing = null
+        meter.value = 0f
+        lastOutputMeter = 0L
         recoveryJob?.cancel()
         recoveryJob = null
         recoveryTurn = 0
         readingRecovered = false
-        if (state.recovering) state = state.copy(recovering = false)
+        if (state.recovering) state = state.copy(recoveryStep = VoiceRecoveryStep.IDLE)
         responseTimer?.cancel()
         responseTimer = null
         exchange = null
     }
 
-    private fun commitVisibleAnswer() {
+    private fun commitVisibleAnswer(interrupted: Boolean = true) {
         // Retain the part already shown when a new press interrupts playback.
         val shown = state.partialAnswer.trim()
-        if (shown.isNotEmpty()) recordTurn(Role.ASSISTANT, shown)
+        if (shown.isNotEmpty()) recordTurn(Role.ASSISTANT, shown, interrupted)
     }
 
-    private fun beginExchange(current: VoiceSession, fromMic: Boolean): Boolean {
+    private fun cancelLocal() {
+        localRun++
+        localJob?.cancel()
+        localJob = null
+        if (speechReader.speaking.value == LOCAL_SPEAKER) speechReader.stop()
+    }
+
+    /** Stop audio and invalidate any pending jobs before another utterance can arrive. */
+    fun interruptAnswer(): Boolean {
+        if (!state.connected || state.holding) return false
+        if (state.canInterrupt) mark(Stage.INTERRUPTED)
+        if (exchange?.expectingOutput == true) cancelledReply.interrupt()
         commitVisibleAnswer()
-        val interrupted = exchange?.expectingOutput == true
-        clearExchange()
+        cancelLocal()
         player.cancel()
-        if (!current.cancelResponse()) {
+        clearExchange()
+        if (session?.cancelResponse() == false) {
             failTransport()
             return false
         }
-        exchange = VoiceReply(fromMic, interrupted)
         reply = ""
+        state = state.copy(speaking = false, waitingForAnswer = false, partialUserText = "", partialAnswer = "")
+        return true
+    }
+
+    private fun beginExchange(current: VoiceSession, fromMic: Boolean): Boolean {
+        if (current !== session || !interruptAnswer()) return false
+        exchange = cancelledReply.start(fromMic)
         lastRealtimeUserLogged = ""
         state = state.copy(
             holding = fromMic, micReady = false, speaking = false, waitingForAnswer = !fromMic,
-            partialUserText = "", amplitude = 0f, error = null,
+            partialUserText = "", error = null,
         )
         return true
     }
 
     fun pressStart(): Boolean {
+        val start = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         val current = session ?: return false
         if (micTurn != null || !current.active() || sessionGateway != settingsRepository.observeGateway().value) return false
         if (!beginExchange(current, fromMic = true)) return false
+        if (BuildConfig.DEBUG) timing = VoiceTurnTiming(++pressNumber, start)
         player.hold()
         startCapture(current)
         return true
@@ -537,6 +618,7 @@ class VoiceChatViewModel @Inject constructor(
 
     fun cancelHold() {
         if (micTurn == null) return
+        mark(Stage.CANCELLED)
         val end = stopCapture()
         player.cancel()
         clearExchange()
@@ -546,17 +628,19 @@ class VoiceChatViewModel @Inject constructor(
         }
         state = state.copy(
             holding = false, micReady = false, speaking = false,
-            waitingForAnswer = false, partialUserText = "", amplitude = 0f,
+            waitingForAnswer = false, partialUserText = "",
         )
     }
 
     fun pressEnd() {
         if (micTurn == null) return
+        mark(Stage.RELEASED)
         if (BuildConfig.DEBUG) Log.d("LumoVoice", "press released")
         // The full-duplex provider can decide that the question ended before
         // the finger is lifted. Mute then, without submitting the same speech twice.
         val end = stopCapture(submit = exchange?.answered != true)
-        state = state.copy(holding = false, micReady = false, amplitude = 0f)
+        meter.value = 0f
+        state = state.copy(holding = false, micReady = false)
         when (end) {
             MicrophoneTurn.End.SUBMITTED, MicrophoneTurn.End.CANCELLED -> {
                 val turn = exchange ?: return
@@ -567,6 +651,7 @@ class VoiceChatViewModel @Inject constructor(
                 if (turn.expectingOutput) waitForResponse() else finishAnswer(final = !turn.open)
             }
             MicrophoneTurn.End.EMPTY -> {
+                mark(Stage.EMPTY_INPUT)
                 player.cancel()
                 clearExchange()
                 state = state.copy(error = context.getString(R.string.voice_press_longer))
@@ -593,10 +678,13 @@ class VoiceChatViewModel @Inject constructor(
                     failTransport()
                     return@launch
                 }
-                exchange = null
+                mark(Stage.TIMED_OUT)
+                cancelledReply.interrupt()
+                commitVisibleAnswer()
+                clearExchange()
                 player.cancel()
                 state = state.copy(
-                    waitingForAnswer = false, speaking = false, partialUserText = "", amplitude = 0f,
+                    waitingForAnswer = false, speaking = false, partialUserText = "",
                     error = context.getString(R.string.voice_reply_timeout),
                 )
                 return@launch
@@ -612,7 +700,7 @@ class VoiceChatViewModel @Inject constructor(
     /** Returns false when no message was sent, so the UI can preserve the draft. */
     fun sendText(text: String): Boolean {
         val content = text.trim()
-        if (content.isEmpty()) return false
+        if (content.isEmpty() || micTurn != null || state.holding) return false
         if (!state.connected || sessionGateway != settingsRepository.observeGateway().value) {
             state = state.copy(error = context.getString(R.string.voice_need_start))
             return false
@@ -623,12 +711,10 @@ class VoiceChatViewModel @Inject constructor(
                 state = state.copy(error = context.getString(R.string.vision_frame_failed))
                 return false // Never silently send a text-only question when vision was requested.
             }
-            sendLocal(content, frameDataUrl = frame)
-            return true
+            return sendLocal(content, frameDataUrl = frame)
         }
         if (state.fallback) {
-            sendLocal(content, frameDataUrl = null)
-            return true
+            return sendLocal(content, frameDataUrl = null)
         }
         val current = session
         if (current == null || !current.active()) {
@@ -666,9 +752,7 @@ class VoiceChatViewModel @Inject constructor(
                 }
                 val preferences = settingsRepository.speech()
                 if (SpeechRouter.asr(preferences) == SpeechRouter.AsrRoute.FREE) {
-                    state = state.copy(partialUserText = context.getString(R.string.free_asr_checking))
                     val text = freeRecognizer.transcribe(wav, "zh")
-                    state = state.copy(partialUserText = "")
                     if (generation == sessionGeneration && speechGateway.isCurrent(openingGateway)) onSuccess(text)
                     return@launch
                 }
@@ -681,7 +765,6 @@ class VoiceChatViewModel @Inject constructor(
                     onFailure(context.getString(R.string.asr_key_missing))
                     return@launch
                 }
-                state = state.copy(partialUserText = context.getString(R.string.recognizing))
                 val text = speechRecognizer.transcribe(
                     apiKey = apiKey,
                     wav = wav,
@@ -730,10 +813,13 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     /** 兜底 / 语光灵瞳链路：文本（+可选相机画面帧） → 对话/视觉模型 → 边生成边朗读。 */
-    private fun sendLocal(content: String, frameDataUrl: String?) {
-        commitVisibleAnswer()
-        localJob?.cancel()
-        speechReader.stop()
+    private fun isCurrentLocal(runId: Long, gateway: GatewayConfig): Boolean =
+        runId == localRun && state.connected && speechGateway.isCurrent(gateway)
+
+    private fun sendLocal(content: String, frameDataUrl: String?): Boolean {
+        if (!interruptAnswer()) return false
+        val runId = localRun
+        val gateway = sessionGateway ?: return false
         recordTurn(Role.USER, content)
         history += WireMessage(Role.USER, content)
         while (history.size > HISTORY_LIMIT) history.removeAt(0)
@@ -741,6 +827,7 @@ class VoiceChatViewModel @Inject constructor(
             partialUserText = "",
             error = null,
             speaking = false,
+            waitingForAnswer = true,
         )
         reply = ""
         val requestMessages = buildList {
@@ -759,10 +846,10 @@ class VoiceChatViewModel @Inject constructor(
             var failed = false
             val streamSpeaker = speechReader.beginStreaming(
                 scope = viewModelScope,
-                key = "voice-chat",
+                key = LOCAL_SPEAKER,
                 lang = if (isEnglishLocale()) "en" else "zh",
             ) { failure ->
-                state = state.copy(error = failure.message, speaking = false)
+                if (isCurrentLocal(runId, gateway)) state = state.copy(error = failure.message, speaking = false)
             }
             try {
                 val (provider, model, config) = if (frameDataUrl != null) {
@@ -791,7 +878,7 @@ class VoiceChatViewModel @Inject constructor(
                     frameDataUrl != null -> freeVisionChain.filter { it != model }
                     else -> freeFallbackChain.filter { it != model }
                 }
-                var fed = 0
+                if (!isCurrentLocal(runId, gateway)) return@launch
                 llm.stream(
                     apiKey = config.apiKey,
                     baseUrl = config.baseUrl,
@@ -802,19 +889,22 @@ class VoiceChatViewModel @Inject constructor(
                         maxOutputTokens = 1_024,
                     ),
                 ).catch { error ->
+                    if (!isCurrentLocal(runId, gateway)) return@catch
                     failed = true
                     state = state.copy(
                         error = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.voice_failed),
                     )
                 }.collect { event ->
+                    if (!isCurrentLocal(runId, gateway)) throw CancellationException("Voice question changed")
                     when (event) {
                         is StreamEvent.Delta -> {
+                            if (event.text.isEmpty()) return@collect
                             reply += event.text
-                            state = state.copy(partialAnswer = reply, speaking = true)
-                            if (reply.length > fed) {
-                                streamSpeaker.push(reply.substring(fed))
-                                fed = reply.length
-                            }
+                            state = state.copy(
+                                partialAnswer = reply, waitingForAnswer = false,
+                                speaking = speechReader.speaking.value == LOCAL_SPEAKER,
+                            )
+                            streamSpeaker.push(event.text)
                         }
                         is StreamEvent.Failed -> {
                             failed = true
@@ -823,26 +913,35 @@ class VoiceChatViewModel @Inject constructor(
                         else -> Unit
                     }
                 }
+                if (!isCurrentLocal(runId, gateway)) return@launch
                 if (!failed && reply.isNotBlank()) {
                     recordTurn(Role.ASSISTANT, reply)
                     history += WireMessage(Role.ASSISTANT, reply)
                     while (history.size > HISTORY_LIMIT) history.removeAt(0)
                     streamSpeaker.finish()
+                    speechReader.speaking.first { it != LOCAL_SPEAKER }
                 } else {
+                    commitVisibleAnswer()
                     streamSpeaker.cancel()
-                    state = state.copy(speaking = false)
+                    if (!failed) state = state.copy(error = context.getString(R.string.voice_no_answer))
                 }
             } catch (cancelled: CancellationException) {
                 streamSpeaker.cancel()
                 throw cancelled
             } catch (error: Exception) {
                 streamSpeaker.cancel()
+                if (!isCurrentLocal(runId, gateway)) return@launch
+                commitVisibleAnswer()
                 state = state.copy(
                     error = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.voice_failed),
                     speaking = false,
                 )
+            } finally {
+                if (isCurrentLocal(runId, gateway)) state = state.copy(speaking = false, waitingForAnswer = false)
+                else streamSpeaker.cancel()
             }
         }
+        return true
     }
 
     private fun dispatchVoiceEvent(generation: Int, event: VoiceChatEvent) {
@@ -870,8 +969,9 @@ class VoiceChatViewModel @Inject constructor(
         if (state.holding) return
         // The text tail may follow output_audio.done. Keep it in one bubble
         // until response.done, a new question, or a hang-up commits it.
-        if (final) commitVisibleAnswer()
-        state = state.copy(speaking = player.playing, waitingForAnswer = false, amplitude = 0f)
+        if (final) commitVisibleAnswer(interrupted = false)
+        meter.value = 0f
+        state = state.copy(speaking = player.playing, waitingForAnswer = false)
     }
 
     private fun requestRecovery(): Boolean {
@@ -879,8 +979,10 @@ class VoiceChatViewModel @Inject constructor(
         if (!state.recoveryEnabled || !current.canRecover || state.holding || state.visionEyeEnabled ||
             state.fallback || sessionGateway != settingsRepository.observeGateway().value) return false
         val id = current.recoverOnce() ?: return false
+        mark(Stage.RECOVERY_REQUESTED)
         recoveryTurn = id
-        state = state.copy(recovering = true, waitingForAnswer = true, partialUserText = "", error = null)
+        state = state.copy(recoveryStep = VoiceRecoveryStep.TRANSCRIBING, waitingForAnswer = true,
+            partialUserText = "", error = null)
         recoveryJob = viewModelScope.launch {
             delay(8_500)
             if (recoveryTurn == id && session === current) failRecovery()
@@ -889,9 +991,10 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     private fun failRecovery() {
+        mark(Stage.RECOVERY_FAILED)
         recoveryTurn = 0
         state = state.copy(
-            recovering = false, waitingForAnswer = false, partialUserText = "",
+            recoveryStep = VoiceRecoveryStep.IDLE, waitingForAnswer = false, partialUserText = "",
             error = context.getString(R.string.voice_no_speech),
         )
     }
@@ -903,14 +1006,12 @@ class VoiceChatViewModel @Inject constructor(
         val route = sessionGateway ?: return failRecovery()
         val original = exchange ?: return failRecovery()
         if (!route.speechReady || !current.active() || !speechGateway.isCurrent(route)) return failRecovery()
-        val prompt = currentPersonaPrompt() + if (isEnglishLocale()) {
-            " Answer conversationally in one or two concise sentences without Markdown."
-        } else {
-            " 用一两句简短的口语直接回答最后一个问题，不用 Markdown。"
-        }
+        state = state.copy(recoveryStep = VoiceRecoveryStep.ANSWERING)
+        mark(Stage.RECOVERY_TEXT)
+        val messages = voiceRecoveryMessages(
+            currentPersonaPrompt(), isEnglishLocale(), transcript, state.interruptedTurns, question,
+        )
         recordTurn(Role.USER, question)
-        val messages = listOf(WireMessage(Role.SYSTEM, prompt)) +
-            transcript.takeLast(7).map { (role, text) -> WireMessage(role, text.take(800)) }
         val valid = { exchange === original && session === current && current.active() &&
             speechGateway.isCurrent(route) && state.connected && state.recovering }
         recoveryJob = viewModelScope.launch {
@@ -934,6 +1035,7 @@ class VoiceChatViewModel @Inject constructor(
                         check(valid())
                         when (delta) {
                             is StreamEvent.Delta -> {
+                                if (delta.text.isNotBlank() && BuildConfig.DEBUG) mark(Stage.RECOVERY_FIRST_TOKEN)
                                 output.append(delta.text)
                                 check(output.length <= 4096)
                                 state = state.copy(partialAnswer = output.toString())
@@ -949,9 +1051,10 @@ class VoiceChatViewModel @Inject constructor(
                 recordTurn(Role.ASSISTANT, answer)
                 readingRecovered = true
                 reply = ""
-                exchange = VoiceReply(microphone = false, interrupted = false).also { it.acceptText() }
-                state = state.copy(recovering = false, waitingForAnswer = false)
+                exchange = VoiceReply(microphone = false, interrupted = false)
+                state = state.copy(recoveryStep = VoiceRecoveryStep.PREPARING_AUDIO, waitingForAnswer = true)
                 if (!current.sendText(answer)) failTransport() else {
+                    mark(Stage.RECOVERY_SUBMITTED)
                     if (BuildConfig.DEBUG) Log.d("LumoVoice", "recovery answer sent")
                     waitForResponse()
                 }
@@ -966,22 +1069,27 @@ class VoiceChatViewModel @Inject constructor(
     }
 
     private fun recoveryAnswerFailed() {
+        mark(Stage.RECOVERY_FAILED)
         state = state.copy(
-            recovering = false, waitingForAnswer = false, partialAnswer = "",
+            recoveryStep = VoiceRecoveryStep.IDLE, waitingForAnswer = false, partialAnswer = "",
             error = context.getString(R.string.voice_recovery_failed),
         )
     }
 
     private fun finishExchange(turn: VoiceReply) {
         val outcome = turn.finish() ?: return
+        if (outcome != VoiceReply.Outcome.COMPLETE && !readingRecovered) mark(Stage.EMPTY_REPLY)
         session?.responseEnded()
         responseTimer?.cancel()
         finishAnswer(final = true)
         if (outcome == VoiceReply.Outcome.NO_SPEECH && turn.microphone && requestRecovery()) return
+        if (readingRecovered) state = state.copy(recoveryStep = VoiceRecoveryStep.IDLE)
         val message = when (outcome) {
             VoiceReply.Outcome.COMPLETE -> state.error
             VoiceReply.Outcome.NO_SPEECH -> context.getString(R.string.voice_no_speech)
-            VoiceReply.Outcome.NO_ANSWER -> context.getString(R.string.voice_no_answer)
+            VoiceReply.Outcome.NO_ANSWER -> context.getString(
+                if (readingRecovered) R.string.voice_output_failed else R.string.voice_no_answer,
+            )
         }
         if (!state.holding) state = state.copy(error = message, partialUserText = "")
     }
@@ -994,12 +1102,14 @@ class VoiceChatViewModel @Inject constructor(
                 if (recoveryTurn == 0 || event.turn != recoveryTurn || !state.recovering) return
                 recoveryTurn = 0
                 recoveryJob?.cancel()
-                if (event.text.isEmpty()) failRecovery() else answerRecovered(event.text)
+                if (event.text.isBlank()) failRecovery() else answerRecovered(event.text.trim())
             }
             VoiceChatEvent.RecognitionStarted -> turn?.recognitionStarted()
-            VoiceChatEvent.ResponseCancelled -> turn?.cancellationReceived()
+            VoiceChatEvent.ResponseCancelled -> if (turn == null) cancelledReply.cancellationReceived()
+                else turn.cancellationReceived()
             VoiceChatEvent.AudioCommitted -> {
                 if (!commits.acknowledge(turn)) return
+                mark(Stage.COMMITTED)
                 if (turn?.pendingEmptyEnd == true) {
                     viewModelScope.launch {
                         delay(EMPTY_REPLY_GRACE_MS)
@@ -1011,33 +1121,42 @@ class VoiceChatViewModel @Inject constructor(
                 if (turn?.open != true || !turn.microphone) return
                 val spoken = event.text.ifBlank { state.partialUserText }.trim()
                 if (!turn.transcript(spoken, event.final)) return
+                if (event.final) mark(Stage.RECOGNIZED)
                 lastProgress = SystemClock.elapsedRealtime()
                 state = state.copy(partialUserText = spoken)
                 if (event.final) publishTranscript(turn)
             }
             is VoiceChatEvent.AssistantText -> {
                 if (readingRecovered || turn?.acceptText() != true) return
+                if (reply.isEmpty()) mark(Stage.TEXT_IN)
                 lastProgress = SystemClock.elapsedRealtime()
                 reply += event.text
                 if (!state.holding) showReply()
             }
             is VoiceChatEvent.Audio -> {
                 if (turn?.acceptAudio() != true) return
+                if (!player.playing) mark(Stage.AUDIO_IN)
                 lastProgress = SystemClock.elapsedRealtime()
                 player.write(event.pcm)
                 if (!state.holding) {
-                    state = state.copy(speaking = player.playing, waitingForAnswer = false,
-                        amplitude = if (player.playing) levelOf(event.pcm) else 0f)
+                    if (state.speaking != player.playing || state.waitingForAnswer || state.recovering) {
+                        state = state.copy(speaking = player.playing, waitingForAnswer = false,
+                            recoveryStep = VoiceRecoveryStep.IDLE)
+                    }
+                    if (player.playing && lastProgress - lastOutputMeter >= 80) {
+                        lastOutputMeter = lastProgress
+                        meter.value = levelOf(event.pcm)
+                    }
                 }
             }
             VoiceChatEvent.AssistantAudioDone -> if (turn?.endAudio() == true) {
                 responseTimer?.cancel()
                 finishAnswer(final = false)
             }
-            VoiceChatEvent.ResponseDone -> if (turn != null) finishExchange(turn)
+            VoiceChatEvent.ResponseDone -> if (turn != null) finishExchange(turn) else cancelledReply.clear()
             VoiceChatEvent.Ended -> stopSession()
             is VoiceChatEvent.Recoverable -> {
-                if (state.holding || turn?.acceptsEvents == false) return
+                if (state.holding || turn?.acceptsEvents != true) return
                 session?.responseEnded()
                 player.cancel()
                 clearExchange()
@@ -1079,7 +1198,13 @@ class VoiceChatViewModel @Inject constructor(
                     microphone.capture(turn) { level ->
                         // Do not make the 20 ms recording loop wait on rendering.
                         launch(Dispatchers.Main.immediate) {
-                            if (micTurn === turn) state = state.copy(micReady = true, amplitude = level)
+                            if (micTurn === turn) {
+                                if (!state.micReady) {
+                                    mark(Stage.MIC_READY)
+                                    state = state.copy(micReady = true)
+                                }
+                                meter.value = level
+                            }
                         }
                     }
                 }
@@ -1095,7 +1220,7 @@ class VoiceChatViewModel @Inject constructor(
                     if (turn.finish(submit = false) == MicrophoneTurn.End.FAILED) {
                         failTransport()
                     } else {
-                        state = state.copy(holding = false, micReady = false, amplitude = 0f, waitingForAnswer = false,
+                        state = state.copy(holding = false, micReady = false, waitingForAnswer = false,
                             error = context.getString(R.string.mic_unavailable))
                     }
                 }
@@ -1114,20 +1239,21 @@ class VoiceChatViewModel @Inject constructor(
     private fun levelOf(pcm: ByteArray): Float = (rmsPcm16(pcm) / 6000f).coerceIn(0f, 1f)
 
     override fun onCleared() {
+        dismissReply()
         sessionGeneration++
         connectJob?.cancel()
         connectJob = null
         stopCapture()
         clearExchange()
         stopTicker()
-        localJob?.cancel()
-        speechReader.stop()
+        cancelLocal()
         session?.close()
         session = null
         player.cancel()
     }
 
     private companion object {
+        const val LOCAL_SPEAKER = "voice-chat"
         const val EMPTY_REPLY_GRACE_MS = 1_500L
         const val RESPONSE_IDLE_MS = 15_000L
         const val HISTORY_LIMIT = 12

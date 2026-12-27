@@ -1,5 +1,7 @@
 # 语光 Lumo · 有趣功能提案（2026-11）
 
+> 本文保留早期提案。1.5 已落地的批量管理、按段追问、双语接话及单句出示，见[使用说明](Lumo-1.5-批量管理与双语接话.md)。
+
 > English abstract: a code-grounded feature slate for Lumo, an offline-first Android AI assistant. Each item lists user value, effort, risk and the exact modules it touches; the v1.2 batch shipped in this repository is marked ✅.
 
 ## 一、现状：已经有什么

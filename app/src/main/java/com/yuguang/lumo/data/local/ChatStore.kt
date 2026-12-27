@@ -1,5 +1,6 @@
 package com.yuguang.lumo.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -28,6 +29,9 @@ data class ConversationEntity(
      * 会话历史按 leaf 沿 parentId 回溯，切分支只改这一列。
      */
     val leafMessageId: Long = 0,
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    /** 仅用户明确永久删除才清理。还原时保留原先的归档和置顶状态。 */
+    @ColumnInfo(defaultValue = "0") val trashedAt: Long = 0L,
 )
 
 @Entity(
@@ -40,7 +44,7 @@ data class ConversationEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("conversationId"), Index("parentId")],
+    indices = [Index("conversationId"), Index("parentId"), Index(value = ["conversationId", "createdAt", "id"])],
 )
 data class MessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -73,7 +77,7 @@ data class MessageEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("messageId"), Index("conversationId")],
+    indices = [Index("messageId"), Index("conversationId"), Index("localPath")],
 )
 data class AttachmentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -99,31 +103,82 @@ data class ConversationSummaryRow(
     val preview: String?,
     /** 会话累计 token；上游没给 usage 时为 0，界面不显示。 */
     val totalTokens: Int,
+    val archived: Boolean,
+    val trashedAt: Long,
+    val hasAttachments: Boolean,
+)
+
+data class LibraryRow(
+    val id: Long,
+    val title: String,
+    val provider: String,
+    val model: String,
+    val updatedAt: Long,
+    val pinned: Boolean,
+    val archived: Boolean,
+    val trashedAt: Long,
+    val hasAttachments: Boolean,
+    val preview: String?,
+)
+
+data class ConversationStamp(
+    val id: Long,
+    val title: String,
+    val archived: Boolean,
+    val pinned: Boolean,
+    val trashedAt: Long,
+    val updatedAt: Long,
+    val hasMessages: Boolean,
+    val streaming: Boolean,
 )
 
 @Dao
 interface ConversationDao {
-    @Query("SELECT * FROM conversations ORDER BY pinned DESC, updatedAt DESC")
+    @Query("SELECT * FROM conversations WHERE trashedAt = 0 ORDER BY pinned DESC, updatedAt DESC")
     fun observeAll(): Flow<List<ConversationEntity>>
 
-    @Query("SELECT * FROM conversations WHERE id = :id")
+    @Query("SELECT * FROM conversations WHERE id = :id AND trashedAt = 0")
     fun observe(id: Long): Flow<ConversationEntity?>
 
-    @Query("SELECT * FROM conversations WHERE id = :id")
+    @Query("SELECT * FROM conversations WHERE id = :id AND trashedAt = 0")
     suspend fun get(id: Long): ConversationEntity?
 
     /** 列表页：会话 + 最后一条消息预览 + 累计 token，置顶优先。 */
     @Query(
         "SELECT c.id AS id, c.title AS title, c.provider AS provider, c.model AS model, " +
             "c.systemPrompt AS systemPrompt, c.updatedAt AS updatedAt, c.pinned AS pinned, " +
-            "c.thinking AS thinking, " +
-            "(SELECT m.content FROM messages m WHERE m.conversationId = c.id " +
+            "c.thinking AS thinking, c.archived AS archived, c.trashedAt AS trashedAt, " +
+            "EXISTS(SELECT 1 FROM message_attachments a WHERE a.conversationId = c.id) AS hasAttachments, " +
+            "(SELECT substr(m.content, 1, 192) FROM messages m WHERE m.conversationId = c.id " +
             "ORDER BY m.createdAt DESC, m.id DESC LIMIT 1) AS preview, " +
             "(SELECT COALESCE(SUM(m2.promptTokens + m2.completionTokens), 0) FROM messages m2 " +
             "WHERE m2.conversationId = c.id) AS totalTokens " +
-            "FROM conversations c ORDER BY c.pinned DESC, c.updatedAt DESC",
+            "FROM conversations c WHERE (:includeTrash OR c.trashedAt = 0) ORDER BY c.pinned DESC, c.updatedAt DESC, c.id DESC",
     )
-    fun observeSummaries(): Flow<List<ConversationSummaryRow>>
+    fun observeSummaries(includeTrash: Boolean = false): Flow<List<ConversationSummaryRow>>
+
+    /** Home does not render a system prompt or aggregate usage. Load only the visible fields. */
+    @Query(
+        """
+        SELECT c.id AS id, c.title AS title, c.provider AS provider, c.model AS model,
+               c.updatedAt AS updatedAt, c.pinned AS pinned, c.archived AS archived, c.trashedAt AS trashedAt,
+               c.id IN (SELECT a.conversationId FROM message_attachments a) AS hasAttachments,
+               (SELECT substr(m.content, 1, 192) FROM messages m WHERE m.conversationId = c.id
+                ORDER BY m.createdAt DESC, m.id DESC LIMIT 1) AS preview
+        FROM conversations c ORDER BY c.pinned DESC, c.updatedAt DESC, c.id DESC
+        """,
+    )
+    fun observeLibraryRows(): Flow<List<LibraryRow>>
+
+    /** Reuse only the ephemeral, untouched placeholder created by this process. */
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=:id AND c.title='' " +
+            "AND c.trashedAt=0 AND c.archived=0 AND c.pinned=0 AND c.thinking=0 AND c.leafMessageId=0 " +
+            "AND c.provider=:provider AND c.model=:model AND c.systemPrompt=:prompt " +
+            "AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.conversationId=c.id) " +
+            "AND NOT EXISTS(SELECT 1 FROM message_attachments a WHERE a.conversationId=c.id))",
+    )
+    suspend fun isBlankPlaceholder(id: Long, provider: String, model: String, prompt: String): Boolean
 
     @Query("UPDATE conversations SET pinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: Long, pinned: Boolean)
@@ -150,8 +205,39 @@ interface ConversationDao {
     @Query("UPDATE conversations SET title = :title WHERE id = :id")
     suspend fun rename(id: Long, title: String)
 
-    /** 导出备份时按时间顺序取全部会话。 */
-    @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
+    @Query(
+        "SELECT id, title, archived, pinned, trashedAt, updatedAt, " +
+            "EXISTS(SELECT 1 FROM messages m WHERE m.conversationId = conversations.id) AS hasMessages, " +
+            "EXISTS(SELECT 1 FROM messages s WHERE s.conversationId = conversations.id AND s.status = 'STREAMING') AS streaming " +
+            "FROM conversations WHERE id IN (:ids)",
+    )
+    suspend fun selectionState(ids: List<Long>): List<ConversationStamp>
+
+    // 整理时按会话去重，不能拿首页最多 60 条的消息预览当作全部匹配项。
+    @Query(
+        "SELECT c.id FROM conversations c WHERE (:trash OR c.archived = :archived) AND (c.trashedAt > 0) = :trash " +
+            "AND EXISTS (SELECT 1 FROM messages m WHERE m.conversationId=c.id " +
+            "AND m.content LIKE :pattern ESCAPE '!')",
+    )
+    suspend fun containingMessages(pattern: String, archived: Boolean, trash: Boolean): List<Long>
+
+    @Query("UPDATE conversations SET archived = :value WHERE id IN (:ids) AND trashedAt = 0")
+    suspend fun archiveAll(ids: List<Long>, value: Boolean): Int
+
+    @Query("UPDATE conversations SET pinned = :value WHERE id IN (:ids) AND trashedAt = 0")
+    suspend fun pinAll(ids: List<Long>, value: Boolean): Int
+
+    @Query("UPDATE conversations SET trashedAt = :now WHERE id IN (:ids) AND trashedAt = 0")
+    suspend fun trash(ids: List<Long>, now: Long): Int
+
+    @Query("UPDATE conversations SET trashedAt = 0 WHERE id IN (:ids) AND trashedAt > 0")
+    suspend fun restore(ids: List<Long>): Int
+
+    @Query("DELETE FROM conversations WHERE id IN (:ids) AND trashedAt > 0")
+    suspend fun purgeTrash(ids: List<Long>): Int
+
+    /** 备份保留归档，不导出最近删除。 */
+    @Query("SELECT * FROM conversations WHERE trashedAt = 0 ORDER BY updatedAt DESC")
     suspend fun all(): List<ConversationEntity>
 
     @Insert
@@ -232,6 +318,12 @@ interface MessageDao {
 
 @Dao
 interface AttachmentDao {
+    @Query("SELECT DISTINCT localPath FROM message_attachments WHERE conversationId IN (:ids)")
+    suspend fun pathsForConversations(ids: List<Long>): List<String>
+
+    @Query("SELECT DISTINCT localPath FROM message_attachments WHERE localPath IN (:paths)")
+    suspend fun referencedPaths(paths: List<String>): List<String>
+
     @Query("SELECT * FROM message_attachments WHERE conversationId = :conversationId ORDER BY sortOrder ASC, id ASC")
     fun observeForConversation(conversationId: Long): Flow<List<AttachmentEntity>>
 

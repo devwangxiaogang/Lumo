@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.yuguang.lumo.R
 import com.yuguang.lumo.data.ArtifactStageBus
 import com.yuguang.lumo.data.ChatExporter
+import com.yuguang.lumo.data.FocusedTextGenerator
 import com.yuguang.lumo.data.LiveArtifactDraft
 import com.yuguang.lumo.data.SpeechReader
 import com.yuguang.lumo.data.SpeechSplitter
@@ -23,8 +24,6 @@ import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.artifact.ExtractedArtifact
 import com.yuguang.lumo.domain.mcp.ToolApprovalDecision
 import com.yuguang.lumo.domain.mcp.ToolApprovalRequest
-import com.yuguang.lumo.domain.model.BranchIndex
-import com.yuguang.lumo.domain.model.BranchPath
 import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.Conversation
 import com.yuguang.lumo.domain.model.ImageGenerationRoute
@@ -35,17 +34,24 @@ import com.yuguang.lumo.domain.model.Role
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -113,6 +119,7 @@ class ChatViewModel @Inject constructor(
     private val artifactRepository: ArtifactRepository,
     private val artifactStageBus: ArtifactStageBus,
     private val toolApprovalBus: ToolApprovalBus,
+    private val focusedTextGenerator: FocusedTextGenerator,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val conversationId: Long = savedStateHandle.get<Long>("id")
@@ -138,6 +145,22 @@ class ChatViewModel @Inject constructor(
 
     private val navFlow = MutableSharedFlow<ChatNav>(extraBufferCapacity = 4)
     val nav = navFlow.asSharedFlow()
+
+    // Only an acknowledged action from this screen should re-enable tail following.
+    private val sentFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val sent = sentFlow.asSharedFlow()
+
+    private val question = MutableStateFlow<ReadingSession?>(null)
+    internal val reading: StateFlow<ReadingSession?> = question
+    private val retained = MutableStateFlow<Map<Long, List<ReadingNote>>>(emptyMap())
+    internal val readingNotes: StateFlow<Map<Long, List<ReadingNote>>> = retained
+    private var questionJob: Job? = null
+    internal val memberRevision = focusedTextGenerator.sessionRevision
+    private val openingSession = memberRevision.value
+    private val replySource = MutableStateFlow<ReadingSource?>(null)
+    internal val replying: StateFlow<ReadingSource?> = replySource
+    private val editDraft = MutableStateFlow<BranchDraft?>(null)
+    internal val editing: StateFlow<BranchDraft?> = editDraft
 
     private val focusFlow = MutableStateFlow(savedStateHandle.get<Long>("focus") ?: 0L)
     val searchFocus: StateFlow<Long> = focusFlow
@@ -181,14 +204,26 @@ class ChatViewModel @Inject constructor(
     private var fedContent = ""
     private var streamClosed = false
 
+    // Project the active branch once for both the UI and streaming reader. Keystrokes,
+    // speech progress and picker updates must not rebuild the entire conversation.
+    private val timeline = flow {
+        val projection = ChatPathProjection()
+        combine(conversationFlow, repository.observeMessages(conversationId)) { conversation, all ->
+            conversation to projection.project(all, conversation?.leafMessageId ?: 0L)
+        }.collect { emit(it) }
+    }.flowOn(Dispatchers.Default).shareIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0),
+        replay = 1,
+    )
+
     private val core = combine(
-        conversationFlow,
-        repository.observeMessages(conversationId),
+        timeline,
         repository.isGenerating(conversationId),
         input,
         pendingImages,
-    ) { conversation, messages, generating, text, images ->
-        CoreSlice(conversation, messages, generating, text, images)
+    ) { (conversation, path), generating, text, images ->
+        CoreSlice(conversation, path, generating, text, images)
     }
 
     val state: StateFlow<ChatUiState> = combine(
@@ -199,14 +234,9 @@ class ChatViewModel @Inject constructor(
         autoReadFlow,
     ) { slice, drawing, speaking, catalog, autoRead ->
         val speakingId = speaking?.removePrefix("chat:")?.toLongOrNull()
-        // 只显示激活分支：叶子 0（老会话）时 resolvePath 退回全量，与 1.2 行为一致。
-        val active = BranchPath.resolvePath(
-            slice.messages,
-            slice.conversation?.leafMessageId ?: 0L,
-        )
         ChatUiState(
             conversation = slice.conversation,
-            messages = active,
+            messages = slice.path.messages,
             input = slice.input,
             pendingImages = slice.images,
             drawMode = drawing,
@@ -214,7 +244,7 @@ class ChatViewModel @Inject constructor(
             speakingId = speakingId,
             catalog = catalog,
             autoRead = autoRead,
-            branches = branchEntries(active, slice.messages),
+            branches = slice.path.branches,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
@@ -260,29 +290,9 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 给激活路径里的消息算兄弟切换器数据；全量消息参与统计，切走的分支也算候选。
-     *
-     * 两种分支都要能看见：
-     * - 助手消息重试 → 同一用户消息下多条助手回复；
-     * - 用户消息「编辑并分支」→ 同一父节点下多条用户消息（根节点也适用）。
-     *
-     * 但 1.2 及更早的备份导入后整段对话 parentId 都是 0，那时它们不是「分支」而是同一条链，
-     * 因此只有当库里真的存在父子关系时才承认根节点上的兄弟是一个分支。
-     *
-     * 实现在 [BranchIndex.entries]：一次分组代替「每条消息各扫一遍全量」，
-     * 结果与旧的逐条 siblings 调用逐字段一致（BranchIndexTest 用 golden 守着）。
-     */
-    private fun branchEntries(
-        active: List<ChatMessage>,
-        all: List<ChatMessage>,
-    ): Map<Long, BranchEntry> = BranchIndex.entries(active, all).mapValues { (_, entry) ->
-        BranchEntry(entry.ids, entry.index)
-    }
-
     private data class CoreSlice(
         val conversation: Conversation?,
-        val messages: List<ChatMessage>,
+        val path: ChatPath,
         val generating: Boolean,
         val input: String,
         val images: List<Uri>,
@@ -303,9 +313,55 @@ class ChatViewModel @Inject constructor(
         // 边生成边朗读：从已经合并了流式覆盖的消息流里取激活分支尾部增量。
         // 必须按 leaf 过滤，否则切到旧分支时会把另一条分支的回复读出来。
         viewModelScope.launch {
-            combine(conversationFlow, repository.observeMessages(conversationId)) { conversation, messages ->
-                BranchPath.resolvePath(messages, conversation?.leafMessageId ?: 0L)
-            }.collect { messages -> feedStreamingRead(messages.lastOrNull()) }
+            autoReadFlow.flatMapLatest { enabled ->
+                if (enabled) timeline else emptyFlow()
+            }.collect { (_, path) -> feedStreamingRead(path.messages.lastOrNull()) }
+        }
+        viewModelScope.launch {
+            // A screen with neither an active question nor a note should release its
+            // message stream when it leaves the foreground and auto-read is off.
+            combine(question, retained, replySource, editDraft) { session, notes, reply, edit ->
+                session != null || notes.isNotEmpty() || reply != null || edit != null
+            }.distinctUntilChanged().flatMapLatest { needed ->
+                if (!needed) emptyFlow() else combine(
+                    timeline,
+                    settingsRepository.observeGateway(),
+                    memberRevision,
+                ) { (conversation, path), gateway, account ->
+                    Triple(conversation, path.messages, gateway.revision to account)
+                }
+            }.collect { (conversation, messages, route) ->
+                fun matches(selected: ReadingSource) =
+                    selected.matches(conversation, messages, route.first, route.second)
+                val session = question.value
+                if (session != null && !matches(session.source)) {
+                    closeReading()
+                    errorsFlow.tryEmit(context.getString(R.string.chat_question_unavailable))
+                }
+                if (replySource.value?.let(::matches) == false) dismissReply()
+                if (editDraft.value?.source?.let(::matches) == false) editDraft.value = null
+                if (retained.value.isNotEmpty()) {
+                    retained.update { notes ->
+                        notes.filterValues { matches(it.first().source) }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            var previous = openingSession
+            memberRevision.collect { session ->
+                if (previous != session) {
+                    previous = session
+                    closeReading()
+                    retained.value = emptyMap()
+                    editDraft.value = null
+                    dismissReply()
+                    input.value = ""
+                    pendingImages.value = emptyList()
+                    drawMode.value = false
+                    cancelStreamingRead()
+                }
+            }
         }
         viewModelScope.launch {
             var lastProvider: ProviderId? = null
@@ -319,13 +375,148 @@ class ChatViewModel @Inject constructor(
         // 分享进来的内容：预填到输入框与附图区，不自动发送。
         viewModelScope.launch {
             val draft = repository.takeDraft(conversationId) ?: return@launch
-            if (draft.text.isNotBlank()) input.value = draft.text
-            if (draft.uris.isNotEmpty()) pendingImages.value = draft.uris
+            if (memberRevision.value != openingSession) return@launch
+            if (draft.text.isNotBlank()) input.compareAndSet("", draft.text)
+            if (draft.uris.isNotEmpty()) pendingImages.compareAndSet(emptyList(), draft.uris)
         }
     }
 
     fun updateInput(value: String) {
         input.value = value
+    }
+
+    private fun sourceFor(message: ChatMessage): ReadingSource? {
+        val conversation = state.value.conversation ?: return null
+        if (!message.canReadPassage()) return null
+        val source = ReadingSource(
+            conversation.id, message.id, message.content, conversation.provider, conversation.model,
+            settingsRepository.observeGateway().value.revision, memberRevision.value,
+        )
+        return source.takeIf { it.isCurrent() }
+    }
+
+    internal fun openReply(message: ChatMessage) {
+        val selected = sourceFor(message) ?: return
+        replySource.compareAndSet(null, selected)
+    }
+
+    internal fun dismissReply() { replySource.value = null }
+
+    internal fun insertReply(source: ReadingSource, draft: String) {
+        if (draft.isBlank() || replySource.value !== source) return
+        dismissReply()
+        if (!source.isCurrent()) {
+            errorsFlow.tryEmit(context.getString(R.string.chat_reply_unavailable))
+        } else if (state.value.generating || pendingImages.value.isNotEmpty() ||
+            drawMode.value || !input.compareAndSet("", draft)
+        ) {
+            errorsFlow.tryEmit(context.getString(R.string.chat_preserved_input))
+        }
+    }
+
+    private fun ReadingSource.isCurrent(): Boolean {
+        val current = state.value
+        return matches(
+            current.conversation, current.messages, settingsRepository.observeGateway().value.revision,
+            memberRevision.value,
+        )
+    }
+
+    internal fun openReading(message: ChatMessage, offset: Int, note: ReadingNote? = null) {
+        if (question.value != null) return
+        val source = sourceFor(message) ?: return
+        if (note != null && note.source != source) return
+        val sections = readingPassages(source.content)
+        if (sections.isEmpty()) return
+        question.value = ReadingSession(
+            source = source,
+            passages = sections,
+            selected = note?.section ?: sections.atOffset(offset),
+            question = note?.question.orEmpty(),
+            answer = note?.answer.orEmpty(),
+        )
+    }
+
+    internal fun selectPassage(index: Int) {
+        val current = question.value ?: return
+        if (current.running || index !in current.passages.indices || index == current.selected) return
+        question.value = current.copy(selected = index, answer = "", error = null)
+    }
+
+    internal fun updateQuestion(value: String) {
+        val current = question.value ?: return
+        if (current.running || current.question == value) return
+        question.value = current.copy(question = value, answer = "", error = null)
+    }
+
+    internal fun askPassage(visible: ReadingSession) {
+        val current = question.value ?: return
+        // One physical button frame owns at most one request. Even a synchronously
+        // failed first request must not be retried by a second tap on its stale UI.
+        val active = current.startIfCurrent(visible) ?: return
+        if (!current.source.isCurrent()) return closeReading()
+        question.value = active
+        questionJob = viewModelScope.launch {
+            try {
+                val answer = focusedTextGenerator.ask(
+                    active.passage, active.question.trim(), active.source.provider, active.source.model,
+                )
+                if (question.value === active && active.source.isCurrent()) {
+                    question.value = active.copy(
+                        running = false,
+                        answer = answer,
+                        error = if (answer.isBlank()) context.getString(R.string.chat_ask_empty) else null,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (question.value === active && active.source.isCurrent()) {
+                    val safe = (failure as? IllegalStateException)?.message?.takeIf { it.isNotBlank() }
+                    question.value = active.copy(
+                        running = false,
+                        error = safe ?: context.getString(R.string.chat_ask_failed),
+                    )
+                }
+            } finally {
+                if (question.value === active) question.value = active.copy(running = false)
+            }
+        }
+    }
+
+    internal fun cancelQuestion() {
+        val current = question.value ?: return
+        question.value = current.copy(running = false)
+        questionJob?.cancel()
+        questionJob = null
+    }
+
+    internal fun keepAnswer() {
+        val current = question.value ?: return
+        if (current.running || current.answer.isBlank() || !current.source.isCurrent()) return
+        val note = ReadingNote(current.source, current.selected, current.question, current.answer)
+        retained.update { notes ->
+            val id = current.source.messageId
+            val next = notes[id].orEmpty().filterNot {
+                it.section == note.section && it.question == note.question
+            } + note
+            notes + (id to next)
+        }
+        closeReading()
+    }
+
+    internal fun removeReadingNote(note: ReadingNote) {
+        retained.update { notes ->
+            val id = note.source.messageId
+            val left = notes[id].orEmpty() - note
+            if (left.isEmpty()) notes - id else notes + (id to left)
+        }
+    }
+
+    internal fun closeReading() {
+        question.value = null
+        questionJob?.cancel()
+        questionJob = null
     }
 
     /** 开关边生成边朗读；写入语音偏好，所有会话共用。 */
@@ -440,15 +631,16 @@ class ChatViewModel @Inject constructor(
 
     /** 输入框的提交入口：先看是不是斜杠指令，再走普通发送。 */
     fun submit() {
-        val command = ChatCommand.parse(input.value)
+        val submitted = input.value
+        val command = ChatCommand.parse(submitted)
         if (command == null) {
             send()
             return
         }
-        viewModelScope.launch { runCommand(command) }
+        viewModelScope.launch { runCommand(command, submitted) }
     }
 
-    private suspend fun runCommand(command: ChatCommand) {
+    private suspend fun runCommand(command: ChatCommand, submitted: String) {
         when (command) {
             is ChatCommand.Draw -> {
                 if (command.prompt.isBlank()) {
@@ -463,7 +655,8 @@ class ChatViewModel @Inject constructor(
                 cancelStreamingRead()
                 val reason = repository.send(conversationId, command.prompt, emptyList(), drawMode = true, expectedImageRoute = route)
                 if (reason == null) {
-                    input.value = ""
+                    input.compareAndSet(submitted, "")
+                    sentFlow.tryEmit(Unit)
                     drawMode.value = false
                 } else {
                     errorsFlow.emit(reason)
@@ -480,7 +673,8 @@ class ChatViewModel @Inject constructor(
                 val prompt = context.getString(R.string.artifact_build_prompt, command.prompt)
                 val reason = repository.send(conversationId, prompt)
                 if (reason == null) {
-                    input.value = ""
+                    input.compareAndSet(submitted, "")
+                    sentFlow.tryEmit(Unit)
                 } else {
                     errorsFlow.emit(reason)
                 }
@@ -507,13 +701,15 @@ class ChatViewModel @Inject constructor(
 
             is ChatCommand.Summary -> {
                 // 直接发，不经过输入框：让用户看着自己的话被替换成一长串提示词很别扭。
-                input.value = ""
                 val extra = command.text.takeIf { it.isNotBlank() }?.let { "\n" + it }.orEmpty()
                 val prompt = context.getString(R.string.summary_prompt) + extra
-                viewModelScope.launch {
-                    cancelStreamingRead()
-                    val reason = repository.send(conversationId, prompt)
-                    if (reason != null) errorsFlow.emit(reason)
+                cancelStreamingRead()
+                val reason = repository.send(conversationId, prompt)
+                if (reason == null) {
+                    input.compareAndSet(submitted, "")
+                    sentFlow.tryEmit(Unit)
+                } else {
+                    errorsFlow.emit(reason)
                 }
             }
 
@@ -597,8 +793,10 @@ class ChatViewModel @Inject constructor(
             }
             val reason = repository.send(conversationId, text, images, drawing, expectedImageRoute = if (drawing) route else null)
             if (reason == null) {
-                input.value = ""
-                pendingImages.value = emptyList()
+                // Attachment loading can be slow. Preserve anything the user typed meanwhile.
+                input.compareAndSet(text, "")
+                pendingImages.compareAndSet(images, emptyList())
+                sentFlow.tryEmit(Unit)
                 if (drawing) drawMode.value = false
             } else {
                 errorsFlow.emit(reason)
@@ -607,32 +805,58 @@ class ChatViewModel @Inject constructor(
     }
 
     fun applySuggestion(text: String, draw: Boolean = false) {
-        input.value = text
-        if (draw) drawMode.value = true
+        // An exit animation can leave a chip tappable for another frame.
+        if (pendingImages.value.isNotEmpty() || !input.compareAndSet("", text)) return
+        drawMode.value = draw
     }
 
     fun retry() {
         viewModelScope.launch {
             val reason = repository.retry(conversationId)
-            if (reason != null) errorsFlow.emit(reason)
+            if (reason != null) errorsFlow.emit(reason) else sentFlow.tryEmit(Unit)
         }
     }
 
     /**
      * 编辑用户消息并从那里长出新分支。
      *
-     * 原分支一条都不删；成功开始生成后清空输入并收起朗读，避免旧分支的语音继续念。
+     * 原分支和输入框里尚未提交的草稿都保留，避免编辑旧消息时丢掉下一问。
      */
-    fun editAndSend(messageId: Long, text: String) {
-        if (text.isBlank()) return
+    internal fun beginEditing(message: ChatMessage) {
+        if (message.role != Role.USER || state.value.generating) return
+        val selected = sourceFor(message) ?: return
+        editDraft.compareAndSet(null, BranchDraft(selected))
+    }
+
+    internal fun updateEdit(text: String) {
+        val draft = editDraft.value ?: return
+        if (!draft.submitting) editDraft.value = draft.copy(text = text, failure = null)
+    }
+
+    internal fun dismissEdit() {
+        if (editDraft.value?.submitting != true) editDraft.value = null
+    }
+
+    internal fun submitEdit() {
+        val current = editDraft.value ?: return
+        if (current.submitting || current.text.isBlank() || !current.source.isCurrent()) return
+        val active = current.copy(submitting = true, failure = null)
+        editDraft.value = active
         cancelStreamingRead()
         viewModelScope.launch {
-            val reason = repository.editAndSend(conversationId, messageId, text)
-            if (reason != null) {
-                errorsFlow.emit(reason)
-            } else {
-                input.value = ""
-                pendingImages.value = emptyList()
+            val reason = try {
+                repository.editAndSend(conversationId, active.source.messageId, active.text)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                context.getString(R.string.chat_edit_failed)
+            }
+            if (memberRevision.value != active.source.session) return@launch
+            if (reason == null) {
+                if (editDraft.value === active) editDraft.value = null
+                sentFlow.tryEmit(Unit)
+            } else if (editDraft.value === active) {
+                editDraft.value = current.copy(failure = reason)
             }
         }
     }

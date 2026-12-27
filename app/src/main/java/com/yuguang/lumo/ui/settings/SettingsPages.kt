@@ -50,7 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,6 +66,7 @@ import com.yuguang.lumo.ui.prefs.UiPreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import coil.compose.AsyncImage
@@ -99,6 +100,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import com.yuguang.lumo.ui.theme.IconSwitcher
+import com.yuguang.lumo.ui.theme.LocalIsDarkTheme
 import com.yuguang.lumo.ui.theme.Skin
 
 /** 单个服务商的接入信息与默认模型。 */
@@ -784,14 +786,47 @@ class AppearanceViewModel @Inject constructor(
     /** 已选择的皮肤。 */
     val skin: StateFlow<Skin> = uiPreferences.skin
 
+    private val undoChoice = MutableStateFlow<AppearanceChoice?>(null)
+    internal val previous: StateFlow<AppearanceChoice?> = undoChoice
+    private val launcherWarning = MutableStateFlow(false)
+    internal val iconWarning: StateFlow<Boolean> = launcherWarning
+    private var iconUpdate = 0L
+
+    private fun current() = AppearanceChoice(skin.value, mode.value)
+
     fun setMode(mode: ThemeMode) {
-        uiPreferences.setThemeMode(mode)
+        change(current().copy(mode = mode))
     }
 
     fun setSkin(skin: Skin) {
-        if (uiPreferences.skin.value == skin) return
-        uiPreferences.setSkin(skin)
-        viewModelScope.launch { IconSwitcher.applyAsync(app, skin) }
+        change(current().copy(skin = skin))
+    }
+
+    internal fun undoAppearance() {
+        val previous = undoChoice.value ?: return
+        undoChoice.value = null
+        change(previous, allowUndo = false)
+    }
+
+    private fun change(next: AppearanceChoice, allowUndo: Boolean = true) {
+        val before = current()
+        if (next == before) return
+        if (allowUndo) undoChoice.value = before
+        if (next.mode != before.mode) uiPreferences.setThemeMode(next.mode)
+        if (next.skin != before.skin) {
+            uiPreferences.setSkin(next.skin)
+            refreshLauncher()
+        }
+    }
+
+    internal fun refreshLauncher() {
+        val change = ++iconUpdate
+        val requested = skin.value
+        launcherWarning.value = false
+        viewModelScope.launch {
+            val updated = IconSwitcher.applyAsync(app, requested)
+            if (iconUpdate == change && skin.value == requested) launcherWarning.value = !updated
+        }
     }
 
     fun setScene(id: String?) = uiPreferences.setScene(id)
@@ -812,8 +847,10 @@ fun AppearanceScreen(
     val dailyScene by viewModel.dailyScene.collectAsStateWithLifecycle()
     val motion by viewModel.motion.collectAsStateWithLifecycle()
     val skin by viewModel.skin.collectAsStateWithLifecycle()
+    val previous by viewModel.previous.collectAsStateWithLifecycle()
+    val iconWarning by viewModel.iconWarning.collectAsStateWithLifecycle()
     val picked = SceneryCatalog.byId(pickedSceneId, skin)
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val dark = LocalIsDarkTheme.current
     val scenes = remember(skin) { SceneryCatalog.allFor(skin) }
     SettingPageScaffold(
         title = stringResource(R.string.settings_section_appearance),
@@ -827,6 +864,15 @@ fun AppearanceScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            AppearancePreview(
+                choice = AppearanceChoice(skin, mode),
+                pickedSceneId = pickedSceneId,
+                previous = previous,
+                iconWarning = iconWarning,
+                onUndo = viewModel::undoAppearance,
+                onMode = viewModel::setMode,
+                retryIcon = viewModel::refreshLauncher,
+            )
             Column(
                 modifier = Modifier.selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -841,25 +887,6 @@ fun AppearanceScreen(
                     )
                 }
             }
-            SettingsGroup(stringResource(R.string.settings_theme), mark = "山") {
-                ThemeMode.entries.forEachIndexed { index, item ->
-                    SettingsRow(
-                        title = stringResource(item.labelRes),
-                        value = if (item == mode) stringResource(R.string.settings_theme_current) else null,
-                        valueColor = MaterialTheme.colorScheme.primary,
-                        onClick = { viewModel.setMode(item) },
-                    )
-                    if (index < ThemeMode.entries.lastIndex) {
-                        InkDivider(alpha = 0.45f)
-                    }
-                }
-            }
-            Text(
-                stringResource(R.string.settings_theme_instant),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
             val arcaneSkin = skin == Skin.Arcane
             if (scenes.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -920,7 +947,8 @@ fun AppearanceScreen(
                     ToggleRow(
                         title = stringResource(R.string.appearance_daily),
                         desc = stringResource(
-                            if (arcaneSkin) R.string.appearance_daily_desc_arcane
+                            if (picked != null) R.string.appearance_fixed_daily
+                            else if (arcaneSkin) R.string.appearance_daily_desc_arcane
                             else R.string.appearance_daily_desc,
                         ),
                         checked = dailyScene,
@@ -946,6 +974,12 @@ private fun SkinCard(
             .fillMaxWidth()
             .clip(shape)
             .glass(shape = shape, level = if (selected) 1f else 0.85f)
+            .border(
+                width = 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                shape = shape,
+            )
+            .testTag("appearance_skin_" + skin.id)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -993,7 +1027,7 @@ private fun SceneCard(
             .width(120.dp)
             .height(200.dp)
             .clip(shape)
-            .clickable(onClick = onClick)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .border(
                 width = if (selected) 2.dp else 1.dp,
                 color = if (selected) palette.cinnabar else palette.glassBorder,
@@ -1063,7 +1097,7 @@ private fun FollowPageRow(
                 color = if (selected) palette.cinnabar else palette.glassBorder,
                 shape = shape,
             )
-            .clickable(onClick = onClick)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

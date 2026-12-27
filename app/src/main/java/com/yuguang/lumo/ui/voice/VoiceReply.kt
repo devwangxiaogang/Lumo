@@ -123,3 +123,30 @@ internal class VoiceCommits {
 
     fun clear() = pending.clear()
 }
+
+/** If the user stops manually, the old wire boundary can arrive in between questions. */
+internal class VoiceReplyBoundary {
+    private var awaitingEnd = false
+    private var cancellationSeen = false
+
+    fun interrupt() {
+        awaitingEnd = true
+        cancellationSeen = false
+    }
+
+    fun cancellationReceived() {
+        if (awaitingEnd) cancellationSeen = true
+    }
+
+    fun start(microphone: Boolean): VoiceReply {
+        val turn = VoiceReply(microphone, interrupted = awaitingEnd)
+        if (cancellationSeen) turn.cancellationReceived()
+        clear()
+        return turn
+    }
+
+    fun clear() {
+        awaitingEnd = false
+        cancellationSeen = false
+    }
+}

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ux_translation_save_error">译文还在，保存失败，请重试。</string>
+    <string name="ux_translation_preview_on">自动预览</string>
+    <string name="ux_translation_preview_off">手动翻译</string>
+    <string name="ux_translation_saved">已存记录</string>
+    <string name="ux_translation_saving">正在保存</string>
+    <string name="ux_translation_save_copy">另存修改</string>
+    <string name="ux_translation_save">存入记录</string>
+    <string name="ux_translation_composing">选好字后再翻译，输入中的内容不会发送。</string>
+    <string name="ux_translation_working_save">正在翻译，完成后存入记录。</string>
+    <string name="ux_translation_waiting">停笔后预览，点翻译可立即提交。</string>
+    <string name="ux_translation_manual_hint">已关闭自动预览，点下方翻译再提交。</string>
+    <string name="ux_translation_replace">局部换词</string>
+    <string name="ux_translation_undo">撤销换词</string>
+    <string name="ux_translation_show">出示</string>
+    <string name="ux_translation_reply">帮我回</string>
+    <string name="ux_translation_replace_hint">只替换选中的一处。修改在本机完成，不会自动保存。</string>
+    <string name="ux_translation_find">想换掉的词</string>
+    <string name="ux_translation_prev">上一处</string>
+    <string name="ux_translation_next">下一处</string>
+    <string name="ux_translation_occurrence">第 %1$d 处 / 共 %2$d 处</string>
+    <string name="ux_translation_no_match">译文里没有这个词，请确认大小写。</string>
+    <string name="ux_translation_new_word">替换为</string>
+    <string name="ux_translation_numeric">涉及数字，请核对时间、金额和数量。</string>
+    <string name="ux_translation_confirm_number">已核对，替换</string>
+    <string name="ux_translation_apply">只替换这处</string>
+    <string name="ux_translation_manage">多选</string>
+    <string name="ux_translation_selected">已选 %1$d 条</string>
+    <string name="ux_translation_unselect">取消全选（%1$d）</string>
+    <string name="ux_translation_select_results">全选当前结果（%1$d）</string>
+    <string name="ux_translation_deleting">正在删除所选记录…</string>
+    <string name="ux_translation_removed">已删除 %1$d 条翻译记录。</string>
+    <string name="ux_translation_remove_failed">删除失败，记录未变，请重试。</string>
+    <string name="ux_translation_remove_title">删除选中的 %1$d 条记录？</string>
+    <string name="ux_translation_remove_message">仅删除选中记录，无法恢复。本机练习也会随之更新。已存云卡、其他模式和聊天不受影响。</string>
+    <string name="ux_translation_other_records">另有 %1$d 条</string>
+    <string name="ux_translation_accept_input">确认文字</string>
+    <string name="ux_translation_selection_changed">筛选结果有变化，请取消并重新选择。</string>
+</resources>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ux_translation_save_error">Could not save. Your translation is still here. Try again.</string>
+    <string name="ux_translation_preview_on">Auto</string>
+    <string name="ux_translation_preview_off">Manual</string>
+    <string name="ux_translation_saved">Saved</string>
+    <string name="ux_translation_saving">Saving</string>
+    <string name="ux_translation_save_copy">Save a copy</string>
+    <string name="ux_translation_save">Save to history</string>
+    <string name="ux_translation_composing">Finish composing the text before translating.</string>
+    <string name="ux_translation_working_save">Translating and saving to history…</string>
+    <string name="ux_translation_waiting">Preview after a pause or tap Translate now.</string>
+    <string name="ux_translation_manual_hint">Auto preview is off. Tap Translate to send.</string>
+    <string name="ux_translation_replace">Replace a word</string>
+    <string name="ux_translation_undo">Undo</string>
+    <string name="ux_translation_show">Show</string>
+    <string name="ux_translation_reply">Help me reply</string>
+    <string name="ux_translation_replace_hint">Replace one occurrence on this device. Changes are not saved automatically.</string>
+    <string name="ux_translation_find">Find</string>
+    <string name="ux_translation_prev">Previous match</string>
+    <string name="ux_translation_next">Next match</string>
+    <string name="ux_translation_occurrence">%1$d of %2$d</string>
+    <string name="ux_translation_no_match">No exact match. Check the case.</string>
+    <string name="ux_translation_new_word">Replace with</string>
+    <string name="ux_translation_numeric">Check the time, amounts, and quantities before changing numbers.</string>
+    <string name="ux_translation_confirm_number">Checked, replace</string>
+    <string name="ux_translation_apply">Replace this one</string>
+    <string name="ux_translation_manage">Select</string>
+    <string name="ux_translation_selected">Selected · %1$d</string>
+    <string name="ux_translation_unselect">Deselect all (%1$d)</string>
+    <string name="ux_translation_select_results">Select results (%1$d)</string>
+    <string name="ux_translation_deleting">Deleting selected records…</string>
+    <string name="ux_translation_removed">Records deleted · %1$d</string>
+    <string name="ux_translation_remove_failed">Could not delete records. Try again.</string>
+    <string name="ux_translation_remove_title">Delete selection (%1$d)?</string>
+    <string name="ux_translation_remove_message">Permanently delete selected records and update local practice. Saved cloud cards, other modes and chats are unaffected.</string>
+    <string name="ux_translation_other_records">More · %1$d</string>
+    <string name="ux_translation_accept_input">Finish editing</string>
+    <string name="ux_translation_selection_changed">Results changed. Cancel and select the records again.</string>
+</resources>

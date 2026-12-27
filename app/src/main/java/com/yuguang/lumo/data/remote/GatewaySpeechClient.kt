@@ -5,17 +5,13 @@ import com.yuguang.lumo.R
 import com.yuguang.lumo.domain.SettingsRepository
 import com.yuguang.lumo.domain.model.GatewayConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -106,12 +102,14 @@ class GatewaySpeechClient @Inject constructor(
         speechHttp.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
     }
     private val warmStatusHttp by lazy {
-        speechHttp.newBuilder().callTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build()
+        speechHttp.newBuilder().callTimeout(
+            SpeechStatusChecks.WARM_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS,
+        ).build()
     }
-    private val lock = Mutex()
-    internal val checking = MutableStateFlow(false)
-    internal val failedRevision = MutableStateFlow<Long?>(null)
-    private val snapshot = MutableStateFlow<ManagedSpeechSnapshot?>(null)
+    private val checks = SpeechStatusChecks(::isCurrent, ::fetchStatus)
+    internal val checking = checks.checking
+    internal val failedRevision = checks.failedRevision
+    private val snapshot = checks.snapshot
 
     val capabilities = combine(settings.observeGateway(), snapshot) { config, verified ->
         verified?.current(config)
@@ -126,14 +124,15 @@ class GatewaySpeechClient @Inject constructor(
         config: GatewayConfig,
         ttlNanos: Long = CACHE_NANOS,
         backgroundWarm: Boolean = false,
-    ): ManagedSpeechStatus = lock.withLock {
+    ): ManagedSpeechStatus {
         check(config.speechReady && isCurrent(config)) { context.getString(R.string.gateway_speech_unavailable) }
-        snapshot.value?.fresh(config, System.nanoTime(), ttlNanos) ?: fetchLocked(config, backgroundWarm)
+        return checks.status(config, ttlNanos, warm = backgroundWarm)
     }
 
     /** Explicit settings refresh fetches authenticated status; no transcription/audio is uploaded. */
-    suspend fun status(config: GatewayConfig): ManagedSpeechStatus = lock.withLock {
-        fetchLocked(config, backgroundWarm = false)
+    suspend fun status(config: GatewayConfig): ManagedSpeechStatus {
+        check(config.enabled && config.ready && isCurrent(config)) { context.getString(R.string.gateway_request_blocked) }
+        return checks.status(config, ttlNanos = null, warm = false)
     }
 
     /** A recent positive check can be reused for short-stage TTS chunks; server authorizes every call. */
@@ -153,13 +152,11 @@ class GatewaySpeechClient @Inject constructor(
         return status
     }
 
-    private suspend fun fetchLocked(config: GatewayConfig, backgroundWarm: Boolean): ManagedSpeechStatus = withContext(Dispatchers.IO) {
+    private suspend fun fetchStatus(config: GatewayConfig, backgroundWarm: Boolean): ManagedSpeechStatus = withContext(Dispatchers.IO) {
         check(config.enabled && config.ready && isCurrent(config)) { context.getString(R.string.gateway_request_blocked) }
-        // The small status response serializes every speech startup behind this lock.
         // Bound the entire check, including connection setup, without limiting live streams.
         val client = if (backgroundWarm) warmStatusHttp else statusHttp
         val call = client.newCall(GatewaySpeechRequest.builder(config, "status").get().build())
-        checking.value = true
         coroutineScope {
             val cancelCall = launch(start = CoroutineStart.UNDISPATCHED) {
                 try { awaitCancellation() } finally { call.cancel() }
@@ -176,19 +173,8 @@ class GatewaySpeechClient @Inject constructor(
                     ManagedSpeechStatus.parse(source.readUtf8(), json)
                 }
                 check(isCurrent(config)) { context.getString(R.string.gateway_request_blocked) }
-                snapshot.value = ManagedSpeechSnapshot(config, status, System.nanoTime())
-                failedRevision.value = null
                 status
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (isCurrent(config)) {
-                    snapshot.value = null
-                    failedRevision.value = config.revision
-                }
-                throw error
             } finally {
-                checking.value = false
                 stale.cancel()
                 cancelCall.cancel()
             }

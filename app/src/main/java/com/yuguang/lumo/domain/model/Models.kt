@@ -288,6 +288,9 @@ data class Conversation(
     val totalTokens: Int = 0,
     /** 当前激活分支的叶子消息；0 表示未初始化，按全量线性兜底。 */
     val leafMessageId: Long = 0,
+    val archived: Boolean = false,
+    val trashedAt: Long = 0L,
+    val hasAttachments: Boolean = false,
 )
 
 data class ChatMessage(

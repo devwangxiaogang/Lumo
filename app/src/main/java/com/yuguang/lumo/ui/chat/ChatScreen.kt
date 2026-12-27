@@ -3,6 +3,7 @@ package com.yuguang.lumo.ui.chat
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,7 +18,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
@@ -45,9 +46,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,7 +74,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -120,10 +120,10 @@ import com.yuguang.lumo.ui.localizedSummary
 import com.yuguang.lumo.ui.model.ModelPickerDialog
 import com.yuguang.lumo.ui.shell.AppSection
 import com.yuguang.lumo.ui.components.TierBadge
+import com.yuguang.lumo.ui.assist.ReplyAssistantDialog
 import com.yuguang.lumo.domain.model.SpeechTier
 import com.yuguang.lumo.domain.model.ProviderId
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import java.io.File
 import android.content.ClipData
 import androidx.compose.ui.platform.LocalClipboard
@@ -137,6 +137,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.semantics.Role as SemanticsRole
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import com.yuguang.lumo.ui.backdrop.BackdropHost
 import com.yuguang.lumo.ui.components.GlassChip
@@ -174,10 +175,14 @@ fun ChatScreen(
     val drawRoute by viewModel.drawRoute.collectAsStateWithLifecycle()
     val searchFocus by viewModel.searchFocus.collectAsStateWithLifecycle()
     val searchNotice by viewModel.searchFocusNotice.collectAsStateWithLifecycle()
-    var highlightedSearchMessage by remember { mutableStateOf(0L) }
+    val notes by viewModel.readingNotes.collectAsStateWithLifecycle()
+    val reply by viewModel.replying.collectAsStateWithLifecycle()
+    val memberRevision by viewModel.memberRevision.collectAsStateWithLifecycle()
+    val keyboard = LocalSoftwareKeyboardController.current
     val snackbar = remember { SnackbarHostState() }
-    val listState = rememberLazyListState()
     val context = LocalContext.current
+    val missingPositionLabel = stringResource(R.string.chat_missing_position)
+    val replyUnavailableLabel = stringResource(R.string.chat_reply_unavailable)
     // 文案在组合期取一次：在权限/朗读回调里调 context.getString 会在系统语言
     // 切换后继续用旧语言，而且这些键本来就不会在回调期间变化。
     val micForChatText = stringResource(R.string.mic_for_chat)
@@ -200,18 +205,18 @@ fun ChatScreen(
     var showUsage by remember { mutableStateOf(false) }
     var showCommands by remember { mutableStateOf(false) }
     // 1.3 分支：被编辑的用户消息（弹窗预填原文）。
-    var editing by remember { mutableStateOf<ChatMessage?>(null) }
+    val editing by viewModel.editing.collectAsStateWithLifecycle()
     // 无参指令（/voice、/new、/help、/tree）点选后直接执行，带参指令只回填模板等用户补全。
     val applyCommand: (String) -> Unit = { template ->
         viewModel.updateInput(template)
         if (!template.endsWith(" ")) viewModel.submit()
     }
     var exportFormat by remember { mutableStateOf(ChatExporter.Format.MARKDOWN) }
-    var previewPath by remember { mutableStateOf<String?>(null) }
+    var previewPath by remember(memberRevision) { mutableStateOf<String?>(null) }
     var voiceMode by remember { mutableStateOf(false) }
     var voicePhase by remember { mutableStateOf(VoicePhase.Idle) }
     // 写作态：把输入框拉高到半屏，长文本一眼能看全，收起后回到常驻的三行高度。
-    var composerExpanded by remember { mutableStateOf(false) }
+    var composerExpanded by rememberSaveable(memberRevision) { mutableStateOf(false) }
     val speech = remember {
         SpeechInput(
             context = context,
@@ -259,7 +264,7 @@ fun ChatScreen(
     DisposableEffect(speech) {
         onDispose { speech.destroy() }
     }
-    LaunchedEffect(gatewayRevision, gatewaySpeechBlocked) {
+    LaunchedEffect(gatewayRevision, gatewaySpeechBlocked, memberRevision) {
         // Changing credentials invalidates both a local recording and its pending ASR callback.
         speech.destroy()
         voicePhase = VoicePhase.Idle
@@ -291,37 +296,27 @@ fun ChatScreen(
             }
         }
     }
-    val tail = state.messages.lastOrNull()
-    var previousCount by remember { mutableStateOf(0) }
-    val searchIndex = if (searchFocus > 0L) state.messages.asReversed().indexOfFirst { it.id == searchFocus } else -1
-    LaunchedEffect(searchFocus, searchIndex, state.messages.size, tail?.content?.length, tail?.reasoning?.length, tail?.attachments?.size) {
-        val grew = state.messages.size > previousCount
-        previousCount = state.messages.size
-        if (state.messages.isEmpty()) return@LaunchedEffect
-        if (searchFocus > 0L) {
-            if (searchIndex >= 0) {
-                listState.scrollToItem(searchIndex)
-                highlightedSearchMessage = searchFocus
-                viewModel.finishSearchFocus()
-            }
-            return@LaunchedEffect
-        }
-        if (grew || !listState.canScrollBackward) {
-            listState.animateScrollToItem(0)
-        }
-    }
     LaunchedEffect(searchNotice) {
         searchNotice?.let {
             snackbar.showSnackbar(it)
             viewModel.clearSearchFocusNotice()
         }
     }
-    LaunchedEffect(highlightedSearchMessage) {
-        if (highlightedSearchMessage > 0L) {
-            delay(3_000)
-            highlightedSearchMessage = 0L
+    val leaveEditor: () -> Unit = {
+        when {
+            voiceMode || voicePhase != VoicePhase.Idle -> {
+                speech.destroy()
+                voiceMode = false
+                voicePhase = VoicePhase.Idle
+            }
+            composerExpanded -> {
+                keyboard?.hide()
+                composerExpanded = false
+            }
+            else -> onBack()
         }
     }
+    BackHandler(enabled = composerExpanded || voiceMode || voicePhase != VoicePhase.Idle, onBack = leaveEditor)
 
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
@@ -334,7 +329,7 @@ fun ChatScreen(
                 // GlassTopBar 只收字符串标题：模型 chip 因此挪进 actions，做了印面样式。
                 title = conversation?.title?.takeIf { it.isNotBlank() }
                     ?: stringResource(if (conversation == null) R.string.chat_fallback else R.string.new_chat),
-                onBack = onBack,
+                    onBack = leaveEditor,
                 actions = {
                     if (conversation != null) {
                         val apple = LocalSkin.current == Skin.Apple
@@ -512,7 +507,8 @@ fun ChatScreen(
                 val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
                 AnimatedVisibility(
                     visible = !composerExpanded && !imeVisible && state.messages.isNotEmpty() &&
-                        !state.generating && tailDone,
+                        state.input.isEmpty() && state.pendingImages.isEmpty() &&
+                        !state.generating && tailDone && !voiceMode,
                     enter = fadeIn(),
                     exit = fadeOut(),
                 ) {
@@ -573,6 +569,8 @@ fun ChatScreen(
             if (state.messages.isEmpty()) {
                 WelcomePane(
                     persona = state.conversation?.systemPrompt.orEmpty(),
+                    canSuggest = state.input.isEmpty() && state.pendingImages.isEmpty() &&
+                        !state.generating && !voiceMode && voicePhase == VoicePhase.Idle,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
@@ -580,25 +578,39 @@ fun ChatScreen(
                     onSuggest = viewModel::applySuggestion,
                 )
             } else {
-                LazyColumn(
+                ChatTimeline(
+                    messages = state.messages,
+                    searchFocus = searchFocus,
+                    onSearchLocated = viewModel::finishSearchFocus,
+                    sent = viewModel.sent,
+                    onMissing = {
+                        scope.launch { snackbar.showSnackbar(missingPositionLabel) }
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
                         .consumeWindowInsets(padding),
-                    state = listState,
-                    reverseLayout = true,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    items(
-                        items = state.messages.asReversed(),
-                        key = { it.id },
-                        contentType = { it.role },
-                    ) { message ->
+                ) { message, highlighted ->
                         MessageBubble(
                             message = message,
                             speaking = state.speakingId == message.id,
-                            highlightedSearch = highlightedSearchMessage == message.id,
+                            highlightedSearch = highlighted,
+                            notes = notes[message.id]?.takeIf { list ->
+                                list.firstOrNull()?.source?.let {
+                                    it.revision == gatewayRevision && it.session == memberRevision &&
+                                        it.model == state.conversation?.model && it.provider == state.conversation?.provider
+                                } == true
+                            }.orEmpty(),
+                            onAsk = { offset ->
+                                keyboard?.hide()
+                                viewModel.openReading(message, offset)
+                            },
+                            onReply = {
+                                keyboard?.hide()
+                                viewModel.openReply(message)
+                            },
+                            onReadNote = { note -> viewModel.openReading(message, 0, note) },
+                            onRemoveNote = viewModel::removeReadingNote,
                             branch = state.branches[message.id],
                             onBranchPrev = { id -> viewModel.switchBranch(id) },
                             onBranchNext = { id -> viewModel.switchBranch(id) },
@@ -608,11 +620,14 @@ fun ChatScreen(
                                 message.status == MessageStatus.DONE &&
                                 !state.generating
                             ) {
-                                { editing = message }
+                                { viewModel.beginEditing(message) }
                             } else {
                                 null
                             },
-                            onRetry = viewModel::retry,
+                            // The repository retries only the last failed reply on the current path.
+                            onRetry = if (message.role == Role.ASSISTANT && message.status == MessageStatus.FAILED &&
+                                message.id == state.messages.lastOrNull()?.id && !state.generating
+                            ) viewModel::retry else null,
                             onSpeak = { viewModel.toggleSpeak(message) },
                             onCopy = {
                                 scope.launch {
@@ -625,20 +640,6 @@ fun ChatScreen(
                             onRunArtifact = { artifact -> viewModel.openArtifact(artifact, message.id) },
                             onSaveArtifact = { artifact -> viewModel.saveArtifact(artifact, message.id) },
                         )
-                    }
-                }
-                if (listState.firstVisibleItemIndex > 1) {
-                    FilledTonalIconButton(
-                        onClick = { scope.launch { listState.animateScrollToItem(0) } },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 8.dp),
-                    ) {
-                        Icon(
-                            LumoIcons.ChevronDown,
-                            contentDescription = stringResource(R.string.scroll_to_bottom),
-                        )
-                    }
                 }
             }
         }
@@ -646,6 +647,27 @@ fun ChatScreen(
     }
 
     val conversation = state.conversation
+    PassageReader(viewModel, gatewayRevision, memberRevision)
+    reply?.let { selected ->
+        if (selected.matches(conversation, state.messages, gatewayRevision, memberRevision)) {
+            val acceptsDraft = state.input.isEmpty() && state.pendingImages.isEmpty() && !state.drawMode &&
+                !state.generating && !voiceMode && voicePhase == VoicePhase.Idle
+            ReplyAssistantDialog(
+                source = selected.content,
+                onDismiss = viewModel::dismissReply,
+                provider = selected.provider,
+                model = selected.model,
+                onInsertDraft = if (acceptsDraft) {
+                    { draft -> viewModel.insertReply(selected, draft) }
+                } else null,
+            )
+        } else {
+            LaunchedEffect(selected) {
+                viewModel.dismissReply()
+                scope.launch { snackbar.showSnackbar(replyUnavailableLabel) }
+            }
+        }
+    }
     if (showModels && conversation != null) {
         ModelPickerDialog(
             title = stringResource(R.string.change_provider_model, stringResource(conversation.provider.nameRes)),
@@ -680,10 +702,9 @@ fun ChatScreen(
             onDismiss = { showCommands = false },
         )
     }
-    editing?.let { target ->
-        var draft by remember(target.id) { mutableStateOf(target.content) }
+    editing?.takeIf { it.source.matches(conversation, state.messages, gatewayRevision, memberRevision) }?.let { target ->
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { editing = null },
+            onDismissRequest = viewModel::dismissEdit,
             title = { Text(stringResource(R.string.branch_edit_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -693,26 +714,28 @@ fun ChatScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
+                        value = target.text,
+                        onValueChange = viewModel::updateEdit,
+                        readOnly = target.submitting,
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 3,
                         maxLines = 8,
                     )
+                    target.failure?.let { message ->
+                        Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        val text = draft
-                        editing = null
-                        viewModel.editAndSend(target.id, text)
-                    },
-                    enabled = draft.isNotBlank(),
+                    onClick = viewModel::submitEdit,
+                    enabled = !target.submitting && target.text.isNotBlank(),
                 ) { Text(stringResource(R.string.branch_edit_send)) }
             },
             dismissButton = {
-                TextButton(onClick = { editing = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = viewModel::dismissEdit, enabled = !target.submitting) {
+                    Text(stringResource(R.string.cancel))
+                }
             },
         )
     }
@@ -854,6 +877,7 @@ private fun UsageRow(label: String, value: String) {
 @Composable
 private fun WelcomePane(
     persona: String,
+    canSuggest: Boolean,
     modifier: Modifier = Modifier,
     onSuggest: (String, Boolean) -> Unit,
 ) {
@@ -866,19 +890,28 @@ private fun WelcomePane(
     BoxWithConstraints(modifier = modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
         val roomy = maxHeight >= 380.dp
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
             // 纯居中（不是偏上）：下方留白左右对称，才读得出是有意的留白。
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // 还没落笔的纸上先立一句诗：溪山配「明月松间照，清泉石上流」，弧光配星与火。
             val arcaneSkin = LocalSkin.current == Skin.Arcane
-            PoemLine(
-                textRes = if (arcaneSkin) R.string.chat_poem_arcane_1 else R.string.onboarding_poem_2,
-                vertical = true,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            )
+            if (LocalSkin.current == Skin.Apple) {
+                Icon(
+                    LumoIcons.Sparkles,
+                    contentDescription = null,
+                    modifier = Modifier.size(38.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            } else if (roomy) {
+                PoemLine(
+                    textRes = if (arcaneSkin) R.string.chat_poem_arcane_1 else R.string.onboarding_poem_2,
+                    vertical = true,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                )
+            }
             // 诗与标题之间 12dp 呼吸。
             Spacer(Modifier.height(if (roomy) 12.dp else 8.dp))
             Text(
@@ -895,20 +928,49 @@ private fun WelcomePane(
                     textAlign = TextAlign.Center,
                 )
             }
-            if (roomy) {
+            if (roomy && canSuggest) {
                 // 标题与人设之后留 24dp：欢迎块被 56dp 输入条解放出来的空白由这两段呼吸吸收。
                 Spacer(Modifier.height(24.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 34.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GlassChip(text = explain, selected = false, onClick = { onSuggest(explain, false) })
-                    GlassChip(text = code, selected = false, onClick = { onSuggest(code, false) })
-                    GlassChip(text = draw, selected = false, onClick = { onSuggest(draw, true) })
+                listOf(explain, code, draw).forEachIndexed { index, label ->
+                    Surface(
+                        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()
+                            .padding(vertical = 4.dp).testTag("chat_example_" + index),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = .94f),
+                        shape = RoundedCornerShape(16.dp),
+                        onClick = { onSuggest(label, index == 2) },
+                    ) {
+                        Row(
+                            modifier = Modifier.heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                when (index) {
+                                    0 -> LumoIcons.Chat
+                                    1 -> LumoIcons.Code
+                                    else -> LumoIcons.Brush
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Icon(
+                                LumoIcons.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
+                Text(
+                    stringResource(R.string.chat_empty_suggestion_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }
@@ -964,7 +1026,7 @@ private fun PersonaSheet(
 /** 折叠态输入条行高：44dp + 上下各 6dp 内边距 = 56dp 的玻璃条。 */
 private val COMPOSER_ROW_HEIGHT = 44.dp
 
-/** 折叠态输入框只占一行：24dp 正是 bodyLarge 的行高。 */
+/** 单行输入框的最小高度。系统大字时跟随文字行高，不能把 24 sp 固定成 24 dp。 */
 private val COMPOSER_LINE_HEIGHT = 24.dp
 
 /** 写作态输入框高度上限的下界，超过就在框内滚动。 */
@@ -1032,6 +1094,8 @@ private fun ChatComposer(
         color = MaterialTheme.colorScheme.onSurface,
         lineHeight = 24.sp,
     )
+    val lineHeight = with(density) { fieldStyle.lineHeight.toDp() }.coerceAtLeast(COMPOSER_LINE_HEIGHT)
+    val compactHeight = maxOf(COMPOSER_ROW_HEIGHT, lineHeight + 12.dp)
     val canSend = (input.isNotBlank() || pendingImages.isNotEmpty()) && voicePhase == VoicePhase.Idle
 
     Surface(
@@ -1209,7 +1273,7 @@ private fun ChatComposer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(COMPOSER_ROW_HEIGHT)
+                        .height(compactHeight)
                         .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1239,7 +1303,7 @@ private fun ChatComposer(
                             onValueChange = onInput,
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = COMPOSER_LINE_HEIGHT, max = COMPOSER_LINE_HEIGHT)
+                                .height(lineHeight)
                                 .padding(horizontal = 6.dp),
                             enabled = !recognizing,
                             textStyle = fieldStyle,
@@ -1483,11 +1547,16 @@ private fun MessageBubble(
     message: ChatMessage,
     speaking: Boolean,
     highlightedSearch: Boolean = false,
+    notes: List<ReadingNote>,
+    onAsk: (Int) -> Unit,
+    onReply: () -> Unit,
+    onReadNote: (ReadingNote) -> Unit,
+    onRemoveNote: (ReadingNote) -> Unit,
     branch: BranchEntry?,
     onBranchPrev: (Long) -> Unit,
     onBranchNext: (Long) -> Unit,
     onEditBranch: (() -> Unit)?,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     onSpeak: () -> Unit,
     onCopy: () -> Unit,
     onPreview: (String) -> Unit,
@@ -1500,14 +1569,16 @@ private fun MessageBubble(
     val streaming = message.status == MessageStatus.STREAMING
     val markdownUrls = remember(message.content) { extractMarkdownImageUrls(message.content) }
     var menuOpen by remember { mutableStateOf(false) }
-    var visible by remember { mutableStateOf(apple) }
-    if (!apple) {
-        LaunchedEffect(message.id) { visible = true }
+    var pressedOffset by remember(message.id) { mutableIntStateOf(0) }
+    val openMenu: (Int) -> Unit = { offset ->
+        pressedOffset = offset
+        menuOpen = true
     }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 6 },
-    ) {
+    val canAsk = message.canReadPassage()
+    val foundLabel = if (highlightedSearch) stringResource(R.string.home_search_message_found) else null
+    // Recycled rows must occupy their real height immediately on all skins. A
+    // zero-height first frame can compose the entire history and lose its anchor.
+    Box(modifier = Modifier.fillMaxWidth().testTag("chat_message_" + message.id)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
@@ -1526,18 +1597,19 @@ private fun MessageBubble(
                             else -> 0.9f
                         },
                     )
-                    .combinedClickable(onClick = {}, onLongClick = { menuOpen = true }),
+                    .then(
+                        if (foundLabel != null) Modifier
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = .12f), RoundedCornerShape(16.dp))
+                            .semantics { stateDescription = foundLabel }
+                        else Modifier,
+                    )
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClickLabel = stringResource(R.string.more_actions),
+                        onLongClick = { openMenu(0) },
+                    ),
             ) {
                 Column(horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
-                    if (highlightedSearch) {
-                        Text(
-                            stringResource(R.string.home_search_message_found),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    }
                     if (!isUser) {
                         Text(
                             stringResource(R.string.voice_assistant),
@@ -1636,6 +1708,7 @@ private fun MessageBubble(
                                     text = body,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     streaming = message.status == MessageStatus.STREAMING,
+                                    onTextLongPress = openMenu,
                                     onRunArtifact = onRunArtifact,
                                     onSaveArtifact = onSaveArtifact,
                                 )
@@ -1656,6 +1729,7 @@ private fun MessageBubble(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     // 只有正在生成的这一条需要增量解析；历史消息保持一次性解析。
                                     streaming = message.status == MessageStatus.STREAMING,
+                                    onTextLongPress = openMenu,
                                     onRunArtifact = onRunArtifact,
                                     onSaveArtifact = onSaveArtifact,
                                 )
@@ -1678,7 +1752,9 @@ private fun MessageBubble(
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                                TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+                                if (onRetry != null) {
+                                    TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+                                }
                             }
                         }
                     }
@@ -1697,10 +1773,9 @@ private fun MessageBubble(
                         }
                     }
                     if (!isUser && message.content.isNotBlank() && !streaming) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.padding(top = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             // 分支切换器：只有在同一父节点下有多条助手回复时出现。
                             if (branch != null && branch.count > 1) {
@@ -1710,7 +1785,19 @@ private fun MessageBubble(
                                     onNext = onBranchNext,
                                 )
                             }
-                            IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
+                            if (canAsk) {
+                                TextButton(
+                                    onClick = { onAsk(0) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier.testTag("chat_ask_" + message.id),
+                                ) { Text(stringResource(R.string.chat_ask_short)) }
+                                TextButton(
+                                    onClick = onReply,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier.testTag("chat_reply_" + message.id),
+                                ) { Text(stringResource(R.string.chat_reply_action)) }
+                            }
+                            IconButton(onClick = onCopy) {
                                 Icon(
                                     LumoIcons.Copy,
                                     contentDescription = stringResource(R.string.copy_message),
@@ -1718,7 +1805,7 @@ private fun MessageBubble(
                                     modifier = Modifier.size(15.dp),
                                 )
                             }
-                            IconButton(onClick = onSpeak, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = onSpeak) {
                                 Icon(
                                     if (speaking) LumoIcons.Stop else LumoIcons.Speaker,
                                     contentDescription = stringResource(if (speaking) R.string.stop_reading else R.string.read_message),
@@ -1726,15 +1813,7 @@ private fun MessageBubble(
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
-                            IconButton(onClick = onRetry, modifier = Modifier.size(30.dp)) {
-                                Icon(
-                                    LumoIcons.Refresh,
-                                    contentDescription = stringResource(R.string.retry),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { openMenu(0) }) {
                                 Icon(
                                     LumoIcons.More,
                                     contentDescription = stringResource(R.string.more_actions),
@@ -1744,8 +1823,31 @@ private fun MessageBubble(
                             }
                         }
                     }
+                    notes.forEach { note ->
+                        if (note.source.content == message.content) {
+                            ReadingNoteRow(note, onOpen = { onReadNote(note) }, onRemove = { onRemoveNote(note) })
+                        }
+                    }
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (canAsk) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_ask_action)) },
+                            leadingIcon = { Icon(LumoIcons.Chat, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onAsk(pressedOffset)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_reply_action)) },
+                            leadingIcon = { Icon(LumoIcons.Translate, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onReply()
+                            },
+                        )
+                    }
                     if (onEditBranch != null) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.branch_edit_action)) },
@@ -1771,7 +1873,7 @@ private fun MessageBubble(
                             },
                         )
                     }
-                    if (!isUser && !streaming && message.content.isNotBlank()) {
+                    if (onRetry != null) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.retry)) },
                             onClick = {
@@ -1783,8 +1885,13 @@ private fun MessageBubble(
                 }
             }
             if (isUser) {
-                Spacer(Modifier.width(10.dp))
-                SealBadge(text = "朱", size = 26.dp)
+                IconButton(onClick = { openMenu(0) }, modifier = Modifier.testTag("chat_user_menu_" + message.id)) {
+                    Icon(
+                        LumoIcons.More, contentDescription = stringResource(R.string.chat_message_menu),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }

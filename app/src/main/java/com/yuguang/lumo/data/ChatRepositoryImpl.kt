@@ -10,6 +10,7 @@ import com.yuguang.lumo.data.local.ChatMediaStore
 import com.yuguang.lumo.data.local.ConversationDao
 import com.yuguang.lumo.data.local.ConversationEntity
 import com.yuguang.lumo.data.local.ConversationSummaryRow
+import com.yuguang.lumo.data.local.LibraryRow
 import com.yuguang.lumo.data.local.MessageDao
 import com.yuguang.lumo.data.local.MessageEntity
 import com.yuguang.lumo.data.mcp.ToolApprovalBus
@@ -47,12 +48,17 @@ import com.yuguang.lumo.domain.model.WireMessage
 import com.yuguang.lumo.domain.model.freeFallbackChain
 import com.yuguang.lumo.domain.model.historyStartIndex
 import com.yuguang.lumo.domain.model.overlayStreaming
+import com.yuguang.lumo.domain.model.ChatStreamBuffer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -100,30 +106,53 @@ class ChatRepositoryImpl @Inject constructor(
     private val drafts = ConcurrentHashMap<Long, ChatDraft>()
 
     override fun observeConversations(): Flow<List<Conversation>> =
-        conversationDao.observeSummaries().map { rows -> rows.map { it.toDomain() } }
+        conversationDao.observeSummaries()
+            .map { rows -> rows.map { it.toDomain() } }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
+    override fun observeLibrary(): Flow<List<Conversation>> =
+        conversationDao.observeLibraryRows()
+            .map { rows -> rows.map { it.toLibraryConversation() } }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
+    override fun protectedConversationIds(): Set<Long> = jobs.keys.toSet() + drafts.keys.toSet()
 
     override fun observeConversation(id: Long): Flow<Conversation?> =
         conversationDao.observe(id).map { row -> row?.toDomain() }
 
-    override fun observeMessages(conversationId: Long): Flow<List<ChatMessage>> =
-        combine(
+    override fun observeMessages(conversationId: Long): Flow<List<ChatMessage>> {
+        // A stream update only swaps the active row. Rebuild attachments when the database changes.
+        val snapshots = combine(
             messageDao.observe(conversationId),
             attachmentDao.observeForConversation(conversationId),
-            streaming.map { it[conversationId] }.distinctUntilChanged(),
-        ) { messages, attachments, live ->
+        ) { messages, attachments ->
             val byMessage = attachments.groupBy { it.messageId }
-            val snapshot = messages.map { row ->
+            messages.map { row ->
                 row.toDomain(byMessage[row.id].orEmpty().map { it.toDomain() })
             }
-            if (live == null) {
-                snapshot
-            } else {
-                snapshot.overlayStreaming(live.messageId, live.content, live.reasoning)
-            }
+        }.flowOn(Dispatchers.Default)
+        return combine(snapshots, streaming.map { it[conversationId] }.distinctUntilChanged()) { snapshot, live ->
+            if (live == null) snapshot
+            else snapshot.overlayStreaming(live.messageId, live.content, live.reasoning)
         }
+    }
 
     override fun isGenerating(conversationId: Long): Flow<Boolean> =
         activeIds.map { conversationId in it }.distinctUntilChanged()
+
+    private val blankMutex = Mutex()
+    private var lastBlank: Long? = null
+
+    override suspend fun openBlank(provider: ProviderId, model: String): Long = blankMutex.withLock {
+        val chosen = model.trim().ifBlank { settingsRepository.get(provider).model.ifBlank { provider.defaultModel } }
+        val previous = lastBlank
+        if (previous != null && previous !in protectedConversationIds() &&
+            conversationDao.isBlankPlaceholder(previous, provider.name, chosen, context.getString(R.string.assistant_prompt))
+        ) return@withLock previous
+        createConversation(provider, chosen).also { lastBlank = it }
+    }
 
     override suspend fun createConversation(provider: ProviderId, model: String): Long {
         val config = settingsRepository.get(provider)
@@ -197,10 +226,7 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteConversation(id: Long) {
-        jobs[id]?.cancel()
-        val paths = attachmentDao.forConversation(id).map { it.localPath }
-        conversationDao.delete(id)
-        mediaStore.deletePaths(paths)
+        if (id !in protectedConversationIds()) conversationDao.trash(listOf(id), System.currentTimeMillis())
     }
 
     override suspend fun send(
@@ -525,8 +551,7 @@ class ChatRepositoryImpl @Inject constructor(
     ) {
         var assistantId = 0L
         var userId = 0L
-        var content = ""
-        var reasoning = ""
+        val output = ChatStreamBuffer(SystemClock.elapsedRealtime())
         var terminal = false
         try {
             val now = System.currentTimeMillis()
@@ -617,8 +642,6 @@ class ChatRepositoryImpl @Inject constructor(
             }
             val toolSchemas = localSchemas + mcpSchemas
             val offeredNames = toolSchemas.mapNotNull { it["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull }.toSet()
-            var lastFlush = 0L
-            var lastStream = 0L
             var pendingTools: List<ToolCallRequest> = emptyList()
             var pendingThoughtSignature = ""
             // 一轮对话最多允许三轮工具调用，防止模型自己绕圈。
@@ -626,8 +649,7 @@ class ChatRepositoryImpl @Inject constructor(
             val trace = StringBuilder()
             var round = 0
             while (true) {
-                var roundContent = ""
-                var roundReasoning = ""
+                output.startRound()
                 var completed = false
                 var failed: String? = null
                 var usagePrompt = 0
@@ -650,29 +672,18 @@ class ChatRepositoryImpl @Inject constructor(
                     ),
                 ).collect { event ->
                     when (event) {
-                        is StreamEvent.Delta -> {
-                            roundContent += event.text
-                            content += event.text
-                            lastStream = publishStreaming(
-                                conversationId = conversation.id,
-                                messageId = assistantId,
-                                content = content,
-                                reasoning = reasoning,
-                                lastPublish = lastStream,
-                            )
-                            lastFlush = flush(assistantId, content, reasoning, lastFlush, force = false)
-                        }
-                        is StreamEvent.Reasoning -> {
-                            roundReasoning += event.text
-                            reasoning += event.text
-                            lastStream = publishStreaming(
-                                conversationId = conversation.id,
-                                messageId = assistantId,
-                                content = content,
-                                reasoning = reasoning,
-                                lastPublish = lastStream,
-                            )
-                            lastFlush = flush(assistantId, content, reasoning, lastFlush, force = false)
+                        is StreamEvent.Delta, is StreamEvent.Reasoning -> {
+                            val text = if (event is StreamEvent.Delta) event.text else (event as StreamEvent.Reasoning).text
+                            val update = output.append(text, event is StreamEvent.Reasoning, SystemClock.elapsedRealtime())
+                            if (update.show) {
+                                val value = StreamingText(assistantId, output.answerText(), output.reasoningText())
+                                streaming.update { it + (conversation.id to value) }
+                            }
+                            if (update.store) {
+                                messageDao.updateBody(
+                                    assistantId, output.answerText(), output.reasoningText(), MessageStatus.STREAMING.name, "",
+                                )
+                            }
                         }
                         is StreamEvent.ToolCalls -> {
                             pendingTools = event.calls
@@ -689,8 +700,8 @@ class ChatRepositoryImpl @Inject constructor(
                 if (failed != null) {
                     messageDao.updateBody(
                         assistantId,
-                        content,
-                        reasoning,
+                        output.answerText(),
+                        output.reasoningText(),
                         MessageStatus.FAILED.name,
                         failed,
                     )
@@ -704,8 +715,8 @@ class ChatRepositoryImpl @Inject constructor(
                     call.name.equals(DoubaoProvider.GENERATE_IMAGE_TOOL, ignoreCase = true)
                 }
                 if (enableTool && imageCall != null) {
-                    val body = content.ifBlank {
-                        if (reasoning.isNotBlank()) context.getString(R.string.thinking_only_reply) else ""
+                    val body = output.answerText().ifBlank {
+                        if (output.reasoningText().isNotBlank()) context.getString(R.string.thinking_only_reply) else ""
                     }
                     handleImageTools(assistantId, conversation, pendingTools, body)
                     messageDao.updateUsage(assistantId, usagePrompt, usageCompletion)
@@ -720,10 +731,10 @@ class ChatRepositoryImpl @Inject constructor(
                     it.name in offeredNames && (toolRegistry.spec(it.name) != null || McpProtocol.isMcpToolName(it.name))
                 }
                 if (executable.isEmpty() || round >= MAX_TOOL_ROUNDS) {
-                    val body = content.ifBlank {
-                        if (reasoning.isNotBlank()) context.getString(R.string.thinking_only_reply) else ""
+                    val body = output.answerText().ifBlank {
+                        if (output.reasoningText().isNotBlank()) context.getString(R.string.thinking_only_reply) else ""
                     }
-                    messageDao.updateBody(assistantId, body, reasoning, MessageStatus.DONE.name, "")
+                    messageDao.updateBody(assistantId, body, output.reasoningText(), MessageStatus.DONE.name, "")
                     messageDao.updateToolTrace(assistantId, trace.toString())
                     messageDao.updateUsage(assistantId, usagePrompt, usageCompletion)
                     settingsRepository.rememberRecent(provider, model)
@@ -736,7 +747,7 @@ class ChatRepositoryImpl @Inject constructor(
                 // 把这一轮的助手回复与工具结果追加进历史，再请求下一轮。
                 working += WireMessage(
                     role = Role.ASSISTANT,
-                    text = roundContent,
+                    text = output.roundText(),
                     toolCalls = executable,
                     thoughtSignature = pendingThoughtSignature,
                 )
@@ -766,8 +777,8 @@ class ChatRepositoryImpl @Inject constructor(
                 }
                 messageDao.updateBody(
                     assistantId,
-                    content,
-                    reasoning,
+                    output.answerText(),
+                    output.reasoningText(),
                     MessageStatus.STREAMING.name,
                     "",
                 )
@@ -776,14 +787,14 @@ class ChatRepositoryImpl @Inject constructor(
                 round++
             }
         } catch (cancelled: CancellationException) {
-            finishCancelled(assistantId, content, reasoning, terminal)
+            finishCancelled(assistantId, output.answerText(), output.reasoningText(), terminal)
             throw cancelled
         } catch (error: Exception) {
             if (assistantId != 0L && !terminal) {
                 messageDao.updateBody(
                     assistantId,
-                    content,
-                    reasoning,
+                    output.answerText(),
+                    output.reasoningText(),
                     MessageStatus.FAILED.name,
                     error.message ?: context.getString(R.string.request_failed),
                 )
@@ -1141,33 +1152,6 @@ class ChatRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun flush(
-        id: Long,
-        content: String,
-        reasoning: String,
-        lastFlush: Long,
-        force: Boolean,
-    ): Long {
-        val now = SystemClock.elapsedRealtime()
-        if (!force && now - lastFlush < FLUSH_INTERVAL_MS) return lastFlush
-        messageDao.updateBody(id, content, reasoning, MessageStatus.STREAMING.name, "")
-        return now
-    }
-
-    /** 把最新正文推到内存流；节流到几十毫秒，避免每个 token 都触发一次重组。 */
-    private fun publishStreaming(
-        conversationId: Long,
-        messageId: Long,
-        content: String,
-        reasoning: String,
-        lastPublish: Long,
-    ): Long {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastPublish < STREAM_INTERVAL_MS) return lastPublish
-        streaming.update { it + (conversationId to StreamingText(messageId, content, reasoning)) }
-        return now
-    }
-
     private data class StreamingText(
         val messageId: Long,
         val content: String,
@@ -1190,6 +1174,24 @@ class ChatRepositoryImpl @Inject constructor(
         updatedAt = updatedAt,
         thinking = thinking,
         leafMessageId = leafMessageId,
+        pinned = pinned,
+        archived = archived,
+        trashedAt = trashedAt,
+    )
+
+    /** Minimal list projection. Detail/edit paths always re-read the full entity. */
+    private fun LibraryRow.toLibraryConversation(): Conversation = Conversation(
+        id = id,
+        title = if (isUntitled(title)) "" else title,
+        provider = ProviderId.valueOf(provider),
+        model = model,
+        systemPrompt = "",
+        updatedAt = updatedAt,
+        pinned = pinned,
+        archived = archived,
+        trashedAt = trashedAt,
+        hasAttachments = hasAttachments,
+        preview = preview?.trim()?.replace('\n', ' ')?.take(120),
     )
 
     private fun ConversationSummaryRow.toDomain(): Conversation = Conversation(
@@ -1203,6 +1205,9 @@ class ChatRepositoryImpl @Inject constructor(
         thinking = thinking,
         preview = preview?.trim()?.replace('\n', ' ')?.take(120),
         totalTokens = totalTokens,
+        archived = archived,
+        trashedAt = trashedAt,
+        hasAttachments = hasAttachments,
     )
 
     private fun MessageEntity.toDomain(attachments: List<MessageAttachment> = emptyList()): ChatMessage =
@@ -1247,10 +1252,6 @@ class ChatRepositoryImpl @Inject constructor(
         private const val MAX_TOOL_ROUNDS = 3
         /** 历史附图 base64 后的总字符预算（约 4.5 MB 原始数据）。 */
         private const val IMAGE_HISTORY_CHARS = 6_000_000L
-        /** 数据库兜底落盘间隔：正文平时只在内存里，进程被杀最多回退这么多内容。 */
-        private const val FLUSH_INTERVAL_MS = 1_000L
-        /** 内存流式文本的界面刷新间隔。 */
-        private const val STREAM_INTERVAL_MS = 60L
         private const val LEGACY_NEW_CHAT_ZH = "新对话"
         private const val LEGACY_NEW_CHAT_EN = "New chat"
     }

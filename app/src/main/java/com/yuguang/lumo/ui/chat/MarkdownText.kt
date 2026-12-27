@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,10 +69,18 @@ fun MarkdownText(
     streaming: Boolean = false,
     onRunArtifact: ((ExtractedArtifact) -> Unit)? = null,
     onSaveArtifact: ((ExtractedArtifact) -> Unit)? = null,
+    onTextLongPress: ((Int) -> Unit)? = null,
 ) {
-    val blocks = rememberMarkdownBlocks(text, streaming)
+    // Plain answers have no fences. Avoid splitting and copying every line for
+    // every partial update just to discover that it is a single block.
+    val blocks = if ("```" in text) rememberMarkdownBlocks(text, streaming) else emptyList()
     if (blocks.none { it is MarkdownBlock.Code }) {
-        InlineMarkdown(text = text.trim(), modifier = modifier, color = color, style = style)
+        InlineMarkdown(
+            text = text.trim(), modifier = modifier, color = color, style = style,
+            onTextLongPress = onTextLongPress?.let { open ->
+                { offset -> open(text.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0) + offset) }
+            },
+        )
         return
     }
     var artifactIdx = 0
@@ -86,6 +95,9 @@ fun MarkdownText(
                             modifier = Modifier.fillMaxWidth(),
                             color = color,
                             style = style,
+                        onTextLongPress = onTextLongPress?.let { open ->
+                            { offset -> open(text.indexOf(block.text.trim()).coerceAtLeast(0) + offset) }
+                        },
                         )
                     }
                 }
@@ -151,15 +163,22 @@ private fun InlineMarkdown(
     modifier: Modifier = Modifier,
     color: Color,
     style: TextStyle,
+    onTextLongPress: ((Int) -> Unit)? = null,
 ) {
     val linkColor = MaterialTheme.colorScheme.primary
     val annotated = remember(text, color, linkColor) { parseMarkdown(text, color, linkColor) }
     val uriHandler = LocalUriHandler.current
+    val currentLongPress by rememberUpdatedState(onTextLongPress)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     BasicText(
         text = annotated,
-        modifier = modifier.pointerInput(annotated) {
-            detectTapGestures { pos ->
+        modifier = modifier.pointerInput(text, annotated, onTextLongPress != null) {
+            detectTapGestures(
+                onLongPress = if (onTextLongPress == null) null else { pos ->
+                    val offset = layout?.getOffsetForPosition(pos) ?: 0
+                    currentLongPress?.invoke(pressedSourceOffset(text, annotated.text, offset))
+                },
+            ) { pos ->
                 val layoutResult = layout ?: return@detectTapGestures
                 val offset = layoutResult.getOffsetForPosition(pos)
                 annotated.getStringAnnotations("URL", offset, offset)
@@ -401,6 +420,8 @@ private val HeadingMarker = Regex("""^#{1,6}\s+""")
 private val QuoteMarker = Regex("""^>\s?""")
 private val HorizontalRule = Regex("""^([-*_])\1{2,}$""")
 private val BulletMarker = Regex("""^\s*[-*+]\s+""", RegexOption.MULTILINE)
+private val InlineImage = Regex("""!\[([^\]]*)]\(([^)]+)\)""")
+private val ImageUrl = Regex("""!\[[^\]]*]\(([^)]+)\)""")
 
 /**
  * 把模型常吐的块级记号收敛成「一看就干净」的正文：
@@ -426,8 +447,16 @@ internal fun normalizeMarkdown(source: String): String {
 }
 
 internal fun parseMarkdown(source: String, color: Color, linkColor: Color): AnnotatedString {
-    val cleaned = normalizeMarkdown(source)
-        .replace(Regex("""!\[([^\]]*)]\(([^)]+)\)"""), "$1 ($2)")
+    // Common plain-language responses need just one style span, without a
+    // line split, regular expressions or a character-at-a-time append loop.
+    if ('*' !in source && '`' !in source && '[' !in source && '#' !in source &&
+        '>' !in source && '-' !in source && '+' !in source && '_' !in source && '\r' !in source
+    ) {
+        return buildAnnotatedString { withStyle(SpanStyle(color = color)) { append(source) } }
+    }
+    val cleaned = normalizeMarkdown(source).let {
+        if ("![" in it) it.replace(InlineImage, "$1 ($2)") else it
+    }
     return buildAnnotatedString {
         withStyle(SpanStyle(color = color)) {
             var i = 0
@@ -498,7 +527,7 @@ internal fun parseMarkdown(source: String, color: Color, linkColor: Color): Anno
 
 /** 只认 http(s)，避免把模型给出的相对路径或奇怪 scheme 交给图片加载器。 */
 fun extractMarkdownImageUrls(text: String): List<String> =
-    Regex("""!\[[^\]]*]\(([^)]+)\)""")
+    if ("![" !in text) emptyList() else ImageUrl
         .findAll(text)
         .map { it.groupValues[1].trim() }
         .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }

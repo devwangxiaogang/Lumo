@@ -123,10 +123,17 @@ class ShellViewModel @Inject constructor(
     private val chatRepository: com.yuguang.lumo.domain.ChatRepository,
     private val speechGateway: com.yuguang.lumo.data.remote.GatewaySpeechClient,
 ) : ViewModel() {
+    private var launching = false
     fun createNewChat(onCreated: (Long) -> Unit) {
+        if (launching) return
+        launching = true
         viewModelScope.launch {
-            val (provider, model) = settings.startingModel()
-            onCreated(chatRepository.createConversation(provider, model))
+            try {
+                val (provider, model) = settings.startingModel()
+                onCreated(chatRepository.openBlank(provider, model))
+            } finally {
+                launching = false
+            }
         }
     }
     val scene: StateFlow<String?> = prefs.scene

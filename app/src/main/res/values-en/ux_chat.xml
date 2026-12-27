@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_back_to_reading">Back to reading</string>
+    <string name="chat_unseen_content">New content · Jump to latest</string>
+    <string name="chat_ask_heading">Ask about this passage</string>
+    <string name="chat_ask_short">Ask</string>
+    <string name="chat_ask_action">Ask about a passage</string>
+    <string name="chat_reply_action">Help me reply</string>
+    <string name="chat_ask_button">Ask about this passage</string>
+    <string name="chat_stop_ask">Stop</string>
+    <string name="chat_ask_answer">Answer to your question</string>
+    <string name="chat_ask_hint">What would you like to know?</string>
+    <string name="chat_ask_scope">Only this passage and your question go to %1$s through the current service. Model charges may apply.</string>
+    <string name="chat_close_reader">Return to your reading position</string>
+    <string name="chat_choose_passage">Choose passage</string>
+    <string name="chat_passage_number">Passage %1$d of %2$d</string>
+    <string name="chat_passage_selected">Selected passage</string>
+    <string name="chat_full_passage">Show full passage</string>
+    <string name="chat_fewer_lines">Collapse passage</string>
+    <string name="chat_question_limit">Maximum question length (characters) · %1$d</string>
+    <string name="chat_asking">Preparing an answer. Your place is saved.</string>
+    <string name="chat_ask_empty">No answer received. Your question is still here.</string>
+    <string name="chat_ask_failed">Could not complete the request. Check your network and model.</string>
+    <string name="chat_keep_note">Keep beside answer</string>
+    <string name="chat_ask_note_scope">Notes stay on this screen only. They are not saved in chat history or sent with the next turn.</string>
+    <string name="chat_note_title">Passage %1$d · %2$s</string>
+    <string name="chat_remove_note">Remove note</string>
+    <string name="chat_preserved_input">Your draft is safe. Clear the composer before inserting another draft.</string>
+    <string name="chat_missing_position">Message removed or no longer on this branch.</string>
+    <string name="chat_reply_unavailable">The source or service has changed. Select the message again.</string>
+    <string name="chat_empty_suggestion_hint">Pick an example to fill the composer. Nothing is sent until you choose Send.</string>
+    <string name="chat_pause_following">Pause automatic scrolling</string>
+    <string name="chat_resume_following">Follow the latest answer</string>
+    <string name="chat_message_menu">Show actions for this message</string>
+    <string name="chat_question_unavailable">The source or service changed. The follow-up was stopped.</string>
+    <string name="chat_edit_failed">Could not send. Your edits are still here.</string>
+</resources>

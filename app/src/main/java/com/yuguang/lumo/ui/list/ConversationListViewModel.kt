@@ -6,6 +6,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yuguang.lumo.data.ChatSearch
+import com.yuguang.lumo.data.ConversationOrganizer
+import com.yuguang.lumo.domain.ConversationShelf
+import com.yuguang.lumo.domain.LibraryAction
+import com.yuguang.lumo.domain.LibraryChange
+import kotlinx.coroutines.delay
 import com.yuguang.lumo.data.local.SearchHitRow
 import com.yuguang.lumo.domain.ChatRepository
 import com.yuguang.lumo.domain.ModelCatalogRepository
@@ -19,7 +24,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -30,6 +34,8 @@ class ConversationListViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val modelCatalog: ModelCatalogRepository,
     private val search: ChatSearch,
+    private val organizer: ConversationOrganizer,
+    private val uiPreferences: com.yuguang.lumo.ui.prefs.UiPreferences,
 ) : ViewModel() {
     /** 新建对话对话框里「开始」使用的模型。 */
     var starting by mutableStateOf(SelectedModel(ProviderId.DOUBAO, ProviderId.DOUBAO.defaultModel))
@@ -55,6 +61,7 @@ class ConversationListViewModel @Inject constructor(
         if (!searching) return
         searchJob = viewModelScope.launch {
             try {
+                delay(180)
                 search.search(query.trim()).collect {
                     if (generation == searchGeneration) {
                         hits = it
@@ -81,16 +88,50 @@ class ConversationListViewModel @Inject constructor(
         viewModelScope.launch { starting = settingsRepository.startingModel() }
     }
 
-    val conversations: StateFlow<List<Conversation>> = repository.observeConversations()
+    val denseList = uiPreferences.denseList
+    fun setDenseList(value: Boolean) = uiPreferences.setDenseList(value)
+
+    val library: StateFlow<List<Conversation>> = repository.observeLibrary()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val catalogs: StateFlow<Map<ProviderId, List<ModelChoice>>> = modelCatalog.observeAllProviders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     suspend fun create(provider: ProviderId, model: String): Long =
-        repository.createConversation(provider, model)
+        repository.openBlank(provider, model)
 
-    fun delete(id: Long) {
-        viewModelScope.launch { repository.deleteConversation(id) }
+    /** Selection stays in memory across rotation, never serialized as thousands of Bundle entries. */
+    internal var manager by mutableStateOf<LibraryEntry?>(null)
+
+    var organizing by mutableStateOf(false)
+        private set
+    var change by mutableStateOf<LibraryChange?>(null)
+        private set
+    var organizeFailed by mutableStateOf(false)
+        private set
+
+    fun clearNotice() {
+        change = null
+        organizeFailed = false
+    }
+
+    suspend fun matchingBodies(query: String, shelf: ConversationShelf): Set<Long> =
+        organizer.bodyMatches(query, shelf)
+
+    fun organize(action: LibraryAction, rows: List<Conversation>) {
+        if (organizing || rows.isEmpty()) return
+        clearNotice()
+        organizing = true
+        viewModelScope.launch {
+            try {
+                change = organizer.apply(action, rows, repository::protectedConversationIds)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                organizeFailed = true
+            } finally {
+                organizing = false
+            }
+        }
     }
 
     fun setPinned(id: Long, pinned: Boolean) {

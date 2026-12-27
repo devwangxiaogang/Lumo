@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +67,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +93,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -104,8 +107,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.yuguang.lumo.R
+import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.domain.model.VoiceChoice
 import com.yuguang.lumo.domain.voice.VoicePersonaId
+import com.yuguang.lumo.ui.assist.ReplyAssistantDialog
 import com.yuguang.lumo.ui.camera.CameraEyePreview
 import com.yuguang.lumo.ui.camera.rememberCameraEyeController
 import com.yuguang.lumo.ui.chat.SpeechInput
@@ -233,6 +238,7 @@ fun VoiceChatScreen(
     val state = viewModel.state
     LaunchedEffect(state.openSavedConversationId) {
         state.openSavedConversationId?.let { id ->
+            viewModel.dismissReply()
             viewModel.consumeOpenSavedConversation()
             onOpenChat(id)
         }
@@ -255,17 +261,20 @@ fun VoiceChatScreen(
     val needCameraText = stringResource(R.string.vision_need_camera)
     val noFrameText = stringResource(R.string.vision_frame_failed)
     val cameraController = rememberCameraEyeController()
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable(gatewayRevision) { mutableStateOf("") }
     var voicePhase by remember { mutableStateOf(VoicePhase.Idle) }
     var localError by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showRoles by remember { mutableStateOf(false) }
     var reviewHidden by rememberSaveable { mutableStateOf(false) }
     val reviewing = !state.connected && !state.connecting && !reviewHidden && state.turns.isNotEmpty()
+    val replySource = if (reviewing) viewModel.replySource(gatewayRevision) else null
+    var confirmRedial by remember { mutableStateOf(false) }
     val startCall = {
         localError = null
         reviewHidden = false
-        viewModel.startSession()
+        if (state.transcriptSaveFailed && state.turns.isNotEmpty()) confirmRedial = true
+        else viewModel.startSession()
     }
     var showTextInput by remember { mutableStateOf(false) }
     var heldStaged by remember { mutableStateOf<Boolean?>(null) }
@@ -295,7 +304,7 @@ fun VoiceChatScreen(
             cameraPermission.launch(Manifest.permission.CAMERA)
         }
     }
-    val speech = remember {
+    val speech = remember(context, viewModel, gatewayRevision) {
         SpeechInput(
             context = context,
             onText = { spoken ->
@@ -342,17 +351,14 @@ fun VoiceChatScreen(
     }
     val speakingNow = state.holding || state.speaking || voicePhase == VoicePhase.Listening
     val motion = LocalMotionEnabled.current
-    val level by animateFloatAsState(
-        targetValue = state.amplitude,
-        animationSpec = tween(if (motion) 120 else 0),
-        label = "voiceLevel",
-    )
+    val level = viewModel.level
+    val canSubmitText = state.connected && !state.holding && voicePhase == VoicePhase.Idle && input.isNotBlank()
     BackHandler {
         when {
             showTextInput -> showTextInput = false
             state.connected || state.connecting -> viewModel.hangUp()
-            reviewing -> reviewHidden = true
-            else -> onBack()
+            reviewing -> { viewModel.dismissReply(); reviewHidden = true }
+            else -> { viewModel.dismissReply(); onBack() }
         }
     }
     // 保持待机、通话和回看时的背景与主控位置一致。
@@ -389,12 +395,23 @@ fun VoiceChatScreen(
                 state = state, phase = voicePhase, palette = palette, active = speakingNow, level = level,
                 reviewing = reviewing, toggleCamera = toggleEye, settings = { showSettings = true },
                 save = { viewModel.saveTranscriptNow(openChat = false) },
-                openSaved = { state.savedConversationId?.let(onOpenChat) },
+                interrupt = { viewModel.interruptAnswer() },
+                openSaved = { viewModel.dismissReply(); state.savedConversationId?.let(onOpenChat) },
                 dismissReview = { reviewHidden = true; viewModel.clearSavedBanner() },
                 hangUp = viewModel::hangUp,
             )
             Spacer(Modifier.height(6.dp))
-            if (state.transcriptSaveFailed && !state.savingTranscript) {
+            if (state.transcriptSaveConflict && !state.connecting) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.voice_snapshot_changed), color = palette.textDim,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = viewModel::saveTranscriptAsNew) {
+                        Text(stringResource(R.string.voice_save_separately))
+                    }
+                }
+            } else if (state.transcriptSaveFailed && !state.savingTranscript && !state.connecting) {
                 com.yuguang.lumo.ui.components.ErrorCard(
                     message = stringResource(R.string.voice_transcript_save_failed),
                     onRetry = { viewModel.saveTranscriptNow(openChat = false) },
@@ -433,6 +450,7 @@ fun VoiceChatScreen(
                     }
                     IconButton(
                         onClick = viewModel::flipLens,
+                        enabled = !state.holding && voicePhase == VoicePhase.Idle,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)
@@ -465,11 +483,15 @@ fun VoiceChatScreen(
                 if (reading) {
                     CallTranscript(
                         modifier = Modifier.fillMaxSize(),
-                        state = state,
+                        turns = state.turns,
+                        interruptedTurns = state.interruptedTurns,
+                        partialUser = state.partialUserText,
+                        partialAnswer = state.partialAnswer,
                         palette = palette,
                         largeText = largeText,
                         error = error,
-                        onRetry = if (error == noFrameText && state.visionEyeEnabled && input.isNotBlank()) {
+                        onReply = if (reviewing) viewModel::selectReplySource else null,
+                        onRetry = if (error == noFrameText && state.visionEyeEnabled && canSubmitText) {
                             { if (viewModel.sendText(input)) { input = ""; localError = null } }
                         } else null,
                     )
@@ -486,7 +508,7 @@ fun VoiceChatScreen(
                                 message = error,
                                 onRetry = when {
                                     !state.connected -> startCall
-                                    error == noFrameText && state.visionEyeEnabled && input.isNotBlank() -> {
+                                    error == noFrameText && state.visionEyeEnabled && canSubmitText -> {
                                         { if (viewModel.sendText(input)) { input = ""; localError = null } }
                                     }
                                     else -> null
@@ -495,6 +517,13 @@ fun VoiceChatScreen(
                         }
                     }
                 }
+            }
+            if (reviewing) {
+                Text(
+                    stringResource(R.string.voice_review_reply_hint), color = palette.textDim,
+                    fontSize = 13.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                )
             }
             if (showTextInput) {
                 Spacer(Modifier.height(8.dp))
@@ -518,7 +547,7 @@ fun VoiceChatScreen(
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
-                            if (state.connected && input.isNotBlank()) {
+                            if (canSubmitText) {
                                 if (viewModel.sendText(input)) input = ""
                             }
                         },
@@ -535,7 +564,7 @@ fun VoiceChatScreen(
                             onClick = {
                                 if (viewModel.sendText(input)) input = ""
                             },
-                            enabled = state.connected && input.isNotBlank(),
+                            enabled = canSubmitText,
                         ) {
                             Icon(LumoIcons.Send, contentDescription = stringResource(R.string.send), tint = palette.accent)
                         }
@@ -549,6 +578,7 @@ fun VoiceChatScreen(
             ) {
                 IconButton(
                     onClick = { showTextInput = !showTextInput },
+                    enabled = !state.holding && voicePhase != VoicePhase.Listening,
                     modifier = Modifier.size(48.dp).background(palette.card, CircleShape),
                 ) {
                     Icon(
@@ -585,7 +615,12 @@ fun VoiceChatScreen(
                             } else {
                                 localError = null
                                 val staged = state.fallback || state.visionEyeEnabled
-                                val started = if (staged) { speech.start(""); true } else viewModel.pressStart()
+                                val started = if (staged) {
+                                    if (viewModel.interruptAnswer()) {
+                                        speech.start("")
+                                        voicePhase == VoicePhase.Listening
+                                    } else false
+                                } else viewModel.pressStart()
                                 if (started) heldStaged = staged
                                 started
                             }
@@ -593,7 +628,10 @@ fun VoiceChatScreen(
                     },
                     onRelease = { released ->
                         when (heldStaged) {
-                            true -> if (released) speech.stop() else speech.destroy()
+                            true -> if (released) speech.stop() else {
+                                speech.destroy()
+                                voicePhase = VoicePhase.Idle
+                            }
                             false -> if (released) viewModel.pressEnd() else viewModel.cancelHold()
                             null -> Unit
                         }
@@ -619,6 +657,26 @@ fun VoiceChatScreen(
         }
     }
 
+    replySource?.let { selected ->
+        ReplyAssistantDialog(source = selected, onDismiss = viewModel::dismissReply)
+    }
+    if (confirmRedial) {
+        AlertDialog(
+            onDismissRequest = { confirmRedial = false },
+            title = { Text(stringResource(R.string.voice_unsaved_title)) },
+            text = { Text(stringResource(R.string.voice_unsaved_detail)) },
+            confirmButton = {
+                TextButton(onClick = { confirmRedial = false; viewModel.startSession() }) {
+                    Text(stringResource(R.string.voice_start))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRedial = false }) {
+                    Text(stringResource(R.string.voice_keep_reviewing))
+                }
+            },
+        )
+    }
     if (showRoles && !state.connected && !state.connecting) {
         VoiceRoleSheet(
             state = state, palette = palette,
@@ -692,9 +750,12 @@ private fun VoiceEnginePill(
 }
 
 @Composable
-private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: Float, palette: VoicePalette) {
+private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, level: State<Float>, palette: VoicePalette) {
     val apple = LocalSkin.current == Skin.Apple
     val motion = LocalMotionEnabled.current
+    val amplitude = animateFloatAsState(
+        if (motion && active) level.value else 0f, tween(if (motion) 120 else 0), label = "voice-level",
+    )
     if (apple) {
         AppleLiquidOrb(active = active, connected = connected, size = size, amplitude = amplitude, motion = motion, palette = palette)
         return
@@ -716,11 +777,12 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
     val ring = if (active && connected) palette.accent else palette.accent.copy(alpha = 0.72f)
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
+            val intensity = amplitude.value
             val r = this.size.minDimension / 2f
             val drift = pulse?.value ?: 0.5f
             // 外圈呼吸光晕：石青 12% 起，只在发声时更亮 —— 不抢宣纸盘的墨。
             val glow = if (active && connected) {
-                0.12f + 0.10f * (1f - drift) + 0.10f * amplitude
+                0.12f + 0.10f * (1f - drift) + 0.10f * intensity
             } else {
                 0.12f + 0.05f * (1f - drift)
             }
@@ -728,7 +790,7 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
             // 宣纸圆盘
             drawCircle(palette.disc, radius = r * 0.66f)
             drawCircle(palette.discInk.copy(alpha = 0.06f), radius = r * 0.66f, style = Stroke(width = 1.dp.toPx()))
-            val ringWidth = (2f + if (active && connected) amplitude * 1.6f else 0f) * density
+            val ringWidth = (2f + if (active && connected) intensity * 1.6f else 0f) * density
             drawCircle(ring, radius = r * 0.66f, style = Stroke(width = ringWidth))
             // 音量条：墨线，九道短笔
             val bars = 9
@@ -736,7 +798,7 @@ private fun VoiceOrb(active: Boolean, connected: Boolean, size: Dp, amplitude: F
             for (i in 0 until bars) {
                 val phase = (barPhase?.value ?: 0f) * 2f * PI.toFloat() + i * 0.9f
                 val wave = abs(sin(phase))
-                val energy = if (active) (0.45f + amplitude * 1.8f) else 0.9f
+                val energy = if (active) (0.45f + intensity * 1.8f) else 0.9f
                 val h = r * (0.07f + 0.19f * wave) * energy
                 val x = this.size.width / 2f + (i - (bars - 1) / 2f) * r * 0.125f
                 drawRoundRect(
@@ -788,12 +850,18 @@ half4 main(float2 fragCoord) {
 }
 """
 
+private fun orbEnergy(active: Boolean, connected: Boolean, amplitude: Float): Float = when {
+    active && connected -> (0.55f + amplitude * 1.45f).coerceIn(0.45f, 1.6f)
+    connected -> 0.42f
+    else -> 0.28f
+}
+
 @Composable
 private fun AppleLiquidOrb(
     active: Boolean,
     connected: Boolean,
     size: Dp,
-    amplitude: Float,
+    amplitude: State<Float>,
     motion: Boolean,
     palette: VoicePalette,
 ) {
@@ -806,11 +874,6 @@ private fun AppleLiquidOrb(
         )
     } else null
 
-    val energy = when {
-        active && connected -> (0.55f + amplitude * 1.45f).coerceIn(0.45f, 1.6f)
-        connected -> 0.42f
-        else -> 0.28f
-    }
 
     val shader = if (android.os.Build.VERSION.SDK_INT >= 33) {
         remember { runCatching { android.graphics.RuntimeShader(APPLE_ORB_AGSL) }.getOrNull() }
@@ -821,14 +884,14 @@ private fun AppleLiquidOrb(
             modifier = Modifier
                 .size(size)
                 .graphicsLayer {
-                    val breath = if (active && connected) 1f + amplitude * 0.08f else 1f
+                    val breath = if (active && connected) 1f + amplitude.value * 0.08f else 1f
                     scaleX = breath
                     scaleY = breath
                 }
                 .drawBehind {
                     shader.setFloatUniform("uRes", this.size.width, this.size.height)
                     shader.setFloatUniform("uTime", phase?.value ?: 0f)
-                    shader.setFloatUniform("uEnergy", energy)
+                    shader.setFloatUniform("uEnergy", orbEnergy(active, connected, amplitude.value))
                     shader.setColorUniform("uColorA", palette.accent.toArgb())
                     shader.setColorUniform("uColorB", palette.celadon.toArgb())
                     shader.setColorUniform("uColorC", palette.gold.toArgb())
@@ -845,7 +908,10 @@ private fun AppleLiquidOrb(
                     val shift = kotlin.math.sin(p) * r * 0.14f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(palette.celadon.copy(alpha = 0.28f * energy), Color.Transparent),
+                            colors = listOf(
+                                palette.celadon.copy(alpha = 0.28f * orbEnergy(active, connected, amplitude.value)),
+                                Color.Transparent,
+                            ),
                             center = Offset(center.x, center.y),
                             radius = r * 1.0f,
                         ),
@@ -875,11 +941,12 @@ private fun CompactCallHeader(
     phase: VoicePhase,
     palette: VoicePalette,
     active: Boolean,
-    level: Float,
+    level: State<Float>,
     reviewing: Boolean,
     toggleCamera: () -> Unit,
     settings: () -> Unit,
     save: () -> Unit,
+    interrupt: () -> Unit,
     openSaved: () -> Unit,
     dismissReview: () -> Unit,
     hangUp: () -> Unit,
@@ -888,7 +955,7 @@ private fun CompactCallHeader(
     val saved = state.turns.isNotEmpty() && state.savedTurnCount == state.turns.size && !state.transcriptSaveFailed
     val title = when {
         reviewing -> stringResource(R.string.voice_last_call)
-        state.recovering -> stringResource(R.string.voice_recovering)
+        state.recovering -> stringResource(recoveryLabel(state.recoveryStep))
         state.connected && busy && (state.turns.isNotEmpty() || state.partialUserText.isNotBlank() ||
             state.partialAnswer.isNotBlank() || state.error != null) -> statusText(state, phase)
         state.connected && state.freeTier -> stringResource(R.string.voice_mode_free)
@@ -905,7 +972,7 @@ private fun CompactCallHeader(
         modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        VoiceOrb(active, connected = state.connected, size = 44.dp, amplitude = level, palette = palette)
+        VoiceOrb(active, connected = state.connected, size = 44.dp, level = level, palette = palette)
         Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
             VoiceFadeText(title, palette.text, 16)
@@ -922,7 +989,14 @@ private fun CompactCallHeader(
                 }
             }
         }
-        if (state.connected && state.turns.isNotEmpty()) {
+        if (state.canInterrupt && phase == VoicePhase.Idle) {
+            TextButton(onClick = interrupt, contentPadding = PaddingValues(horizontal = 5.dp)) {
+                Text(
+                    stringResource(R.string.voice_stop_answer), color = palette.accent,
+                    fontSize = 14.sp, maxLines = 1,
+                )
+            }
+        } else if (state.connected && state.turns.isNotEmpty() && !state.transcriptSaveConflict) {
             IconButton(onClick = save, enabled = !state.savingTranscript && !saved, modifier = Modifier.size(42.dp)) {
                 Icon(
                     if (saved) LumoIcons.Check else LumoIcons.Archive,
@@ -937,7 +1011,10 @@ private fun CompactCallHeader(
             }
         }
         if (state.connected) {
-            IconButton(onClick = toggleCamera, modifier = Modifier.size(42.dp)) {
+            IconButton(
+                onClick = toggleCamera, modifier = Modifier.size(42.dp),
+                enabled = !state.holding && phase == VoicePhase.Idle && !state.recovering,
+            ) {
                 Icon(
                     LumoIcons.Camera,
                     contentDescription = stringResource(if (state.visionEyeEnabled) R.string.vision_eye_on else R.string.vision_eye_off),
@@ -989,7 +1066,7 @@ private fun VoiceWelcome(
     phase: VoicePhase,
     palette: VoicePalette,
     largeText: Boolean,
-    level: Float,
+    level: State<Float>,
     openRoles: () -> Unit,
     settings: () -> Unit,
 ) {
@@ -1000,7 +1077,7 @@ private fun VoiceWelcome(
         !state.connected -> R.string.voice_idle_title
         preparing -> R.string.voice_mic_start
         hearing -> R.string.voice_listening
-        state.recovering -> R.string.voice_recovering
+        state.recovering -> recoveryLabel(state.recoveryStep)
         state.waitingForAnswer -> R.string.voice_waiting_answer
         state.speaking -> R.string.voice_speaking
         phase == VoicePhase.Recognizing -> R.string.recognizing
@@ -1083,10 +1160,13 @@ private fun VoiceRibbon(
     state: VoiceChatUiState,
     hearing: Boolean,
     palette: VoicePalette,
-    level: Float,
+    level: State<Float>,
     modifier: Modifier = Modifier,
 ) {
     val motion = LocalMotionEnabled.current
+    val intensity by animateFloatAsState(
+        if (motion) level.value else 0f, tween(if (motion) 120 else 0), label = "voice-ribbon-level",
+    )
     val phase by animateFloatAsState(
         when {
             hearing -> 2.35f
@@ -1106,7 +1186,8 @@ private fun VoiceRibbon(
     }
     val paths = remember { List(18) { Path() } }
     Canvas(modifier) {
-        val strength = 0.76f + if (motion) level * 0.46f else 0f
+        val strength = 0.76f + if (motion) intensity * 0.46f else 0f
+        val phaseNow = phase
         val center = size.height * 0.5f
         val width = size.width
         val pi = PI.toFloat()
@@ -1116,8 +1197,8 @@ private fun VoiceRibbon(
             for (i in 0..96) {
                 val x = i / 96f
                 val taper = sin(pi * x)
-                val wave = 0.63f * sin(3.9f * pi * x + 1.45f * weight + phase) +
-                    0.37f * sin(6.6f * pi * x - 2.5f * weight - phase * 0.56f)
+                val wave = 0.63f * sin(3.9f * pi * x + 1.45f * weight + phaseNow) +
+                    0.37f * sin(6.6f * pi * x - 2.5f * weight - phaseNow * 0.56f)
                 val y = center + center * strength * taper * (wave + (weight - 0.5f) * 0.54f)
                 if (i == 0) path.moveTo(0f, y) else path.lineTo(x * width, y)
             }
@@ -1154,18 +1235,22 @@ private fun VoiceRoleSheet(
 @Composable
 private fun CallTranscript(
     modifier: Modifier,
-    state: VoiceChatUiState,
+    turns: List<Pair<Role, String>>,
+    interruptedTurns: Set<Int>,
+    partialUser: String,
+    partialAnswer: String,
     palette: VoicePalette,
     largeText: Boolean,
     error: String?,
+    onReply: ((String) -> Unit)?,
     onRetry: (() -> Unit)?,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val animate = LocalMotionEnabled.current
     val showLatest by remember(list) { derivedStateOf { list.canScrollBackward } }
-    val lines = remember(state.turns, state.partialUserText, state.partialAnswer) {
-        voiceLines(state.turns, state.partialUserText, state.partialAnswer)
+    val lines = remember(turns, partialUser, partialAnswer) {
+        voiceLines(turns, partialUser, partialAnswer)
     }
     Box(modifier) {
         // Index zero stays anchored at the end during streaming. Stable message keys keep a
@@ -1177,20 +1262,23 @@ private fun CallTranscript(
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
         ) {
-            item(key = "latest") { Spacer(Modifier.height(1.dp)) }
+            item(key = "latest", contentType = "anchor") { Spacer(Modifier.height(1.dp)) }
             if (error != null) {
-                item(key = "error") {
+                item(key = "error", contentType = "error") {
                     com.yuguang.lumo.ui.components.ErrorCard(message = error, onRetry = onRetry)
                 }
             }
             items(
                 count = lines.size,
                 key = { index -> lines.lastIndex - index },
+                contentType = { "voice-line" },
             ) { index ->
-                val line = lines[lines.lastIndex - index]
+                val position = lines.lastIndex - index
+                val line = lines[position]
                 Bubble(
                     label = stringResource(if (line.mine) R.string.voice_you else R.string.voice_assistant),
                     text = line.text, mine = line.mine, palette = palette, streaming = line.draft, largeText = largeText,
+                    onReply = if (!line.draft && position !in interruptedTurns) onReply else null,
                 )
             }
         }
@@ -1223,10 +1311,12 @@ private fun Bubble(
     palette: VoicePalette,
     streaming: Boolean,
     largeText: Boolean,
+    onReply: ((String) -> Unit)?,
 ) {
     val context = LocalContext.current
     val currentText by rememberUpdatedState(text)
     val currentLabel by rememberUpdatedState(label)
+    val currentReply by rememberUpdatedState(onReply)
     val copy: () -> Boolean = {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText(currentLabel, currentText))
@@ -1234,6 +1324,7 @@ private fun Bubble(
         true
     }
     val copyAction = stringResource(R.string.voice_copy_message)
+    val replyAction = stringResource(R.string.voice_reply_selected)
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.TopEnd else Alignment.TopStart) {
         Surface(
             modifier = Modifier
@@ -1241,9 +1332,18 @@ private fun Bubble(
                 .wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
                 .semantics {
                     stateDescription = label
+                    if (onReply != null) onClick(label = replyAction) {
+                        currentReply?.invoke(currentText)
+                        true
+                    }
                     onLongClick(label = copyAction, action = copy)
                 }
-                .pointerInput(mine) { detectTapGestures(onLongPress = { copy() }) },
+                .pointerInput(mine, onReply != null) {
+                    detectTapGestures(
+                        onTap = if (onReply == null) null else { _ -> currentReply?.invoke(currentText) },
+                        onLongPress = { copy() },
+                    )
+                },
             shape = RoundedCornerShape(
                 topStart = 18.dp, topEnd = 18.dp,
                 bottomStart = if (mine) 18.dp else 5.dp,
@@ -1459,6 +1559,13 @@ private fun VoiceSettingsSheet(
     }
 }
 
+private fun recoveryLabel(step: VoiceRecoveryStep): Int = when (step) {
+    VoiceRecoveryStep.TRANSCRIBING -> R.string.voice_recovering
+    VoiceRecoveryStep.ANSWERING -> R.string.voice_recovered_generating
+    VoiceRecoveryStep.PREPARING_AUDIO -> R.string.voice_preparing_playback
+    VoiceRecoveryStep.IDLE -> R.string.voice_waiting_answer
+}
+
 @Composable
 private fun statusText(state: VoiceChatUiState, voicePhase: VoicePhase): String = when {
     state.connecting -> stringResource(R.string.voice_connecting)
@@ -1466,7 +1573,7 @@ private fun statusText(state: VoiceChatUiState, voicePhase: VoicePhase): String 
     state.holding && !state.micReady -> stringResource(R.string.voice_mic_start)
     state.holding || voicePhase == VoicePhase.Listening -> stringResource(R.string.voice_listening)
     state.speaking -> stringResource(R.string.voice_speaking)
-    state.recovering -> stringResource(R.string.voice_recovering)
+    state.recovering -> stringResource(recoveryLabel(state.recoveryStep))
     state.waitingForAnswer -> stringResource(R.string.voice_waiting_answer)
     state.fallback -> stringResource(R.string.voice_status_fallback)
     else -> stringResource(R.string.voice_status_connected_hint)

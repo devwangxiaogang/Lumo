@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_current_style">%1$s · %2$s</string>
+    <string name="appearance_system_now">System · %1$s now</string>
+    <string name="appearance_stored">Applied · Saved automatically</string>
+    <string name="appearance_autosave">Changes apply and save automatically</string>
+    <string name="appearance_undo">Undo</string>
+    <string name="appearance_preview_title">Preview</string>
+    <string name="appearance_preview_chat">Chat</string>
+    <string name="appearance_preview_translate">Translate</string>
+    <string name="appearance_preview_question">How can I ask for time to check?</string>
+    <string name="appearance_preview_answer">Try “Let me check and get back to you.”</string>
+    <string name="appearance_preview_original">让我先确认一下，再回复你。</string>
+    <string name="appearance_preview_translation">Let me check and get back to you.</string>
+    <string name="appearance_brightness">Color mode</string>
+    <string name="appearance_fixed_daily">A fixed background takes priority. Switch back to page backgrounds to resume daily changes.</string>
+    <string name="appearance_launcher_warning">Theme applied. The launcher icon could not be updated. Try again later.</string>
+    <string name="appearance_launcher_delay">The launcher may refresh the icon when you next return to the home screen.</string>
+</resources>

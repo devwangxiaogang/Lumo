@@ -11,10 +11,21 @@ fun List<ChatMessage>.overlayStreaming(
     messageId: Long,
     content: String,
     reasoning: String,
-): List<ChatMessage> = map { message ->
-    if (message.id == messageId && message.status == MessageStatus.STREAMING) {
-        message.copy(content = content, reasoning = reasoning)
-    } else {
-        message
-    }
+): List<ChatMessage> {
+    val index = indexOfLast { it.id == messageId }
+    if (index < 0) return this
+    val previous = this[index]
+    if (previous.status != MessageStatus.STREAMING) return this
+    if (previous.content == content && previous.reasoning == reasoning) return this
+    return StreamingMessages(this, index, previous.copy(content = content, reasoning = reasoning))
+}
+
+/** Share immutable Room rows. The active answer is normally last, so no history-sized copy. */
+private class StreamingMessages(
+    private val snapshot: List<ChatMessage>,
+    private val active: Int,
+    private val message: ChatMessage,
+) : AbstractList<ChatMessage>(), RandomAccess {
+    override val size: Int get() = snapshot.size
+    override fun get(index: Int): ChatMessage = if (index == active) message else snapshot[index]
 }

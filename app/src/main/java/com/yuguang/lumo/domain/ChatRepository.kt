@@ -14,7 +14,14 @@ data class ChatDraft(
     val uris: List<Uri> = emptyList(),
 )
 
-interface ChatRepository {    fun observeConversations(): Flow<List<Conversation>>
+interface ChatRepository {
+    fun observeConversations(): Flow<List<Conversation>>
+
+    /** 整理入口专用；普通列表、工作台和备份不展示最近删除。 */
+    fun observeLibrary(): Flow<List<Conversation>> = observeConversations()
+
+    /** 正在生成或仍有待接收草稿的会话不允许批量移动。 */
+    fun protectedConversationIds(): Set<Long> = emptySet()
 
     fun observeConversation(id: Long): Flow<Conversation?>
 
@@ -23,6 +30,9 @@ interface ChatRepository {    fun observeConversations(): Flow<List<Conversation
     fun isGenerating(conversationId: Long): Flow<Boolean>
 
     suspend fun createConversation(provider: ProviderId, model: String): Long
+
+    /** Only an explicit tap on New chat can reuse the immediately previous untouched placeholder. */
+    suspend fun openBlank(provider: ProviderId, model: String): Long = createConversation(provider, model)
 
     suspend fun updateModel(conversationId: Long, model: String): String?
 

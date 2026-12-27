@@ -21,10 +21,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -44,6 +42,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -53,22 +54,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -76,7 +73,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -93,8 +89,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -103,6 +97,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.toClipEntry
@@ -110,7 +105,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,6 +120,7 @@ import com.yuguang.lumo.domain.model.liveLanguages
 import com.yuguang.lumo.domain.model.livePairError
 import com.yuguang.lumo.domain.model.textLanguages
 import com.yuguang.lumo.domain.model.translationModels
+import com.yuguang.lumo.ui.assist.ReplyAssistantDialog
 import coil.compose.AsyncImage
 import com.yuguang.lumo.ui.chat.SpeechInput
 import com.yuguang.lumo.ui.chat.VoicePhase
@@ -135,7 +131,6 @@ import com.yuguang.lumo.ui.components.GlassChip
 import com.yuguang.lumo.ui.components.GlassTone
 import com.yuguang.lumo.ui.components.InkDivider
 import com.yuguang.lumo.ui.components.InkRipple
-import com.yuguang.lumo.ui.components.SealedSectionTitle
 import com.yuguang.lumo.ui.components.glass
 import com.yuguang.lumo.ui.languageLabel
 import com.yuguang.lumo.ui.shell.AppSection
@@ -153,7 +148,6 @@ import com.yuguang.lumo.ui.translationModelLabel
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -163,6 +157,9 @@ fun TranslateScreen(
     viewModel: TranslateViewModel = hiltViewModel(),
 ) {
     val state = viewModel.state
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+        viewModel.pausePreview()
+    }
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
     val managedSpeech = com.yuguang.lumo.ui.model.LocalManagedSpeech.current
     val gatewayRevision = com.yuguang.lumo.ui.model.LocalGatewayRevision.current
@@ -180,13 +177,14 @@ fun TranslateScreen(
     var browse by remember { mutableStateOf<RecordBrowse?>(null) }
     val liveActive = state.livePhase == LivePhase.Connecting || state.livePhase == LivePhase.Listening
     val faceActive = state.facePhase == LivePhase.Connecting || state.facePhase == LivePhase.Listening
+    val typing = state.tab == TranslateTab.Text && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val recordKind = when (state.tab) {
         TranslateTab.Live -> "LIVE"
         TranslateTab.Text -> "TEXT"
         TranslateTab.Photo -> "PHOTO"
         TranslateTab.Face -> "FACE"
     }
-    val tabRecords = state.records.filter { it.kind == recordKind }
+    val tabRecords = remember(state.records, recordKind) { state.records.filter { it.kind == recordKind } }
     LaunchedEffect(state.tab) { browse = null }
     LaunchedEffect(state.livePhase) {
         if (liveActive) browse = null
@@ -285,6 +283,7 @@ fun TranslateScreen(
         title = stringResource(R.string.nav_translate),
         onNavigate = { section ->
             if (section != AppSection.Translate) {
+                    viewModel.closeReply()
                 viewModel.leaveLive()
                 viewModel.clearPhoto()
             }
@@ -293,8 +292,11 @@ fun TranslateScreen(
         actions = {
             if (browse == null) {
                 IconButton(
-                    onClick = { if (!liveActive) browse = RecordBrowse.All },
-                    enabled = !liveActive,
+                        onClick = {
+                            viewModel.openHistory()
+                            browse = RecordBrowse.All
+                        },
+                        enabled = !liveActive && !faceActive,
                 ) {
                     Icon(LumoIcons.Clock, contentDescription = stringResource(R.string.history))
                 }
@@ -305,13 +307,14 @@ fun TranslateScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .then(if (state.tab == TranslateTab.Text || browse != null) Modifier.imePadding() else Modifier)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (browse == null) {
+            if (browse == null && !typing) {
                 TranslateModeSwitcher(
                     selected = state.tab,
-                    onSelect = viewModel::selectTab,
+                    onSelect = { viewModel.selectTab(it) },
                 )
             }
             AnimatedVisibility(
@@ -332,7 +335,10 @@ fun TranslateScreen(
                                 else -> null
                             }
                         },
-                        onOpen = { record -> browse = RecordBrowse.Detail(record.id, fromAll = browse is RecordBrowse.All) },
+                        onOpen = { record ->
+                            viewModel.openHistory()
+                            browse = RecordBrowse.Detail(record.id, fromAll = browse is RecordBrowse.All)
+                        },
                         onCopy = { text ->
                             scope.launch {
                                 clipboard.setClipEntry(ClipData.newPlainText(clipLabel, text).toClipEntry())
@@ -344,6 +350,9 @@ fun TranslateScreen(
                             viewModel.dismissMessage()
                         },
                         onDelete = viewModel::deleteRecord,
+                        onDeleteSelected = viewModel::deleteRecords,
+                        deleting = state.deletingRecords,
+                        notice = state.historyNotice,
                         onRetakePhoto = {
                             // 回到图片翻译页并直接拉起选图器：用户点「重新选一张」就是想马上再拍。
                             browse = null
@@ -383,11 +392,14 @@ fun TranslateScreen(
                         },
                         onSpeak = { text -> viewModel.speak("live-caption", text) },
                         onSpeakRecord = { record -> viewModel.speak("record:${record.id}", record.targetText) },
-                        onOpenRecord = { record -> browse = RecordBrowse.Detail(record.id, fromAll = false) },
+                        onOpenRecord = { record ->
+                            viewModel.openHistory()
+                            browse = RecordBrowse.Detail(record.id, fromAll = false)
+                        },
                         onTry = {
                             // 示例句直接带到文本模式：用户不用再想「翻什么」。
-                            viewModel.updateInput(sampleSentence)
                             viewModel.selectTab(TranslateTab.Text)
+                            viewModel.updateInput(sampleSentence)
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -459,19 +471,42 @@ fun TranslateScreen(
                         onSwap = viewModel::swapTextLanguages,
                         onPickModel = { picking = PickTarget.Model },
                         onInput = viewModel::updateInput,
+                        onEdit = viewModel::editInput,
+                        onPreview = viewModel::setPreviewEnabled,
+                        onPresent = viewModel::stopPresentationAudio,
+                        onReply = viewModel::openReply,
+                        typing = typing,
+                        onCancel = viewModel::cancelTranslation,
+                        onReplaceWord = viewModel::replaceWord,
+                        onUndoWord = viewModel::undoReplaceWord,
                         onClear = viewModel::clearInput,
-                        onTranslate = { viewModel.translate(save = true) },
-                        onCopy = {
-                            scope.launch {
-                                clipboard.setClipEntry(ClipData.newPlainText(clipLabel, state.output).toClipEntry())
+                        onTranslate = {
+                            if (state.translating || state.output.isNotBlank()) {
+                                viewModel.saveDisplayedTranslation()
+                            } else {
+                                viewModel.translate(save = true)
                             }
                         },
-                        onSpeak = { viewModel.speak("text-output", state.output) },
+                        onCopy = {
+                            scope.launch {
+                                if (viewModel.state.output == state.output && state.output.isNotBlank()) {
+                                    clipboard.setClipEntry(ClipData.newPlainText(clipLabel, state.output).toClipEntry())
+                                }
+                            }
+                        },
+                        onSpeak = {
+                            if (viewModel.state.output == state.output && state.output.isNotBlank()) {
+                                viewModel.speak("text-output", state.output)
+                            }
+                        },
                         onUseLocal = { text ->
                             viewModel.speak("local-once", text, forceLocal = true)
                             viewModel.dismissMessage()
                         },
-                        onOpenRecord = { record -> browse = RecordBrowse.Detail(record.id, fromAll = false) },
+                        onOpenRecord = { record ->
+                            viewModel.openHistory()
+                            browse = RecordBrowse.Detail(record.id, fromAll = false)
+                        },
                         onSpeakRecord = { record -> viewModel.speak("record:${record.id}", record.targetText) },
                         onVoicePhase = viewModel::setVoicePhase,
                         onVoiceResult = viewModel::applyVoiceInput,
@@ -491,6 +526,13 @@ fun TranslateScreen(
     }
     picking?.let { target ->
         OptionSheet(target = target, state = state, onDismiss = { picking = null }, viewModel = viewModel)
+    }
+    viewModel.pendingReply?.let { snapshot ->
+        ReplyAssistantDialog(
+            source = snapshot.original,
+            targetLanguage = languageLabel(snapshot.sourceLanguage, textLanguages).takeIf { it.isNotBlank() },
+            onDismiss = viewModel::closeReply,
+        )
     }
 }
 
@@ -838,6 +880,14 @@ private fun TextStage(
     onSwap: () -> Unit,
     onPickModel: () -> Unit,
     onInput: (String) -> Unit,
+    onEdit: (TextFieldValue) -> Unit,
+    onPreview: (Boolean) -> Unit,
+    onPresent: () -> Unit,
+    onReply: () -> Unit,
+    typing: Boolean,
+    onCancel: () -> Unit,
+    onReplaceWord: (TranslationWordEdit) -> Unit,
+    onUndoWord: () -> Unit,
     onClear: () -> Unit,
     onTranslate: () -> Unit,
     onCopy: () -> Unit,
@@ -900,28 +950,35 @@ private fun TextStage(
             onInput(if (state.input.isBlank()) text else state.input.trimEnd() + "\n" + text)
         }
     }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // 语言与模型合成一张卡：模型不再单独占一行悬在画心上。
-        LanguageCard(
-            source = languageLabel(state.textSource, textLanguages),
-            target = languageLabel(state.textTarget, textLanguages),
-            trailing = translationModelLabel(state.model),
-            onSource = onPickSource,
-            onTarget = onPickTarget,
-            onSwap = onSwap,
-            onTrailing = onPickModel,
-        )
+    val windowHeightPx = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
+    val compactHeight = with(LocalDensity.current) { windowHeightPx.toDp() < 480.dp }
+    val scroll = rememberScrollState()
+    Column(
+        modifier = if (compactHeight) modifier.verticalScroll(scroll) else modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            modifier = if (compactHeight) Modifier else Modifier.weight(1f).verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            TextWorkCard(
-                input = state.input,
-                output = state.output,
-                translating = state.translating,
-                speaking = state.speakingKey == "text-output",
-                voicePhase = state.voicePhase,
-                onInput = onInput,
+            LanguageCard(
+                source = languageLabel(state.textSource, textLanguages),
+                target = languageLabel(state.textTarget, textLanguages),
+                trailing = translationModelLabel(state.model),
+                onSource = onPickSource,
+                onTarget = onPickTarget,
+                onSwap = onSwap,
+                onTrailing = onPickModel,
+            )
+            TranslationWorkbench(
+                state = state,
+                onEdit = onEdit,
+                onPreview = onPreview,
+                onPresent = onPresent,
+                onReply = onReply,
+                onCancel = onCancel,
+                onReplaceWord = onReplaceWord,
+                onUndoWord = onUndoWord,
                 onClear = onClear,
                 onTranslate = onTranslate,
                 onCopy = onCopy,
@@ -944,6 +1001,7 @@ private fun TextStage(
             )
         }
         // 「按住说话」贴底：和同传的主按钮同一条基线，navigationBarsPadding 让手势条不压按钮。
+        if (typing && !listening && !recognizing) return@Column
         if (gatewayInputBlocked) {
             val check = com.yuguang.lumo.ui.model.LocalSpeechCheck.current
             if (check != null && !check.busy) {
@@ -957,7 +1015,7 @@ private fun TextStage(
         } else HoldToTalkButton(
             listening = listening,
             recognizing = recognizing,
-            enabled = !state.translating,
+            enabled = !state.translating && !state.composing,
             onRequestMic = onRequestMic,
             onStart = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -969,219 +1027,6 @@ private fun TextStage(
                 .fillMaxWidth()
                 .navigationBarsPadding(),
         )
-    }
-}
-
-/**
- * 文本工作台：原文与译文合成同一张宣纸，中间一道墨线。
- *
- * 原来拆成两张卡，读的时候视线要在两块之间跳；合起来之后原文在上、译文在下，
- * 底部一排 20dp 图标管粘贴 / 清空 / 复制 / 朗读 / 发送，触达都按 48dp 给足。
- */
-@Composable
-private fun TextWorkCard(
-    input: String,
-    output: String,
-    translating: Boolean,
-    speaking: Boolean,
-    voicePhase: VoicePhase,
-    onInput: (String) -> Unit,
-    onClear: () -> Unit,
-    onTranslate: () -> Unit,
-    onCopy: () -> Unit,
-    onSpeak: () -> Unit,
-    onPaste: () -> Unit,
-) {
-    val palette = LocalLumoPalette.current
-    val listening = voicePhase == VoicePhase.Listening
-    val recognizing = voicePhase == VoicePhase.Recognizing
-    val border by animateColorAsState(
-        targetValue = when {
-            listening -> MaterialTheme.colorScheme.primary
-            recognizing -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            else -> palette.glassBorder
-        },
-        label = "workCardBorder",
-    )
-    val shape = RoundedCornerShape(22.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glass(shape = shape, tone = GlassTone.Paper, level = 1f)
-            .border(1.dp, border, shape),
-    ) {
-        // ── 原文
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.source_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (recognizing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
-            }
-            BasicTextField(
-                value = input,
-                onValueChange = onInput,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 88.dp)
-                    .padding(top = 4.dp),
-                enabled = voicePhase == VoicePhase.Idle,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 17.sp,
-                    lineHeight = 26.sp,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onTranslate() }),
-                decorationBox = { inner ->
-                    Box {
-                        if (input.isEmpty()) {
-                            Text(
-                                when (voicePhase) {
-                                    VoicePhase.Listening -> stringResource(R.string.listening_ellipsis)
-                                    VoicePhase.Recognizing -> stringResource(R.string.recognizing)
-                                    VoicePhase.Idle -> stringResource(R.string.text_input_hint)
-                                },
-                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 26.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        inner()
-                    }
-                },
-            )
-        }
-        InkDivider(modifier = Modifier.padding(horizontal = 16.dp), alpha = 0.55f)
-        // ── 译文
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.target_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                if (translating) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 72.dp)
-                    .padding(top = 4.dp),
-            ) {
-                when {
-                    output.isNotBlank() -> Text(
-                        output,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp),
-                    )
-                    translating -> Text(
-                        stringResource(R.string.translating),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    else -> Text(
-                        stringResource(R.string.output_placeholder),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-            }
-        }
-        InkDivider(modifier = Modifier.padding(horizontal = 16.dp), alpha = 0.55f)
-        // ── 操作行：图标 20dp、间距 12dp，每颗 48dp 触达
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            TextActionIcon(
-                icon = LumoIcons.Doc,
-                contentDescription = stringResource(R.string.paste_input),
-                onClick = onPaste,
-            )
-            TextActionIcon(
-                icon = LumoIcons.Close,
-                contentDescription = stringResource(R.string.clear_input),
-                onClick = onClear,
-                enabled = input.isNotBlank(),
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            TextActionIcon(
-                icon = LumoIcons.Copy,
-                contentDescription = stringResource(R.string.copy_translation),
-                onClick = onCopy,
-                enabled = output.isNotBlank(),
-            )
-            TextActionIcon(
-                icon = if (speaking) LumoIcons.Stop else LumoIcons.Speaker,
-                contentDescription = stringResource(if (speaking) R.string.stop_reading else R.string.read_translation),
-                onClick = onSpeak,
-                enabled = output.isNotBlank(),
-            )
-            TextActionIcon(
-                icon = LumoIcons.Send,
-                contentDescription = stringResource(R.string.translate),
-                onClick = onTranslate,
-                enabled = input.isNotBlank() && !translating,
-                accent = true,
-                loading = translating,
-            )
-        }
-    }
-}
-
-/** 操作行里的一颗：20dp 图标 + 48dp 触达，禁用时降到 32% 墨度，发送那颗用朱砂。 */
-@Composable
-private fun TextActionIcon(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    accent: Boolean = false,
-    loading: Boolean = false,
-) {
-    val tint = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
-        accent -> LocalLumoPalette.current.cinnabar
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                strokeWidth = 2.dp,
-                color = tint,
-            )
-        } else {
-            Icon(
-                icon,
-                contentDescription = contentDescription,
-                modifier = Modifier.size(20.dp),
-                tint = tint,
-            )
-        }
     }
 }
 
@@ -1599,9 +1444,9 @@ private fun LastRecordHint(
 private fun PrimaryActionButton(
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     stopStyle: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     // 墨押按钮：整幅宣纸上压一道细边，左侧一个墨点。不用实心色条，
     // 因为「开始同传」是一句招呼，不是一声警报。
@@ -1669,13 +1514,29 @@ private fun RecordBrowser(
     onSpeak: (TranslationEntity) -> Unit,
     onUseLocal: (String) -> Unit,
     onDelete: (Long) -> Unit,
+    onDeleteSelected: (Set<Long>) -> Unit,
+    deleting: Boolean,
+    notice: String?,
     onReuse: (TranslationEntity) -> Unit,
+    modifier: Modifier = Modifier,
     /** 图片翻译记录里的「重新选一张」；由调用方接到选图器上。 */
     onRetakePhoto: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
+    var query by remember { mutableStateOf("") }
+    val list = rememberLazyListState()
     when (browse) {
-        RecordBrowse.All -> RecordListPage(records, onBack, onOpen, modifier)
+        RecordBrowse.All -> TranslationHistoryList(
+            records = records,
+            onBack = onBack,
+            onOpen = onOpen,
+            query = query,
+            onQuery = { query = it },
+            list = list,
+            deleting = deleting,
+            notice = notice,
+            onDelete = onDeleteSelected,
+            modifier = modifier,
+        )
         is RecordBrowse.Detail -> {
             val record = records.firstOrNull { it.id == browse.id }
             if (record == null) {
@@ -1684,7 +1545,7 @@ private fun RecordBrowser(
                 RecordDetail(
                     record = record,
                     speaking = speakingKey == "record:${record.id}",
-                    message = message,
+                    message = notice ?: message,
                     offerLocalFor = offerLocalFor,
                     onBack = onBack,
                     onCopy = { onCopy(record.targetText) },
@@ -1695,67 +1556,6 @@ private fun RecordBrowser(
                     onRetakePhoto = if (record.kind == "PHOTO") onRetakePhoto else null,
                     modifier = modifier,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecordListPage(
-    records: List<TranslationEntity>,
-    onBack: () -> Unit,
-    onOpen: (TranslationEntity) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = if (query.isBlank()) {
-        records
-    } else {
-        records.filter { record ->
-            record.sourceText.contains(query, ignoreCase = true) ||
-                record.targetText.contains(query, ignoreCase = true)
-        }
-    }
-    val palette = LocalLumoPalette.current
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 页内标题用印章体：和卡片上的「印」是同一套笔画，导航逻辑不动，只换外观。
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(LumoIcons.Back, contentDescription = stringResource(R.string.back))
-            }
-            SealedSectionTitle(text = stringResource(R.string.history))
-        }
-        if (records.size > SEARCH_AFTER) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.search_history)) },
-                singleLine = true,
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (filtered.isEmpty()) {
-                // 空态也是一张玻璃卡：正文不直接压山水。
-                GlassCard(modifier = Modifier.fillMaxWidth(), level = 0.9f) {
-                    Text(
-                        stringResource(if (query.isBlank()) R.string.no_history else R.string.no_search_hits),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-            filtered.groupBy { recordDayLabel(it.createdAt) }.forEach { (day, items) ->
-                Text(
-                    day,
-                    modifier = Modifier.padding(start = 4.dp),
-                    style = LumoType.seal.copy(fontSize = 13.sp),
-                    color = palette.cinnabar,
-                )
-                items.forEach { record -> RecordSummary(record, onOpen) }
             }
         }
     }
@@ -1774,9 +1574,9 @@ private fun RecordDetail(
     onUseLocal: (String) -> Unit,
     onDelete: () -> Unit,
     onReuse: () -> Unit,
+    modifier: Modifier = Modifier,
     /** 图片翻译记录专用的「重新选图」出口；非图片来源时为 null。 */
     onRetakePhoto: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     var confirming by remember(record.id) { mutableStateOf(false) }
     val languages = if (record.kind == "LIVE" || record.kind == "FACE") liveLanguages else textLanguages
@@ -1877,7 +1677,13 @@ private fun RecordDetail(
 }
 
 @Composable
-private fun RecordSummary(record: TranslationEntity, onOpen: (TranslationEntity) -> Unit) {
+internal fun RecordSummary(
+    record: TranslationEntity,
+    selecting: Boolean,
+    selected: Boolean,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+) {
     val pair = "${shortLanguageLabel(record.sourceLang)} → ${shortLanguageLabel(record.targetLang)}"
     val palette = LocalLumoPalette.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -1890,21 +1696,30 @@ private fun RecordSummary(record: TranslationEntity, onOpen: (TranslationEntity)
         modifier = Modifier
             .fillMaxWidth()
             .glass(shape = RoundedCornerShape(20.dp), level = 0.9f)
-            .clickable { onOpen(record) },
+            .translationRecordSelection(selecting, selected, onTap, onLongPress),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            AsyncImage(
-                model = if (dark) thumb.nightRes else thumb.dayRes,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(width = 44.dp, height = 58.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-            )
+            if (selecting) {
+                Icon(
+                    if (selected) LumoIcons.CheckOn else LumoIcons.CheckOff,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            } else {
+                AsyncImage(
+                    model = if (dark) thumb.nightRes else thumb.dayRes,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 44.dp, height = 58.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                )
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1952,11 +1767,13 @@ private fun RecordSummary(record: TranslationEntity, onOpen: (TranslationEntity)
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Icon(
-                LumoIcons.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!selecting) {
+                Icon(
+                    LumoIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -1978,7 +1795,7 @@ private fun recordWhen(createdAt: Long, withClock: Boolean): String {
 }
 
 @Composable
-private fun recordDayLabel(createdAt: Long): String {
+internal fun recordDayLabel(createdAt: Long): String {
     val locale = LocalConfiguration.current.locales[0]
     val record = Calendar.getInstance().apply { timeInMillis = createdAt }
     val today = Calendar.getInstance()
@@ -1996,8 +1813,6 @@ private fun recordDayLabel(createdAt: Long): String {
 private fun sameDay(left: Calendar, right: Calendar): Boolean =
     left.get(Calendar.YEAR) == right.get(Calendar.YEAR) &&
         left.get(Calendar.DAY_OF_YEAR) == right.get(Calendar.DAY_OF_YEAR)
-
-private const val SEARCH_AFTER = 6
 
 @Composable
 private fun LanguageCard(

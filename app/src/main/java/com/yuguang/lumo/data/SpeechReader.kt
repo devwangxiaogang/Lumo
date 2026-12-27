@@ -17,6 +17,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -77,11 +78,14 @@ class SpeechReader @Inject constructor(
             speakingState.value = key
             try {
                 val preferences = settingsRepository.speech()
+                requireOwner(launched, null, gatewayAtStart)
                 when (SpeechRouter.playbackRoute(preferences, gatewayAtStart, settingsRepository.observeGateway().value, forceLocal)) {
                     SpeechRouter.TtsRoute.LOCAL -> local.speak(content)
-                    SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, content, lang)
+                    SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, content, lang,
+                        turn = launched, expectedGateway = gatewayAtStart)
                     SpeechRouter.TtsRoute.DOUBAO -> {
                         val config = settingsRepository.get(ProviderId.DOUBAO)
+                        requireOwner(launched, null, gatewayAtStart)
                         val apiKey = config.speechApiKey.trim()
                         val appId = config.speechAppId.trim()
                         val accessToken = config.speechAccessToken.trim()
@@ -89,12 +93,14 @@ class SpeechReader @Inject constructor(
                             onFailure(SpeakFailure(context.getString(R.string.need_speech_key_or_local), canUseLocal = true))
                             return@launch
                         }
-                        playDoubao(apiKey, appId, accessToken, preferences.speaker, content, expectedGateway = gatewayAtStart)
+                        playDoubao(apiKey, appId, accessToken, preferences.speaker, content,
+                            turn = launched, expectedGateway = gatewayAtStart)
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                requireOwner(launched, null, gatewayAtStart)
                 onFailure(
                     SpeakFailure(
                         error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.tts_failed),
@@ -102,19 +108,35 @@ class SpeechReader @Inject constructor(
                     ),
                 )
             } finally {
-                synchronized(this@SpeechReader) {
-                    if (job === launched) {
-                        job = null
-                        val current = player
-                        player = null
-                        current?.release()
-                    }
-                }
-                if (speakingState.value == key) speakingState.value = null
+                finishTurn(launched)
             }
         }
-        job = launched
+        synchronized(this) { job = launched }
         launched.start()
+    }
+
+    private fun finishTurn(owner: Job) {
+        synchronized(this) {
+            if (job !== owner) return
+            job = null
+            val current = player
+            player = null
+            current?.release()
+            speakingState.value = null
+        }
+    }
+
+    private fun requireOwner(turn: Job?, stream: StreamingSpeaker?, gateway: GatewayConfig) {
+        synchronized(this) {
+            if (stream != null) {
+                if (streamSpeaker !== stream) throw CancellationException("Speech stream replaced")
+            } else {
+                requireSpeechOwner(job, turn)
+            }
+            if (settingsRepository.observeGateway().value != gateway) {
+                throw CancellationException("Speech gateway changed")
+            }
+        }
     }
 
     fun stop() {
@@ -150,14 +172,19 @@ class SpeechReader @Inject constructor(
         rate: Float = 1.0f,
         forceLocal: Boolean = false,
         lang: String = "",
-    ) {
+    ): Unit = coroutineScope {
         val content = text.trim()
-        if (content.isEmpty()) return
+        if (content.isEmpty()) return@coroutineScope
+        currentCoroutineContext().ensureActive()
         stop()
+        // Register this child, not the caller's launch or the entire podcast scope.
+        val owner = checkNotNull(currentCoroutineContext()[Job])
+        synchronized(this@SpeechReader) { job = owner }
         val gatewayAtStart = settingsRepository.observeGateway().value
         speakingState.value = key
         try {
             val preferences = settingsRepository.speech()
+            requireOwner(owner, null, gatewayAtStart)
             val effectiveVoice = (voiceOverride ?: preferences.speaker).let {
                 if (it == VoiceChoice.CLONE) VoiceChoice.FEMALE else it
             }
@@ -169,26 +196,39 @@ class SpeechReader @Inject constructor(
                     lang = lang,
                     fallbackPitch = pitch,
                     fallbackRate = rate,
+                    turn = owner,
+                    expectedGateway = gatewayAtStart,
                 )
                 SpeechRouter.TtsRoute.DOUBAO -> {
                     val config = settingsRepository.get(ProviderId.DOUBAO)
+                    requireOwner(owner, null, gatewayAtStart)
                     val apiKey = config.speechApiKey.trim()
                     val appId = config.speechAppId.trim()
                     val accessToken = config.speechAccessToken.trim()
                     if (apiKey.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
                         local.speak(content, pitch = pitch, rate = rate)
                     } else {
-                        playDoubao(apiKey, appId, accessToken, effectiveVoice, content, expectedGateway = gatewayAtStart)
+                        playDoubao(apiKey, appId, accessToken, effectiveVoice, content,
+                            turn = owner, expectedGateway = gatewayAtStart)
                     }
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: LocalSpeechFailure) {
+            // This turn already used the local engine. Do not submit it twice.
         } catch (_: Exception) {
             // 播客模式遇到云端波动时静默降级至本机不同音调声线，不打断整场播报。
-            runCatching { local.speak(content, pitch = pitch, rate = rate) }
+            requireOwner(owner, null, gatewayAtStart)
+            try {
+                local.speak(content, pitch = pitch, rate = rate)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Podcast playback remains best effort when both engines fail.
+            }
         } finally {
-            if (speakingState.value == key) speakingState.value = null
+            finishTurn(owner)
         }
     }
 
@@ -242,9 +282,10 @@ class SpeechReader @Inject constructor(
     /** 流式模式下的单句合成：三条链路共用，播放器跨句复用避免反复建 AudioTrack。 */
     private suspend fun speakStreamSentence(text: String, lang: String, owner: StreamingSpeaker, expectedGateway: GatewayConfig) {
         val preferences = settingsRepository.speech()
+        requireOwner(null, owner, expectedGateway)
         when (SpeechRouter.playbackRoute(preferences, expectedGateway, settingsRepository.observeGateway().value)) {
             SpeechRouter.TtsRoute.LOCAL -> local.speak(text)
-            SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, text, lang, owner = owner)
+            SpeechRouter.TtsRoute.FREE_CLOUD -> playFree(preferences, text, lang, owner = owner, expectedGateway = expectedGateway)
             SpeechRouter.TtsRoute.DOUBAO -> {
                 val config = settingsRepository.get(ProviderId.DOUBAO)
                 val apiKey = config.speechApiKey.trim()
@@ -278,7 +319,8 @@ class SpeechReader @Inject constructor(
         }
     }
 
-    private fun createPlayer(rate: Int, clipBytes: Int = 0): BufferedPcmPlayer = synchronized(this) {
+    private fun createPlayer(rate: Int, turn: Job?, gateway: GatewayConfig, clipBytes: Int = 0): BufferedPcmPlayer = synchronized(this) {
+        requireOwner(turn, null, gateway)
         BufferedPcmPlayer(rate, clipBytes).also { player = it }
     }
 
@@ -305,6 +347,7 @@ class SpeechReader @Inject constructor(
         speaker: VoiceChoice,
         text: String,
         owner: StreamingSpeaker? = null,
+        turn: Job? = null,
         expectedGateway: GatewayConfig,
     ) {
         val voice = (if (speaker == VoiceChoice.CLONE) VoiceChoice.FEMALE else speaker).ttsSpeakerId
@@ -312,11 +355,11 @@ class SpeechReader @Inject constructor(
             currentCoroutineContext().ensureActive()
             val chunks = speechChunks(text, DOUBAO_CHUNK)
             var active = owner?.let { streamPlayerFor(SAMPLE_RATE, it) }
-            fun output(): BufferedPcmPlayer = active ?: createPlayer(SAMPLE_RATE).also { active = it }
+            fun output(): BufferedPcmPlayer = active ?: createPlayer(SAMPLE_RATE, turn, expectedGateway).also { active = it }
             try {
                 for (chunk in chunks) {
                     currentCoroutineContext().ensureActive()
-                    check(settingsRepository.observeGateway().value == expectedGateway) { context.getString(R.string.gateway_request_blocked) }
+                    requireOwner(turn, owner, expectedGateway)
                     val short = if (expectedGateway.enabled) ShortSpeechBuffer(chunk) { output().write(it) } else null
                     var lastChunk = System.nanoTime()
                     ttsClient.synthesize(
@@ -327,6 +370,7 @@ class SpeechReader @Inject constructor(
                         accessToken = accessToken,
                         expectedGateway = expectedGateway,
                     ) { pcm ->
+                        requireOwner(turn, owner, expectedGateway)
                         if (com.yuguang.lumo.BuildConfig.DEBUG) {
                             val now = System.nanoTime()
                             android.util.Log.d("LumoPcm", "bytes=${pcm.size} gapMs=${(now - lastChunk) / 1_000_000}")
@@ -335,13 +379,17 @@ class SpeechReader @Inject constructor(
                         if (short != null) short.write(pcm) else output().write(pcm)
                     }
                     currentCoroutineContext().ensureActive()
-                    if (settingsRepository.observeGateway().value != expectedGateway) {
-                        throw CancellationException("Speech gateway changed")
-                    }
+                    requireOwner(turn, owner, expectedGateway)
                     val clip = if (owner == null && chunks.size == 1 && active == null) short?.takeComplete() else null
                     if (clip != null) {
                         check(clip.size % 2 == 0) { "Incomplete PCM sample" }
-                        val single = runCatching { createPlayer(SAMPLE_RATE, clip.size) }.getOrNull()
+                        val single = try {
+                            createPlayer(SAMPLE_RATE, turn, expectedGateway, clip.size)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (single != null) {
                             active = single
                             currentCoroutineContext().ensureActive()
@@ -376,6 +424,8 @@ class SpeechReader @Inject constructor(
         owner: StreamingSpeaker? = null,
         fallbackPitch: Float = 1.0f,
         fallbackRate: Float = 1.0f,
+        turn: Job? = null,
+        expectedGateway: GatewayConfig,
     ) {
         val voice = if (preferences.speaker == VoiceChoice.CLONE) VoiceChoice.FEMALE else preferences.speaker
         val speech = freeTts.synthesize(
@@ -384,13 +434,17 @@ class SpeechReader @Inject constructor(
             speed = 0,
             voice = voice,
             backend = preferences.freeTtsBackend,
-        ) ?: run {
+        )
+        currentCoroutineContext().ensureActive()
+        requireOwner(turn, owner, expectedGateway)
+        if (speech == null) {
             local.speak(text, pitch = fallbackPitch, rate = fallbackRate)
             return
         }
         withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
-            val playback = if (owner != null) streamPlayerFor(speech.sampleRate, owner) else createPlayer(speech.sampleRate)
+            val playback = if (owner != null) streamPlayerFor(speech.sampleRate, owner)
+                else createPlayer(speech.sampleRate, turn, expectedGateway)
             try {
                 playback.write(speech.pcm)
                 playback.endSegment()
@@ -426,25 +480,25 @@ class SpeechReader @Inject constructor(
         private var ready = false
         private var failed = false
         private var pending: Triple<String, Float, Float>? = null
-        private var done: (() -> Unit)? = null
-        private var fail: (() -> Unit)? = null
-        private val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val tickets = LocalSpeechTickets()
+        private var complete: ((Boolean) -> Unit)? = null
         private val tts: TextToSpeech = TextToSpeech(context) { status ->
+            main.post { initialized(status) }
+        }
+
+        private fun initialized(status: Int) {
             if (status == TextToSpeech.SUCCESS) {
                 val preferred = tts.setLanguage(Locale.getDefault())
                 if (preferred == TextToSpeech.LANG_MISSING_DATA || preferred == TextToSpeech.LANG_NOT_SUPPORTED) {
                     tts.setLanguage(Locale.US)
                 }
                 ready = true
-                pending?.let { (text, pitch, rate) -> speakNow(text, pitch, rate) }
+                val first = pending
                 pending = null
+                first?.let { (text, pitch, rate) -> speakNow(tickets.current, text, pitch, rate) }
             } else {
                 failed = true
-                pending = null
-                val onFail = fail
-                fail = null
-                done = null
-                onFail?.invoke()
+                finish(tickets.current, success = false)
             }
         }
 
@@ -453,62 +507,81 @@ class SpeechReader @Inject constructor(
                 override fun onStart(utteranceId: String?) = Unit
 
                 override fun onDone(utteranceId: String?) {
-                    if (utteranceId == LAST) main.post { done?.invoke() }
+                    completed(utteranceId, success = true)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    if (utteranceId == LAST) main.post { done?.invoke() }
+                    completed(utteranceId, success = false)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    if (utteranceId == LAST) main.post { done?.invoke() }
+                    completed(utteranceId, success = false)
                 }
             })
         }
 
-        suspend fun speak(text: String, pitch: Float = 1.0f, rate: Float = 1.0f) {
-            suspendCancellableCoroutine { continuation ->
-                if (failed) {
-                    continuation.resumeWithException(
-                        IllegalStateException(app.getString(R.string.local_tts_failed)),
-                    )
-                    return@suspendCancellableCoroutine
+        private fun completed(id: String?, success: Boolean) {
+            main.post {
+                val owner = tickets.accept(id, success) ?: return@post
+                finish(owner, success)
+            }
+        }
+
+        private fun finish(owner: Long, success: Boolean, stopAudio: Boolean = !success) {
+            if (!tickets.retire(owner)) return
+            pending = null
+            val callback = complete
+            complete = null
+            if (stopAudio) runCatching { tts.stop() }
+            callback?.invoke(success)
+        }
+
+        suspend fun speak(text: String, pitch: Float = 1.0f, rate: Float = 1.0f) = withContext(Dispatchers.Main.immediate) {
+            if (failed) throw LocalSpeechFailure(app.getString(R.string.local_tts_failed))
+            suspendCancellableCoroutine<Unit> { continuation ->
+                stop()
+                val owner = tickets.begin()
+                complete = { success ->
+                    if (success) continuation.resume(Unit)
+                    else continuation.resumeWithException(LocalSpeechFailure(app.getString(R.string.local_tts_failed)))
                 }
-                resumed.set(false)
-                done = { if (resumed.compareAndSet(false, true)) continuation.resume(Unit) }
-                fail = {
-                    if (resumed.compareAndSet(false, true)) {
-                        continuation.resumeWithException(
-                            IllegalStateException(app.getString(R.string.local_tts_failed)),
-                        )
-                    }
+                continuation.invokeOnCancellation {
+                    main.post { finish(owner, success = true, stopAudio = true) }
                 }
-                continuation.invokeOnCancellation { stop() }
-                if (ready) speakNow(text, pitch, rate) else pending = Triple(text, pitch, rate)
+                if (!continuation.isActive) finish(owner, success = true, stopAudio = true)
+                else if (ready) speakNow(owner, text, pitch, rate)
+                else pending = Triple(text, pitch, rate)
             }
         }
 
         fun stop() {
-            tts.stop()
-            pending = null
-            fail = null
-            done?.invoke()
-            done = null
+            val owner = tickets.current
+            if (owner == 0L) return
+            if (Looper.myLooper() == main.looper) finish(owner, success = true, stopAudio = true)
+            else main.post { finish(owner, success = true, stopAudio = true) }
         }
 
-        private fun speakNow(text: String, pitch: Float, rate: Float) {
-            tts.setPitch(pitch.coerceIn(0.6f, 1.6f))
-            tts.setSpeechRate(rate.coerceIn(0.6f, 1.6f))
-            val chunks = speechChunks(text)
-            if (chunks.isEmpty()) {
-                done?.invoke()
-                return
-            }
-            chunks.forEachIndexed { index, chunk ->
-                val utterance = if (index == chunks.lastIndex) LAST else "$index"
-                val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                tts.speak(chunk, mode, null, utterance)
+        private fun speakNow(owner: Long, text: String, pitch: Float, rate: Float) {
+            if (owner == 0L || owner != tickets.current) return
+            try {
+                tts.setPitch(pitch.coerceIn(0.6f, 1.6f))
+                tts.setSpeechRate(rate.coerceIn(0.6f, 1.6f))
+                val chunks = speechChunks(text)
+                if (chunks.isEmpty()) {
+                    finish(owner, success = true)
+                    return
+                }
+                chunks.forEachIndexed { index, chunk ->
+                    val utterance = tickets.id(owner, index, last = index == chunks.lastIndex)
+                    val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    if (tts.speak(chunk, mode, null, utterance) != TextToSpeech.SUCCESS) {
+                        finish(owner, success = false)
+                        return
+                    }
+                }
+            } catch (_: Exception) {
+                finish(owner, success = false)
             }
         }
 
@@ -532,12 +605,41 @@ class SpeechReader @Inject constructor(
 
         private companion object {
             const val LOCAL_CHUNK = 3000
-            const val LAST = "last"
         }
     }
 
     private companion object {
         const val SAMPLE_RATE = 24_000
         const val DOUBAO_CHUNK = 800
+    }
+}
+
+private class LocalSpeechFailure(message: String) : IllegalStateException(message)
+
+/** Single-utterance owners are not the caller's scope. Stops only retire the current child. */
+internal fun requireSpeechOwner(current: Job?, owner: Job?) {
+    if (owner == null || owner !== current || !owner.isActive) throw CancellationException("Speech replaced")
+}
+
+/** Mutations are confined to the main thread. A delayed event cannot finish the next phrase. */
+internal class LocalSpeechTickets {
+    private var serial = 0L
+    @Volatile var current = 0L
+        private set
+
+    fun begin(): Long = (++serial).also { current = it }
+
+    fun id(owner: Long, index: Int, last: Boolean): String = if (last) "$owner:last" else "$owner:$index"
+
+    fun accept(id: String?, success: Boolean): Long? {
+        val owner = current
+        if (owner == 0L || id == null || !id.startsWith("$owner:")) return null
+        return if (!success || id == "$owner:last") owner else null
+    }
+
+    fun retire(owner: Long): Boolean {
+        if (owner == 0L || current != owner) return false
+        current = 0
+        return true
     }
 }

@@ -55,7 +55,19 @@ internal data class TranslationKey(
     val model: String,
     val tier: com.yuguang.lumo.domain.model.SpeechTier,
     val revision: Long,
+    val sessionRevision: Long = 0L,
 )
+
+/** Held only in this page's ViewModel. No saved-state bundle, preference or navigation argument. */
+internal class TranslationReplySource(
+    val original: String,
+    val sourceLanguage: String,
+    private val sessionRevision: Long,
+    private val gatewayRevision: Long,
+) {
+    fun matches(session: Long, gateway: Long): Boolean =
+        session == sessionRevision && gateway == gatewayRevision
+}
 
 internal class TranslationPreviewCache {
     private data class Preview(val value: String, val created: Long)
@@ -75,4 +87,101 @@ internal class TranslationPreviewCache {
     }
 
     fun clear() = previews.clear()
+}
+
+/** One editor, one request. A tap during preview upgrades that request without resending it. */
+internal class TranslationQueue {
+    class Ticket(val key: TranslationKey, val request: TranslationRequest) {
+        var saveRequested = request.save
+            internal set
+    }
+
+    private val generation = TranslationGeneration()
+    var active: Ticket? = null
+        private set
+
+    fun acquire(key: TranslationKey, save: Boolean): Ticket {
+        val running = active
+        if (running?.key == key) {
+            if (save) running.saveRequested = true
+            return running
+        }
+        return Ticket(
+            key,
+            TranslationRequest(key.text, key.source, key.target, key.model, generation.next(), save),
+        ).also { active = it }
+    }
+
+    /** Only the first terminal event of the current request is allowed to change UI or history. */
+    fun finish(ticket: Ticket): Boolean {
+        if (active !== ticket || !generation.isCurrent(ticket.request.generation)) return false
+        active = null
+        return true
+    }
+
+    fun invalidate() {
+        generation.invalidate()
+        active = null
+    }
+}
+
+/** Selection/cursor moves never submit. IME commit may keep the exact same underlying string. */
+internal enum class TranslationInputChange {
+    Selection, Composing, Committed, Cleared;
+
+    companion object {
+        fun classify(before: String, beforeComposing: Boolean, after: String, composing: Boolean): TranslationInputChange {
+            if (beforeComposing == composing && (before == after || before.trim() == after.trim())) return Selection
+            if (composing) return Composing
+            return if (after.isBlank()) Cleared else Committed
+        }
+    }
+}
+
+/** Applied only to committed input. Frequent edits or a recent paid preview slow the next preview. */
+internal class TranslationCadence {
+    private var previousEdit: Long? = null
+    private var previousPreview: Long? = null
+    private var burst = 0
+
+    fun delayMs(text: String, now: Long): Long {
+        burst = if (previousEdit?.let { now - it in 0..350L } == true) burst + 1 else 1
+        previousEdit = now
+        if (burst > 6 || previousPreview?.let { now - it in 0..1_500L } == true) return 600L
+        // Avoid scanning a whole document (or splitting a surrogate pair) on each edit.
+        val short = text.length <= 80 && text.codePointCount(0, text.length) <= 40 &&
+            '\n' !in text && '\r' !in text
+        return if (short) 250L else 600L
+    }
+
+    fun dispatched(now: Long) {
+        previousPreview = now
+    }
+}
+
+/** One literal match only. A stale dialog must never edit another version of the same text. */
+internal data class TranslationWordEdit(
+    val original: String,
+    val start: Int,
+    val word: String,
+    val replacement: String,
+) {
+    fun applyTo(current: String): String? {
+        if (current != original || word.isBlank() || replacement.isBlank() || word == replacement) return null
+        if (start < 0 || !current.startsWith(word, start)) return null
+        return current.replaceRange(start, start + word.length, replacement)
+    }
+}
+
+internal fun translationMatches(text: String, word: String): List<Int> {
+    if (word.isBlank()) return emptyList()
+    return buildList {
+        var from = 0
+        while (from < text.length) {
+            val at = text.indexOf(word, from)
+            if (at < 0) break
+            add(at)
+            from = at + word.length
+        }
+    }
 }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_snapshot_changed">已保存的对话有变动或已移除，不会自动写回。</string>
+    <string name="voice_save_separately">另存一份</string>
+    <string name="voice_unsaved_title">上次对话尚未完整保存</string>
+    <string name="voice_unsaved_detail">接通新通话后，这里的未保存内容将被清除。可以先返回保存。</string>
+    <string name="voice_keep_reviewing">返回查看</string>
+    <string name="voice_stop_answer">打断</string>
+    <string name="voice_recovered_generating">已听清，正回答…</string>
+    <string name="voice_preparing_playback">准备播放…</string>
+    <string name="voice_review_reply_hint">点已完成的消息使用「帮我回」 · 长按复制</string>
+    <string name="voice_reply_selected">帮我回这句</string>
+</resources>

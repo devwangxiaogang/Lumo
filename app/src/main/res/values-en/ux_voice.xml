@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_snapshot_changed">The saved chat changed or was removed. It will not be overwritten.</string>
+    <string name="voice_save_separately">Save a copy</string>
+    <string name="voice_unsaved_title">The last call has unsaved messages</string>
+    <string name="voice_unsaved_detail">Starting a new call will clear these unsaved messages. You can go back and save them first.</string>
+    <string name="voice_keep_reviewing">Go back</string>
+    <string name="voice_stop_answer">Stop</string>
+    <string name="voice_recovered_generating">Preparing reply…</string>
+    <string name="voice_preparing_playback">Preparing audio…</string>
+    <string name="voice_review_reply_hint">Tap a complete message to draft a reply. Hold to copy.</string>
+    <string name="voice_reply_selected">Draft a reply</string>
+</resources>

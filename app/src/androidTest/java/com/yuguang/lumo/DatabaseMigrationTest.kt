@@ -13,6 +13,7 @@ import com.yuguang.lumo.data.local.MIGRATION_3_4
 import com.yuguang.lumo.data.local.MIGRATION_4_5
 import com.yuguang.lumo.data.local.MIGRATION_5_6
 import com.yuguang.lumo.data.local.MIGRATION_6_7
+import com.yuguang.lumo.data.local.MIGRATION_7_8
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -43,7 +44,7 @@ class DatabaseMigrationTest {
         AppDatabase::class.java,
     )
 
-    private val allMigrations = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+    private val allMigrations = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 
     @Test
     fun migrate3ToCurrentBuildsChainAndKeepsFts() {
@@ -163,7 +164,7 @@ class DatabaseMigrationTest {
             )
         }
 
-        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_5_6, MIGRATION_6_7)
+        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 
         db.query("SELECT parentId FROM messages WHERE id = 1").use { cursor ->
             assertTrue(cursor.moveToFirst())
@@ -199,7 +200,7 @@ class DatabaseMigrationTest {
             )
         }
 
-        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_6_7)
+        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_6_7, MIGRATION_7_8)
 
         assertEquals(0, count(db, "artifacts"))
         assertEquals(0, count(db, "council_sessions"))
@@ -208,6 +209,29 @@ class DatabaseMigrationTest {
         assertEquals(0, count(db, "knowledge_docs"))
         assertEquals(0, count(db, "knowledge_chunks"))
         assertEquals(1, count(db, "messages"))
+    }
+
+    @Test
+    fun migrate7ToCurrentKeepsPinMessagesAndActiveBranch() {
+        helper.createDatabase(DB, 7).use { old ->
+            old.execSQL(
+                "INSERT INTO conversations (id,title,provider,model,systemPrompt,updatedAt,pinned,thinking,leafMessageId) " +
+                    "VALUES(1,'v7','DEEPSEEK','chat','keep prompt',123,1,1,11)",
+            )
+            old.execSQL(
+                "INSERT INTO messages(id,conversationId,role,content,reasoning,status,error,createdAt,promptTokens," +
+                    "completionTokens,toolTrace,parentId) VALUES(11,1,'USER','migratefixture','','DONE','',10,3,4,'',0)",
+            )
+        }
+        val db = helper.runMigrationsAndValidate(DB, DATABASE_VERSION, true, MIGRATION_7_8)
+        db.query("SELECT pinned, thinking, leafMessageId, archived, trashedAt FROM conversations WHERE id = 1").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(listOf(1L, 1L, 11L, 0L, 0L), (0..4).map(it::getLong))
+        }
+        db.query("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'migratefixture'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(1, it.getInt(0))
+        }
     }
 
     @Test

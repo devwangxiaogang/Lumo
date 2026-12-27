@@ -49,7 +49,7 @@ class ChatSearch @Inject constructor(
                    substr(m.content, 1, 160) AS snippet
             FROM messages m
             JOIN conversations c ON c.id = m.conversationId
-            WHERE m.content LIKE ? ESCAPE '\'
+            WHERE c.trashedAt = 0 AND c.archived = 0 AND m.content LIKE ? ESCAPE '\'
             ORDER BY m.createdAt DESC
             LIMIT 60
             """.trimIndent(),
@@ -76,7 +76,7 @@ class ChatSearch @Inject constructor(
             FROM messages_fts
             JOIN messages m ON m.id = messages_fts.docid
             JOIN conversations c ON c.id = m.conversationId
-            WHERE messages_fts MATCH ?
+            WHERE c.trashedAt = 0 AND c.archived = 0 AND messages_fts MATCH ?
             ORDER BY m.createdAt DESC
             LIMIT 60
             """.trimIndent(),

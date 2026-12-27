@@ -77,6 +77,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.yuguang.lumo.R
 import com.yuguang.lumo.data.local.SearchHitRow
+import com.yuguang.lumo.domain.ConversationShelf
+import com.yuguang.lumo.domain.LibraryAction
+import com.yuguang.lumo.domain.shelf
 import com.yuguang.lumo.domain.model.Conversation
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.ui.backdrop.BackdropHost
@@ -155,7 +158,10 @@ fun ConversationListScreen(
     onOpenSearchHit: (Long, Long) -> Unit = { id, _ -> onOpenChat(id) },
     viewModel: ConversationListViewModel = hiltViewModel(),
 ) {
-    val conversations by viewModel.conversations.collectAsStateWithLifecycle()
+    val library by viewModel.library.collectAsStateWithLifecycle()
+    val conversations = remember(library) { library.filter { it.shelf == ConversationShelf.INBOX } }
+    val densityChoice by viewModel.denseList.collectAsStateWithLifecycle()
+    val dense = densityChoice ?: (conversations.size >= 24)
     val catalogs by viewModel.catalogs.collectAsStateWithLifecycle()
     var showCreate by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
@@ -174,19 +180,27 @@ fun ConversationListScreen(
     val skin = LocalSkin.current
     val poemRes = remember(skin) { dailyPoemRes(skin = skin) }
 
-    val filtered = conversations.filter { conversation ->
-        if (query.isBlank()) return@filter true
+    val label = rememberModelLabel()
+    val filtered = remember(conversations, query, label) {
         val needle = query.trim()
-        conversation.title.contains(needle, ignoreCase = true) ||
-            conversation.preview?.contains(needle, ignoreCase = true) == true ||
-            conversation.provider.localizedSummary(conversation.model).contains(needle, ignoreCase = true)
+        if (needle.isEmpty()) conversations else conversations.filter { conversation ->
+            conversation.title.contains(needle, ignoreCase = true) ||
+                conversation.preview?.contains(needle, ignoreCase = true) == true ||
+                conversation.model.contains(needle, ignoreCase = true) ||
+                label(conversation).contains(needle, ignoreCase = true)
+        }
     }
-    val pinned = filtered.filter { it.pinned }
-    val unpinned = filtered.filter { !it.pinned }
-    val today = unpinned.filter { isToday(it.updatedAt) }
-    val earlier = unpinned.filterNot { isToday(it.updatedAt) }
+    val (pinned, unpinned) = remember(filtered) { filtered.partition { it.pinned } }
+    val (today, earlier) = remember(unpinned) {
+        val midnight = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        unpinned.partition { it.updatedAt >= midnight }
+    }
 
-    // 三个分组共用同一份行回调：改造前这段参数块在 LazyColumn 里抄了三遍。
     val open: (Conversation) -> Unit = { onOpenChat(it.id) }
     val togglePin: (Conversation) -> Unit = {
         viewModel.setPinned(it.id, !it.pinned)
@@ -213,7 +227,7 @@ fun ConversationListScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (dense) 6.dp else 10.dp),
             ) {
                 item(key = "home-header", contentType = "header") {
                     HomeHeader(
@@ -255,6 +269,7 @@ fun ConversationListScreen(
                     item(key = "art-strip", contentType = "quick-actions") {
                         ArtStrip(
                             onNewChat = { showCreate = true },
+                            compact = dense,
                             onTranslate = { onNavigate(AppSection.Translate) },
                             onVoice = { onNavigate(AppSection.VoiceChat) },
                             onArena = onOpenArena,
@@ -270,6 +285,12 @@ fun ConversationListScreen(
                             onOpenKnowledge = onOpenKnowledge,
                             onOpenMcp = onOpenMcp,
                         )
+                    }
+                }
+
+                if (library.isNotEmpty()) {
+                    item(key = "manage", contentType = "library-actions") {
+                        LibraryLauncher(library, query, dense, viewModel::setDenseList) { viewModel.manager = it }
                     }
                 }
 
@@ -326,11 +347,17 @@ fun ConversationListScreen(
                 }
 
                 if (conversations.isNotEmpty()) {
-                    if (pinned.isNotEmpty()) {
-                        item(key = "hdr-pinned", contentType = "group-header") {
-                            GroupSeal(stringResource(R.string.conversation_group_pinned), "顶")
+                    fun androidx.compose.foundation.lazy.LazyListScope.group(
+                        key: String,
+                        label: Int,
+                        mark: String,
+                        rows: List<Conversation>,
+                    ) {
+                        if (rows.isEmpty()) return
+                        item(key = "hdr-$key", contentType = "group-header") {
+                            GroupSeal(stringResource(label), mark)
                         }
-                        items(pinned, key = { "pinned-${it.id}" }, contentType = { "conversation" }) { conversation ->
+                        items(rows, key = { it.id }, contentType = { "conversation" }) { conversation ->
                             ConversationRow(
                                 conversation = conversation,
                                 menuOpen = menuFor == conversation.id,
@@ -339,50 +366,36 @@ fun ConversationListScreen(
                                 onDismissMenu = { menuFor = null },
                                 onTogglePin = { togglePin(conversation) },
                                 onRename = { askRename(conversation) },
+                                onSelect = {
+                                    menuFor = null
+                                    viewModel.manager = LibraryEntry(query = query, selected = conversation.id)
+                                },
+                                onArchive = {
+                                    menuFor = null
+                                    viewModel.organize(LibraryAction.ARCHIVE, listOf(conversation))
+                                },
                                 onDelete = { askDelete(conversation) },
+                                compact = dense,
                                 modifier = Modifier.animateItem(),
                             )
                         }
                     }
-                    if (today.isNotEmpty()) {
-                        item(key = "hdr-today", contentType = "group-header") {
-                            GroupSeal(stringResource(R.string.conversation_group_today), "今")
-                        }
-                        items(today, key = { "today-${it.id}" }, contentType = { "conversation" }) { conversation ->
-                            ConversationRow(
-                                conversation = conversation,
-                                menuOpen = menuFor == conversation.id,
-                                onOpen = { open(conversation) },
-                                onLongPress = { menuFor = conversation.id },
-                                onDismissMenu = { menuFor = null },
-                                onTogglePin = { togglePin(conversation) },
-                                onRename = { askRename(conversation) },
-                                onDelete = { askDelete(conversation) },
-                                modifier = Modifier.animateItem(),
-                            )
-                        }
-                    }
-                    if (earlier.isNotEmpty()) {
-                        item(key = "hdr-earlier", contentType = "group-header") {
-                            GroupSeal(stringResource(R.string.conversation_group_earlier), "旧")
-                        }
-                        items(earlier, key = { "earlier-${it.id}" }, contentType = { "conversation" }) { conversation ->
-                            ConversationRow(
-                                conversation = conversation,
-                                menuOpen = menuFor == conversation.id,
-                                onOpen = { open(conversation) },
-                                onLongPress = { menuFor = conversation.id },
-                                onDismissMenu = { menuFor = null },
-                                onTogglePin = { togglePin(conversation) },
-                                onRename = { askRename(conversation) },
-                                onDelete = { askDelete(conversation) },
-                                modifier = Modifier.animateItem(),
-                            )
-                        }
-                    }
+                    group("pinned", R.string.conversation_group_pinned, "顶", pinned)
+                    group("today", R.string.conversation_group_today, "今", today)
+                    group("earlier", R.string.conversation_group_earlier, "旧", earlier)
                 }
             }
         }
+        if (viewModel.manager == null) {
+            LibraryNotice(viewModel, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        }
+    }
+
+    viewModel.manager?.let { entry ->
+        ConversationManager(
+            entry, library, viewModel, onOpenChat,
+            onClose = { viewModel.manager = null },
+        )
     }
 
     if (showCreate) {
@@ -439,15 +452,15 @@ fun ConversationListScreen(
             title = { Text(stringResource(R.string.delete_conversation)) },
             text = {
                 val title = conversation.title.ifBlank { stringResource(R.string.new_chat) }
-                Text(stringResource(R.string.delete_conversation_body, title))
+                Text(stringResource(R.string.lib_single_trash, title))
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.delete(conversation.id)
+                        viewModel.organize(LibraryAction.TRASH, listOf(conversation))
                         pendingDelete = null
                     },
-                ) { Text(stringResource(R.string.delete)) }
+                ) { Text(stringResource(R.string.lib_move_trash)) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.cancel)) }
@@ -930,6 +943,7 @@ private val ART_CARD_HEIGHT = 120.dp
 @Composable
 private fun ArtStrip(
     onNewChat: () -> Unit,
+    compact: Boolean,
     onTranslate: () -> Unit,
     onVoice: () -> Unit,
     onArena: () -> Unit,
@@ -942,6 +956,7 @@ private fun ArtStrip(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             AppleQuickTile(
+                compact = compact,
                 icon = LumoIcons.Chat,
                 label = stringResource(R.string.new_chat),
                 tint = Color(0xFF007AFF),
@@ -949,6 +964,7 @@ private fun ArtStrip(
                 modifier = Modifier.weight(1f),
             )
             AppleQuickTile(
+                compact = compact,
                 icon = LumoIcons.Translate,
                 label = stringResource(R.string.nav_translate),
                 tint = Color(0xFF34C759),
@@ -956,6 +972,7 @@ private fun ArtStrip(
                 modifier = Modifier.weight(1f),
             )
             AppleQuickTile(
+                compact = compact,
                 icon = LumoIcons.Voice,
                 label = stringResource(R.string.nav_voice),
                 tint = Color(0xFF5856D6),
@@ -963,6 +980,7 @@ private fun ArtStrip(
                 modifier = Modifier.weight(1f),
             )
             AppleQuickTile(
+                compact = compact,
                 icon = LumoIcons.Trophy,
                 label = stringResource(R.string.arena_entry),
                 tint = Color(0xFFFF9500),
@@ -1017,6 +1035,7 @@ private fun ArtStrip(
 
 @Composable
 private fun AppleQuickTile(
+    compact: Boolean,
     icon: ImageVector,
     label: String,
     tint: Color,
@@ -1027,16 +1046,16 @@ private fun AppleQuickTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(92.dp)
+                .heightIn(min = if (compact) 62.dp else 92.dp)
                 .glass(shape = RoundedCornerShape(20.dp), tone = GlassTone.Paper, level = 1f)
                 .clickable(onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.Start,
+                .padding(horizontal = 10.dp, vertical = if (compact) 7.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 12.dp, Alignment.CenterVertically),
+            horizontalAlignment = if (compact) Alignment.CenterHorizontally else Alignment.Start,
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(if (compact) 27.dp else 34.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(tint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
@@ -1195,6 +1214,9 @@ private fun ConversationRow(
     onDismissMenu: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
+    compact: Boolean,
+    onSelect: () -> Unit,
+    onArchive: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1211,11 +1233,19 @@ private fun ConversationRow(
                     .fillMaxWidth()
                     .glass(shape = shape, tone = GlassTone.Paper, level = 0.85f)
                     .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = if (compact) 9.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val apple = LocalSkin.current == Skin.Apple
-                if (apple) {
+                if (compact) {
+                    if (conversation.pinned) {
+                        Icon(LumoIcons.Pin, pinnedLabel, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Icon(if (conversation.hasAttachments) LumoIcons.Picture else LumoIcons.Chat,
+                            contentDescription = null, modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else if (apple) {
                     val accent = if (conversation.pinned) Color(0xFFFF9500) else MaterialTheme.colorScheme.primary
                     Box(
                         modifier = Modifier
@@ -1237,7 +1267,7 @@ private fun ConversationRow(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (conversation.pinned && !apple) {
+                        if (conversation.pinned && !apple && !compact) {
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
@@ -1269,7 +1299,7 @@ private fun ConversationRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    val preview = conversation.preview?.let(::plainPreview).orEmpty()
+                    val preview = remember(conversation.preview) { conversation.preview?.let(::plainPreview).orEmpty() }
                     if (preview.isNotEmpty()) {
                         Text(
                             text = preview,
@@ -1280,7 +1310,7 @@ private fun ConversationRow(
                             modifier = Modifier.padding(top = 3.dp),
                         )
                     }
-                    Text(
+                    if (!compact) Text(
                         text = conversation.provider.localizedSummary(conversation.model),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
@@ -1301,6 +1331,8 @@ private fun ConversationRow(
                 },
                 onClick = onTogglePin,
             )
+            DropdownMenuItem(text = { Text(stringResource(R.string.lib_batch)) }, onClick = onSelect)
+            DropdownMenuItem(text = { Text(stringResource(R.string.lib_archive)) }, onClick = onArchive)
             DropdownMenuItem(text = { Text(stringResource(R.string.rename)) }, onClick = onRename)
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
@@ -1413,11 +1445,11 @@ private fun formatDay(epoch: Long = System.currentTimeMillis()): String =
     SimpleDateFormat("M 月 d 日 · EEEE", Locale.CHINA).format(Date(epoch))
 
 @Composable
-private fun formatTime(epoch: Long): String {
+internal fun formatTime(epoch: Long): String {
     // 同上：从 Compose 的 Configuration 取 locale，系统语言切换后能跟着刷新。
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     val pattern = if (isToday(epoch)) "HH:mm" else "MM-dd"
-    return SimpleDateFormat(pattern, locale).format(Date(epoch))
+    return remember(epoch, pattern, locale) { SimpleDateFormat(pattern, locale).format(Date(epoch)) }
 }
 
 /**
@@ -1425,7 +1457,7 @@ private fun formatTime(epoch: Long): String {
  * 直接摊在会话卡上很像漏渲染。这里逐层剥掉行首记号与行内 `**`/`__`/反引号，
  * 只影响列表展示，不动数据库里的正文。
  */
-private fun plainPreview(raw: String): String {
+internal fun plainPreview(raw: String): String {
     // 跳过空行与代码围栏行（``` 或 ```kotlin）：围栏本身没有信息，预览要落在正文上。
     var line = raw.lineSequence()
         .map { it.trim() }
