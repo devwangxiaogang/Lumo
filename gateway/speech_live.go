@@ -126,6 +126,9 @@ type liveInput struct {
 	audioRate, frameRate          liveBucket
 	finished                      bool
 	compactPCM                    bool
+	compactAST                    bool
+	muteDownlink                  *atomic.Bool
+	ast                           *astRelay
 }
 
 func newLiveInput(cap string, ready *atomic.Bool, now time.Time) *liveInput {
@@ -145,7 +148,13 @@ func (v *liveInput) start(raw []byte, sessionID string) ([]byte, error) {
 }
 
 func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
-	if v.finished || !v.ready.Load() || len(raw) == 0 || len(raw) > liveMaxRequestFrame || v.frames >= liveMaxFrames || !v.frameRate.take(now, 1) {
+	if v.finished || !v.ready.Load() || len(raw) == 0 || len(raw) > liveMaxRequestFrame {
+		return nil, errors.New("speech frame rejected")
+	}
+	if v.frames >= liveMaxFrames || !v.frameRate.take(now, 1) {
+		if v.ast != nil {
+			return nil, errASTFrameRate
+		}
 		return nil, errors.New("speech frame rejected")
 	}
 	v.frames++
@@ -157,7 +166,19 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 		if typ != websocket.BinaryMessage {
 			return nil, errors.New("binary AST frame required")
 		}
-		out, audio, finished, e = prepareASTEvent(raw)
+		if v.compactAST && raw[0] == astWireOpAudio {
+			out, audio, e = prepareASTCompactAudio(raw[1:])
+		} else if v.compactAST && raw[0] == astWireOpMute {
+			if len(raw) != 2 || (raw[1] != 0 && raw[1] != 1) {
+				return nil, errors.New("invalid AST mute frame")
+			}
+			if v.muteDownlink != nil {
+				v.muteDownlink.Store(raw[1] == 0)
+			}
+			return nil, nil
+		} else {
+			out, audio, finished, e = prepareASTEvent(raw)
+		}
 	} else if v.compactPCM && v.cap == "realtime" && typ == websocket.BinaryMessage {
 		// Only an exact 20 ms frame is valid here. Use the same byte/rate
 		// budget as JSON and reconstruct the event with a server-owned ID.
@@ -176,7 +197,10 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 		return nil, e
 	}
 	if audio > 0 {
-		if audio%2 != 0 || v.audioBytes+audio > liveMaxSeconds*asrPCMBytesPerSecond || !v.audioRate.take(now, audio) {
+		if v.ast != nil && v.audioBytes+audio > liveMaxSeconds*asrPCMBytesPerSecond {
+			return nil, errASTDuration
+		}
+		if audio%2 != 0 || v.audioBytes+audio > liveMaxSeconds*asrPCMBytesPerSecond || !v.chargeAudio(now, audio) {
 			return nil, errAudioAllowance
 		}
 		v.audioBytes += audio
@@ -191,6 +215,8 @@ func (v *liveInput) next(typ int, raw []byte, now time.Time) ([]byte, error) {
 
 var (
 	errAudioAllowance     = errors.New("speech audio allowance exceeded")
+	errASTFrameRate       = errors.New("AST frame allowance exceeded")
+	errASTDuration        = errors.New("AST duration allowance exceeded")
 	errDuplicateStart     = errors.New("duplicate session start")
 	errRealtimeResponse   = errors.New("invalid realtime response")
 	errRealtimeTextDelta  = errors.New("invalid realtime text delta")
@@ -293,15 +319,28 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		return
 	}
 	defer func() { g.s.settleLive(d, now, time.Since(now)) }()
+	var ast *astRelay
+	if cap == "ast" {
+		ast = newASTRelay(now)
+		ast.stage = "client_upgrade"
+		defer ast.report()
+	}
 	end := now.Add(liveMaxSeconds * time.Second)
 	ctx, cancel := context.WithDeadline(r.Context(), end)
 	defer cancel()
 	u := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(r *http.Request) bool { return nativeSpeechUpgrade(r) }}
 	var responseHeader http.Header
 	compact := cap == "realtime" && r.Header.Get(realtimeWireHeader) == realtimeWirePCM
+	compactAST := cap == "ast" && r.Header.Get(astWireHeader) == astWireADPCM
 	if compact {
 		responseHeader = make(http.Header)
 		responseHeader.Set(realtimeWireHeader, realtimeWirePCM)
+	} else if compactAST {
+		responseHeader = make(http.Header)
+		responseHeader.Set(astWireHeader, astWireADPCM)
+		if ast != nil {
+			ast.wire = astWireADPCM
+		}
 	}
 	var assist *voiceRecovery
 	if compact && r.Header.Get(recoveryHeader) == recoveryVersion {
@@ -314,6 +353,9 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		return
 	}
 	defer down.Close()
+	if ast != nil {
+		ast.stage = "client_start"
+	}
 	down.SetReadLimit(liveMaxRequestFrame)
 	_ = down.SetReadDeadline(now.Add(12 * time.Second))
 	typ, first, e := down.ReadMessage()
@@ -324,21 +366,31 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		expectedType = websocket.TextMessage
 		target = speechRealtimeUpstream
 	}
-	var ready, terminal atomic.Bool
+	var ready, terminal, muteDownlink atomic.Bool
 	input := newLiveInput(cap, &ready, time.Now())
 	input.compactPCM = compact
+	input.compactAST = compactAST
+	input.muteDownlink = &muteDownlink
+	input.ast = ast
 	if e == nil && typ == expectedType && len(first) <= liveMaxRequestFrame {
 		first, e = input.start(first, sessionID)
 	} else if e == nil {
 		e = errors.New("speech start frame rejected")
 	}
 	if e != nil || !g.s.liveAllowed(ctx, d, cap) {
+		if ast != nil && e == nil {
+			ast.stage = "admission"
+		}
 		_ = down.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "speech start rejected"), time.Now().Add(time.Second))
 		return
 	}
 	// First frame is validated before any paid upstream connection.
 	headers := c.headers(cap)
 	headers.Set("X-Api-Connect-Id", sessionID)
+	if ast != nil {
+		ast.startValidated = time.Now()
+		ast.stage = "provider_dial"
+	}
 	up, resp, e := g.speechDial(ctx, target, headers)
 	if e != nil {
 		diag := g.speechFailure(cap, c, resp, 0)
@@ -351,6 +403,10 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		return
 	}
 	defer up.Close()
+	if ast != nil {
+		ast.connected = time.Now()
+		ast.stage = "provider_start"
+	}
 	up.SetReadLimit(speechMaxFrame)
 	_ = up.SetReadDeadline(end)
 	_ = down.SetReadDeadline(end)
@@ -358,11 +414,21 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 	if up.WriteMessage(expectedType, first) != nil {
 		return
 	}
+	if ast != nil {
+		ast.opened = time.Now()
+		ast.stage = ""
+	}
 	output := liveOutput{cap: cap, ready: &ready}
 	// Record the first failed boundary only. Never log payloads, URLs or vendor errors.
 	var once sync.Once
 	report := func(stage string, frames int) {
+		if ast != nil && (ctx.Err() != nil || terminal.Load()) {
+			return
+		}
 		once.Do(func() {
+			if ast != nil {
+				ast.stage = stage
+			}
 			log.Printf("live_end route=%s stage=%s frames=%d elapsed_ms=%d", cap, stage, frames, time.Since(now).Milliseconds())
 		})
 	}
@@ -399,6 +465,22 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 	var workers sync.WaitGroup
 	var queue chan realtimeFrameWrite
 	var closeWritten chan struct{}
+	if ast != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer func() { done <- struct{}{} }()
+			stage, frame := ast.run(ctx, func(packet astPacket, limit time.Time) error {
+				if err := up.SetWriteDeadline(limit); err != nil {
+					return err
+				}
+				return up.WriteMessage(websocket.BinaryMessage, packet.data)
+			})
+			if stage != "" {
+				report(stage, frame)
+			}
+		}()
+	}
 	if cap == "realtime" {
 		queue = make(chan realtimeFrameWrite, 8)
 		closeWritten = make(chan struct{})
@@ -473,12 +555,26 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 			arrived, before := time.Now(), input.audioBytes
 			normalized, e := input.next(typ, raw, arrived)
 			if e != nil {
-				if errors.Is(e, errAudioAllowance) {
+				if errors.Is(e, errASTDuration) {
+					report("ast_duration", input.frames)
+				} else if errors.Is(e, errASTFrameRate) {
+					report("ast_frame_rate", input.frames)
+				} else if errors.Is(e, errAudioAllowance) {
 					report("audio_rate", input.frames)
 				} else {
 					report("client_frame", input.frames)
 				}
 				return
+			}
+			if ast != nil {
+				if len(normalized) == 0 {
+					continue
+				}
+				if !ast.offer(astPacket{data: normalized, index: input.frames, pcm: input.audioBytes - before, arrived: arrived, finish: input.finished}) {
+					report("ast_backlog", input.frames)
+					return
+				}
+				continue
 			}
 			if assist != nil {
 				assist.input(typ, raw)
@@ -519,6 +615,7 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 		// pending failure at session shutdown.
 		var lastSaved time.Time
 		var pending *speechDiagnostic
+		var ttsStep int
 		defer func() {
 			if pending != nil {
 				g.recordSpeechDiagnostic(*pending)
@@ -530,12 +627,17 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 				report("provider_read", output.frames)
 				return
 			}
+			beforeAudio := output.audio
 			normalized, finished, failed, code, e := output.next(typ, raw)
 			if e != nil {
 				report(liveErrorStage(e), output.frames)
 				return
 			}
+			audioChunk := output.audio - beforeAudio
 			if failed {
+				if ast != nil {
+					report("provider_rejected", output.frames)
+				}
 				diag := makeSpeechDiagnostic(cap, c, resp, code)
 				if lastSaved.IsZero() || time.Since(lastSaved) >= 5*time.Second || finished {
 					g.recordSpeechDiagnostic(diag)
@@ -554,9 +656,27 @@ func (g *gateway) handleLiveSpeech(w http.ResponseWriter, r *http.Request, d dev
 				if assist != nil {
 					assist.output(normalized)
 				}
-				if writeDown(normalized) != nil {
-					report("client_write", output.frames)
-					return
+				wire := normalized
+				if compactAST && audioChunk > 0 {
+					if muteDownlink.Load() {
+						wire = nil
+					} else {
+						encoded, ce := encodeASTCompactTTS(normalized, &ttsStep)
+						if ce != nil {
+							report("ast_audio", output.frames)
+							return
+						}
+						wire = encoded
+					}
+				}
+				if len(wire) > 0 {
+					if writeDown(wire) != nil {
+						report("client_write", output.frames)
+						return
+					}
+					if ast != nil {
+						ast.delivered(normalized, time.Now())
+					}
 				}
 			}
 			if finished {
@@ -607,4 +727,7 @@ wait:
 	_ = down.Close()
 	_ = up.Close()
 	workers.Wait()
+	if ast != nil && ast.stage == "" && !terminal.Load() && !time.Now().Before(end) {
+		ast.stage = "session_timeout"
+	}
 }

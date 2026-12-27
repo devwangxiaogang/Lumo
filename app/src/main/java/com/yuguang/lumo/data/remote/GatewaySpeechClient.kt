@@ -138,9 +138,11 @@ class GatewaySpeechClient @Inject constructor(
     /** A recent positive check can be reused for short-stage TTS chunks; server authorizes every call. */
     suspend fun verify(config: GatewayConfig, feature: ManagedSpeechFeature): ManagedSpeechStatus {
         check(config.speechReady && isCurrent(config)) { context.getString(R.string.gateway_speech_unavailable) }
-        // Frequent streaming TTS chunks reuse the authorized snapshot longer; each actual
-        // speech request is still independently authorized by the gateway.
-        val ttl = if (feature == ManagedSpeechFeature.TTS) TTS_CACHE_NANOS else CACHE_NANOS
+        // Frequent streaming TTS and live AST reuse the authorized snapshot longer; each actual
+        // speech request or WebSocket upgrade is still independently authorized by the gateway.
+        val ttl = if (feature == ManagedSpeechFeature.TTS || feature == ManagedSpeechFeature.AST) {
+            TTS_CACHE_NANOS
+        } else CACHE_NANOS
         // A background refresh must not queue a live session or playback behind a slow GET.
         // Use only an unexpired grant for this exact configuration. The server
         // still authorizes synthesis and explicit denials invalidate replay.

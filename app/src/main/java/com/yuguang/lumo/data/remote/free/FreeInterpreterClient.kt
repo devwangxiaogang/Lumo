@@ -28,7 +28,7 @@ import kotlin.math.sqrt
  *
  * 关键行为：
  * - 能量 VAD + 静音 600 ms 或最长 4 s 强制切段，避免长句迟迟不翻；
- * - 播报期间不再送音（复用调用方的 isAudible 判定），防止自翻译回环；
+ * - 面对面沿用轮流说话，同传由调用方提供经过回声处理的连续音频；
  * - 段与段之间流水线并行：第 N 段的翻译和第 N-1 段的播报同时进行。
  */
 @Singleton
@@ -48,6 +48,7 @@ class FreeInterpreterClient @Inject constructor(
         voice: VoiceChoice,
         audio: ReceiveChannel<ByteArray>,
         isAudible: () -> Boolean,
+        allowSpeech: () -> Boolean = { true },
         onEvent: (AstEvent) -> Unit,
     ) = withContext(Dispatchers.Default) {
         if (freeSpeakError(targetLanguage) != null) {
@@ -60,6 +61,7 @@ class FreeInterpreterClient @Inject constructor(
             val spoken = Channel<String>(Channel.UNLIMITED)
             val speaker = launch {
                 for (text in spoken) {
+                    if (!allowSpeech()) continue
                     val speech = runCatching {
                         tts.synthesize(
                             text = text,
@@ -76,7 +78,7 @@ class FreeInterpreterClient @Inject constructor(
                 val segmenter = Segmenter()
                 for (chunk in audio) {
                     if (!isActive) break
-                    // 播报期间丢弃输入：宁可漏一句，也不要把译文再喂回去。
+                    // Only turn-taking callers ask for an explicit pause.
                     if (isAudible()) continue
                     val segments = segmenter.feed(chunk)
                     for (segment in segments) {

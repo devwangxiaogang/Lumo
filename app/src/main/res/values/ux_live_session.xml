@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_audio_fallback">播放中断，已改为只看字幕。检查耳机或扬声器后可以重新开启朗读。</string>
+    <string name="live_time_limit">本次同传已到时，字幕已保留。</string>
+    <string name="live_timeout_keep">同传连接超时，已保留收到的字幕。</string>
+</resources>

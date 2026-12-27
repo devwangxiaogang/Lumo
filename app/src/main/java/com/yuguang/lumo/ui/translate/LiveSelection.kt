@@ -28,14 +28,30 @@ internal class LiveSelection(val lines: List<String>, val language: String) {
  */
 internal object LiveTranscript {
     private const val SEP = "|final="
-    fun option(voice: String, stableLength: Int) = voice + SEP + stableLength
+    private const val GAPS = "|skip="
+    fun option(voice: String, stableLength: Int, gaps: List<IntRange> = emptyList()): String {
+        val extra = if (gaps.isEmpty()) "" else GAPS + gaps.joinToString(",") { "${it.first}-${it.last}" }
+        return voice + SEP + stableLength + extra
+    }
     fun voice(option: String): String = option.substringBefore(SEP)
     fun legacy(option: String): Boolean = SEP !in option
 
     fun confirmed(source: String, option: String): String {
         if (legacy(option)) return source
-        val limit = option.substringAfter(SEP).toIntOrNull() ?: return ""
+        val limit = option.substringAfter(SEP).substringBefore(GAPS).toIntOrNull() ?: return ""
         if (limit !in 0..source.length || (limit > 0 && limit < source.length && source[limit] != '\n')) return ""
-        return source.take(limit)
+        if (GAPS !in option) return source.take(limit)
+        // Unfinished recognition before a reconnect remains readable, never a meeting decision.
+        var cursor = 0
+        val stable = StringBuilder()
+        for (span in option.substringAfter(GAPS).split(',')) {
+            val first = span.substringBefore('-').toIntOrNull() ?: return ""
+            val last = span.substringAfter('-', "").toIntOrNull() ?: return ""
+            if (first < cursor || last < first || last >= limit - 1 ||
+                (first > 0 && source[first - 1] != '\n') || source[last + 1] != '\n') return ""
+            stable.append(source, cursor, first)
+            cursor = last + 2
+        }
+        return stable.append(source, cursor, limit).toString().trimEnd()
     }
 }

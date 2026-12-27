@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_audio_fallback">Playback stopped. Captions are still available. Check the audio output before resuming speech.</string>
+    <string name="live_time_limit">Time is up for this session. Captions are retained.</string>
+    <string name="live_timeout_keep">The connection timed out. Captions received so far are retained.</string>
+</resources>

@@ -6,20 +6,24 @@ import com.yuguang.lumo.domain.SettingsRepository
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.WebSocket
 import okio.ByteString.Companion.toByteString
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,142 +58,193 @@ class DoubaoAstClient @Inject constructor(
         appId: String = "",
         accessToken: String = "",
         expectedGateway: com.yuguang.lumo.domain.model.GatewayConfig = settings.observeGateway().value,
+        onAudioDropped: () -> Unit = {},
+        muteDownlink: () -> Boolean = { false },
         onEvent: (AstEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val gateway = expectedGateway
-        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-        if (gateway.enabled) {
-            check(gateway.speechReady && apiKey.trim() == gateway.token && appId.isBlank() && accessToken.isBlank()) {
-                context.getString(R.string.gateway_speech_unavailable)
+        val current = { speechGateway.isCurrent(gateway) }
+        if (!current()) throw failure(AstProblem.STALE)
+        val request = if (gateway.enabled) {
+            if (!gateway.speechReady || apiKey.trim() != gateway.token || appId.isNotBlank() || accessToken.isNotBlank()) {
+                throw failure(AstProblem.STALE)
             }
-            speechGateway.verify(gateway, ManagedSpeechFeature.AST)
+            GatewaySpeechRequest.builder(gateway, "ast")
+                .header(AstWireCodec.HEADER, AstWireCodec.ADPCM_V1)
         } else {
             check(!com.yuguang.lumo.domain.model.GatewayConfig.validToken(apiKey.trim())) {
                 context.getString(R.string.gateway_request_blocked)
             }
-        }
-        coroutineScope {
-        val messages = Channel<ByteArray>(32)
-        val staleError = IllegalStateException(context.getString(R.string.gateway_request_blocked))
-        val opened = CompletableDeferred<Unit>()
-        val sessionId = UUID.randomUUID().toString()
-        val requestBuilder = if (gateway.enabled) GatewaySpeechRequest.builder(gateway, "ast")
-            else Request.Builder().url(ENDPOINT)
+            Request.Builder().url(ENDPOINT)
                 .header("X-Api-Resource-Id", RESOURCE_ID)
-                .header("X-Api-Connect-Id", sessionId)
                 .also { DoubaoSpeechHeaders.applyAuth(it, apiKey, appId, accessToken) }
-        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-        val request = requestBuilder.build()
-        val client = if (gateway.enabled) speechGateway.speechHttp else http
+        }
+        val sessionId = UUID.randomUUID().toString()
+        if (!gateway.enabled) request.header("X-Api-Connect-Id", sessionId)
         val trace = if (gateway.enabled) speechGateway.astTrace.begin(gateway.revision) else null
-        val socket = client.newWebSocket(
-            request,
-            object : SpeechWebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!speechGateway.isCurrent(gateway)) {
-                        opened.completeExceptionally(staleError)
-                        webSocket.cancel()
-                    } else {
-                        trace?.mark(SpeechStage.OPEN)
-                        opened.complete(Unit)
-                    }
-                }
+        val client = if (gateway.enabled) {
+            freshVoiceConnection(speechGateway.speechHttp).newBuilder()
+                .pingInterval(15, TimeUnit.SECONDS)
+                .build()
+        } else http
 
-                override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                    if (!speechGateway.isCurrent(gateway)) {
-                        messages.close(staleError)
-                        webSocket.cancel()
-                    } else if (messages.trySend(bytes.toByteArray()).isFailure) {
-                        messages.close(IllegalStateException(context.getString(R.string.response_incomplete)))
-                        webSocket.cancel()
-                    }
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    trace?.mark(SpeechStage.NETWORK, response?.code)
-                    val logId = if (gateway.enabled) "" else response?.header("X-Tt-Logid").orEmpty()
-                    val detail = if (gateway.enabled) {
-                        response?.code?.let { "HTTP $it" } ?: context.getString(R.string.live_connect_failed)
-                    } else t.message.orEmpty().ifBlank { context.getString(R.string.asr_connect_failed) }
-                    val suffix = if (logId.isBlank()) detail else "$detail（$logId）"
-                    val message = if (gateway.enabled && response == null) detail
-                        else context.getString(R.string.live_connect_detail, suffix)
-                    val error = IllegalStateException(message, t)
-                    if (!opened.isCompleted) opened.completeExceptionally(error)
-                    messages.close(error)
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    trace?.mark(SpeechStage.CLOSED, code)
-                    messages.close(IllegalStateException(context.getString(R.string.response_incomplete)))
-                }
-            },
-        )
+        try {
+            if (gateway.enabled) speechGateway.verify(gateway, ManagedSpeechFeature.AST)
+            currentCoroutineContext().ensureActive()
+            if (!current()) throw failure(AstProblem.STALE)
+        } catch (cancelled: CancellationException) {
+            trace?.mark(SpeechStage.STOPPED)
+            throw cancelled
+        } catch (error: Exception) {
+            if (!current()) {
+                trace?.mark(SpeechStage.STOPPED)
+                throw failure(AstProblem.STALE)
+            }
+            trace?.mark(SpeechStage.NETWORK)
+            if (isRetryableAstError(error)) throw failure(AstProblem.DISCONNECTED)
+            throw error
+        }
+        val builtRequest = request.build()
+        val exchange = AstExchange(current, ::failure, trace, managed = gateway.enabled)
+        val socket = try {
+            client.newWebSocket(builtRequest, exchange)
+        } catch (error: Exception) {
+            trace?.mark(SpeechStage.NETWORK)
+            throw error
+        }
+        var finished = false
         val watch = launch(start = CoroutineStart.UNDISPATCHED) {
             settings.observeGateway().first { it != gateway }
-            opened.completeExceptionally(staleError)
-            messages.close(staleError)
-            socket.cancel()
-        }
-        fun parse(bytes: ByteArray): AstServer {
-            val event = decode(bytes)
-            if (event is AstServer.Failed) {
-                trace?.mark(SpeechStage.UPSTREAM, event.code)
-                if (event.code == 45_000_081) error(context.getString(R.string.live_input_timeout))
-            }
-            return event
+            exchange.stale(socket)
         }
         try {
-            withTimeout(OPEN_TIMEOUT_MS) { opened.await() }
-            check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-            if (!socket.send(startSession(sessionId, sourceLanguage, targetLanguage, speakerId).toByteString())) {
-                error(context.getString(R.string.live_connect_failed))
+            // One deadline includes the upgrade and 150 acknowledgment. Ignored events do not extend it.
+            val started = withTimeoutOrNull(OPEN_TIMEOUT_MS) {
+                exchange.opened.await()
+                exchange.send(socket, startSession(sessionId, sourceLanguage, targetLanguage, speakerId).toByteString())
+                exchange.receive(onAudioDropped)
             }
-            while (true) {
-                val event = withTimeout(OPEN_TIMEOUT_MS) { parse(messages.receive()) }
-                check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-                if (event is AstServer.Failed) error(context.getString(R.string.live_failed_detail, event.message))
-                if (event is AstServer.Started) {
-                    trace?.mark(SpeechStage.READY)
-                    onEvent(AstEvent.Started)
-                    break
-                }
+            if (!current()) throw failure(AstProblem.STALE)
+            if (started == null) {
+                trace?.mark(SpeechStage.TIMEOUT)
+                throw failure(AstProblem.OPEN_TIMEOUT)
             }
+            if (started != AstEvent.Started) {
+                trace?.mark(SpeechStage.UPSTREAM)
+                throw failure(AstProblem.PROTOCOL)
+            }
+            trace?.mark(SpeechStage.READY)
+            onEvent(AstEvent.Started)
             coroutineScope {
                 val sending = launch {
-                    for (chunk in audio) {
-                        check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-                        if (!socket.send(taskAudio(chunk).toByteString())) break
+                    try {
+                        sendAudio(socket, exchange, audio, muteDownlink)
+                    } catch (cancelled: CancellationException) {
+                        // Cancelling the input channel alone would otherwise complete just this child
+                        // and leave the reader waiting for a result that can never come.
+                        if (currentCoroutineContext().isActive) this@coroutineScope.cancel(cancelled)
+                        throw cancelled
                     }
-                    if (speechGateway.isCurrent(gateway)) socket.send(finishSession().toByteString())
                 }
-                while (true) {
-                    val event = withTimeout(RESULT_TIMEOUT_MS) { parse(messages.receive()) }
-                    check(speechGateway.isCurrent(gateway)) { context.getString(R.string.gateway_request_blocked) }
-                    when (event) {
-                        is AstServer.Failed -> error(context.getString(R.string.live_failed_detail, event.message))
-                        AstServer.Finished -> {
-                            onEvent(AstEvent.Finished)
-                            sending.cancel()
-                            break
+                try {
+                    while (true) {
+                        val event = withTimeoutOrNull(RESULT_TIMEOUT_MS) {
+                            exchange.receive(onAudioDropped)
+                        } ?: run {
+                            trace?.mark(SpeechStage.TIMEOUT)
+                            throw failure(AstProblem.RESULT_TIMEOUT)
                         }
-                        is AstServer.Text -> onEvent(event.toPublic())
-                        is AstServer.Audio -> if (event.pcm.isNotEmpty()) onEvent(AstEvent.Audio(event.pcm))
-                        AstServer.Quiet -> onEvent(AstEvent.Quiet)
-                        AstServer.Started, AstServer.Ignore -> Unit
+                        if (!current()) throw failure(AstProblem.STALE)
+                        when (event) {
+                            AstEvent.Finished -> {
+                                finished = true
+                                sending.cancel()
+                                onEvent(event)
+                                break
+                            }
+                            AstEvent.Started -> Unit
+                            else -> onEvent(event)
+                        }
                     }
+                } finally {
+                    sending.cancel()
                 }
             }
-        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-            trace?.mark(SpeechStage.TIMEOUT)
-            throw timeout
         } finally {
-            trace?.mark(SpeechStage.STOPPED)
             watch.cancel()
-            if (gateway.enabled || !speechGateway.isCurrent(gateway)) socket.cancel() else socket.close(1000, "done")
-            messages.close()
+            exchange.release(socket, graceful = finished && !gateway.enabled && current())
         }
+    }
+
+    private suspend fun sendAudio(
+        socket: WebSocket,
+        exchange: AstExchange,
+        audio: ReceiveChannel<ByteArray>,
+        muteDownlink: () -> Boolean,
+    ) {
+        val pacer = AstAudioPacer()
+        val compact = exchange.compactWire.get()
+        val encoder = if (compact) ImaAdpcmEncoder() else null
+        var lastMuted = false
+        suspend fun write(bytes: ByteArray): Boolean {
+            if (!pacer.awaitWritable(bytes.size, socket::queueSize) { exchange.closed }) {
+                exchange.fail(AstProblem.CONGESTED, SpeechStage.NETWORK)
+                return false
+            }
+            return exchange.send(socket, bytes.toByteString())
         }
+        if (compact && muteDownlink()) {
+            if (!write(AstWireCodec.muteFrame(true))) return
+            lastMuted = true
+        }
+        for (chunk in audio) {
+            if (chunk.isEmpty() || chunk.size % 2 != 0) {
+                exchange.fail(AstProblem.PROTOCOL, SpeechStage.STOPPED)
+                return
+            }
+            if (compact) {
+                val wantMuted = muteDownlink()
+                if (wantMuted != lastMuted) {
+                    if (!write(AstWireCodec.muteFrame(wantMuted))) return
+                    lastMuted = wantMuted
+                }
+            }
+            var start = 0
+            while (start < chunk.size) {
+                val end = minOf(chunk.size, start + AstAudioPacer.CHUNK_BYTES)
+                val pcm = if (start == 0 && end == chunk.size) chunk else chunk.copyOfRange(start, end)
+                pacer.awaitSlot(pcm.size)
+                val wire = encoder?.encodeAudioFrame(pcm) ?: taskAudio(pcm)
+                if (!write(wire)) return
+                pacer.sent(pcm.size)
+                start = end
+            }
+        }
+        // Closing the producer is a graceful stop. It still requires the provider's final 152.
+        if (write(finishSession())) {
+            delay(FINISH_TIMEOUT_MS)
+            exchange.fail(AstProblem.END_TIMEOUT, SpeechStage.TIMEOUT)
+        }
+    }
+
+    private fun failure(problem: AstProblem, code: Int? = null): AstTransportFailure {
+        val detail = when (problem) {
+            AstProblem.DISCONNECTED -> context.getString(R.string.ast_network_interrupted)
+            AstProblem.OPEN_TIMEOUT -> context.getString(R.string.ast_open_timeout)
+            AstProblem.INPUT_TIMEOUT -> context.getString(R.string.live_input_timeout)
+            AstProblem.END_TIMEOUT -> context.getString(R.string.ast_end_timeout)
+            AstProblem.RESULT_TIMEOUT -> context.getString(R.string.ast_result_timeout)
+            AstProblem.CONGESTED -> context.getString(R.string.ast_queue_full)
+            AstProblem.WRITE_REJECTED -> context.getString(R.string.ast_write_failed)
+            AstProblem.STALE -> context.getString(R.string.gateway_request_blocked)
+            AstProblem.PROTOCOL -> context.getString(R.string.ast_protocol_error)
+            AstProblem.REJECTED -> if (code != null && code in 100..599) {
+                context.getString(R.string.live_connect_detail, "HTTP $code")
+            } else context.getString(R.string.ast_closed, code ?: 0)
+            AstProblem.UPSTREAM -> if (code == null) context.getString(R.string.live_failed)
+                else context.getString(R.string.live_failed_detail, code.toString())
+        }
+        return AstTransportFailure(problem, detail, code)
     }
 
     private fun startSession(
@@ -238,70 +293,13 @@ class DoubaoAstClient @Inject constructor(
         int32(2, EVENT_FINISH)
     }.toByteArray()
 
-    private fun decode(frame: ByteArray): AstServer {
-        val fields = ProtoReader(frame).fields()
-        val event = fields.firstOrNull { it.number == 2 }?.varint?.toInt() ?: 0
-        val text = fields.firstOrNull { it.number == 4 }?.text().orEmpty()
-        val audio = fields.firstOrNull { it.number == 3 }?.bytes ?: ByteArray(0)
-        val meta = fields.firstOrNull { it.number == 1 }?.bytes
-        val failure = meta?.let { metaMessage(it) }.orEmpty()
-        return when (event) {
-            EVENT_STARTED -> AstServer.Started
-            EVENT_FINISHED -> AstServer.Finished
-            EVENT_FAILED -> AstServer.Failed(
-                failure.ifBlank { context.getString(R.string.session_failed) },
-                meta?.let { ProtoReader(it).fields().firstOrNull { field -> field.number == 1 }?.varint?.toInt() },
-            )
-            EVENT_SOURCE -> AstServer.Text(source = true, final = false, text = text)
-            EVENT_SOURCE_END -> AstServer.Text(source = true, final = true, text = text)
-            EVENT_TARGET -> AstServer.Text(source = false, final = false, text = text)
-            EVENT_TARGET_END -> AstServer.Text(source = false, final = true, text = text)
-            EVENT_TTS -> AstServer.Audio(audio)
-            EVENT_QUIET -> AstServer.Quiet
-            else -> if (failure.isNotBlank()) AstServer.Failed(failure) else AstServer.Ignore
-        }
-    }
-
-    private fun metaMessage(bytes: ByteArray): String {
-        val fields = ProtoReader(bytes).fields()
-        val code = fields.filter { it.bytes == null }.map { it.varint.toInt() }.firstOrNull { it >= 1000 } ?: 0
-        val message = fields.map { it.text() }.firstOrNull { it.isNotBlank() }.orEmpty()
-        if (code == 0 || code == 20_000_000) return ""
-        return message.ifBlank { code.toString() }.let { "$it（$code）" }
-    }
-
-    private sealed interface AstServer {
-        data object Ignore : AstServer
-        data object Started : AstServer
-        data object Finished : AstServer
-        data class Failed(val message: String, val code: Int? = null) : AstServer
-        data class Text(val source: Boolean, val final: Boolean, val text: String) : AstServer
-        data class Audio(val pcm: ByteArray) : AstServer
-        data object Quiet : AstServer
-    }
-
-    private fun AstServer.Text.toPublic(): AstEvent = when {
-        source && final -> AstEvent.SourceFinal(text)
-        source -> AstEvent.SourcePartial(text)
-        final -> AstEvent.TargetFinal(text)
-        else -> AstEvent.TargetPartial(text)
-    }
-
     private companion object {
         const val ENDPOINT = "wss://openspeech.bytedance.com/api/v4/ast/v2/translate"
         const val RESOURCE_ID = "volc.service_type.10053"
         const val EVENT_START = 100
         const val EVENT_FINISH = 102
         const val EVENT_AUDIO = 200
-        const val EVENT_STARTED = 150
-        const val EVENT_FINISHED = 152
-        const val EVENT_FAILED = 153
-        const val EVENT_QUIET = 250
-        const val EVENT_TTS = 352
-        const val EVENT_SOURCE = 651
-        const val EVENT_SOURCE_END = 652
-        const val EVENT_TARGET = 654
-        const val EVENT_TARGET_END = 655
+        const val FINISH_TIMEOUT_MS = 5_000L
         const val OPEN_TIMEOUT_MS = 15_000L
         const val RESULT_TIMEOUT_MS = 60_000L
     }

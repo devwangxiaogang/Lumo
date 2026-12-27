@@ -92,6 +92,7 @@ data class TranslateUiState(
     val livePhase: LivePhase = LivePhase.Idle,
     val hearing: Boolean = true,
     val liveSaved: Boolean = false,
+    val liveMonitor: LiveMonitor = LiveMonitor(),
     val captionLanguage: String = "",
     val sourceCaption: String = "",
     val targetCaption: String = "",
@@ -160,7 +161,8 @@ class TranslateViewModel @Inject constructor(
         private set
     private var closingLive: Job? = null
     private var liveJob: Job? = null
-    @Volatile private var liveAudio: Channel<ByteArray>? = null
+    @Volatile private var liveAudio: LiveDuplexAudio? = null
+    @Volatile private var liveRecorder: LiveCaptionRecorder? = null
     private var liveGateway: GatewayConfig? = null
     private var autoTranslateJob: Job? = null
     /** 在飞的文字翻译；换输入/清空时取消，结果回写前还要比一次代次。 */
@@ -198,6 +200,10 @@ class TranslateViewModel @Inject constructor(
     private var routeChanged = false
 
     init {
+        state = state.copy(liveMonitor = LiveMonitor(
+            managed = settingsRepository.observeGateway().value.enabled,
+            captionsOnly = uiPreferences.getBoolean("live_captions_only", false),
+        ))
         viewModelScope.launch { photoFiles.sweepExpired() }
         viewModelScope.launch {
             val (enablePreview, restoredTab) = withContext(Dispatchers.IO) {
@@ -211,6 +217,7 @@ class TranslateViewModel @Inject constructor(
                 previewLoaded = true,
                 tab = if (restore) restoredTab ?: state.tab else state.tab,
             )
+            if (state.tab == TranslateTab.Live) warmLiveGateway()
             if (editedBeforePreviewLoaded && !state.translating && state.output.isBlank()) {
                 scheduleAutoTranslate()
             }
@@ -221,6 +228,9 @@ class TranslateViewModel @Inject constructor(
                 if (liveGateway?.let { it != gateway } == true) {
                     stopLive()
                     state = state.copy(message = context.getString(R.string.gateway_speech_changed))
+                }
+                if (state.liveMonitor.managed != gateway.enabled) {
+                    state = state.copy(liveMonitor = state.liveMonitor.copy(managed = gateway.enabled, continuous = false))
                 }
                 if (faceGateway?.let { it != gateway } == true) {
                     stopFace()
@@ -278,7 +288,10 @@ class TranslateViewModel @Inject constructor(
             return
         }
         explicitTab = true
-        if (state.tab != tab) closeReply()
+        if (state.tab != tab) {
+            closeReply()
+            if (state.liveMonitor.continuous) state = state.copy(liveMonitor = state.liveMonitor.copy(continuous = false))
+        }
         if (rememberChoice) uiPreferences.edit().putString("last_tab", tab.name).apply()
         if (tab != TranslateTab.Text && state.tab == TranslateTab.Text) {
             closeReply()
@@ -286,6 +299,15 @@ class TranslateViewModel @Inject constructor(
         }
         if (tab != TranslateTab.Photo && state.tab == TranslateTab.Photo) clearPhoto()
         state = state.copy(tab = tab, message = null)
+        if (tab == TranslateTab.Live) warmLiveGateway()
+    }
+
+    private fun warmLiveGateway() {
+        val gateway = settingsRepository.observeGateway().value
+        if (!gateway.enabled || !gateway.speechReady) return
+        viewModelScope.launch {
+            runCatching { speechGateway.recentStatus(gateway, ttlNanos = 90_000_000_000L, backgroundWarm = true) }
+        }
     }
 
     /** Gallery selection prepares a preview only; a camera action explicitly requests translation. */
@@ -437,6 +459,8 @@ class TranslateViewModel @Inject constructor(
         textRoute = route
         if (!identityChanged && !changed) return
         previews.clear()
+        if (state.liveMonitor.continuous) state = state.copy(liveMonitor = state.liveMonitor.copy(continuous = false))
+        if (changed && !identityChanged && state.livePhase.active) stopLive()
         if (identityChanged) {
             if (state.livePhase.active) stopLive()
             if (state.facePhase.active) stopFace()
@@ -1027,116 +1051,202 @@ class TranslateViewModel @Inject constructor(
         }
     }
 
+    fun setCaptionsOnly(enabled: Boolean) {
+        liveAudio?.setCaptionsOnly(enabled)
+        state = state.copy(liveMonitor = state.liveMonitor.copy(captionsOnly = enabled, playing = false))
+        uiPreferences.edit().putBoolean("live_captions_only", enabled).apply()
+    }
+
+    fun setContinuous(enabled: Boolean) {
+        if (state.livePhase.active || !state.liveMonitor.managed) return
+        state = state.copy(liveMonitor = state.liveMonitor.copy(continuous = enabled))
+    }
+
     fun toggleLive() {
         if (state.livePhase.active || liveJob?.isActive == true) {
-            stopLive()
+            stopLive(graceful = state.livePhase == LivePhase.Listening)
             return
         }
+        if (state.facePhase.active) return
         closeReply()
+        stopRecordSpeech()
         val opening = settingsRepository.observeGateway().value
+        val owner = memberClient.sessionRevision.value
+        val previous = closingLive
+        val start = SystemClock.elapsedRealtime()
+        val timing = LiveTiming(start)
+        val recorder = LiveCaptionRecorder()
+        val snapshot = state
+        val longer = opening.enabled && snapshot.liveMonitor.continuous
+        liveRecorder = recorder
         liveGateway = opening
-        state = state.copy(livePhase = LivePhase.Connecting, hearing = true, liveSaved = false, captionLanguage = state.liveSourceLang,
-            message = null, sourceCaption = "", targetCaption = "", sourcePartial = "", targetPartial = "")
-        liveJob = viewModelScope.launch {
-            authorizeAst(opening)?.let { problem ->
-                if (liveGateway == opening) {
-                    liveGateway = null
-                    liveJob = null
-                    state = state.copy(livePhase = LivePhase.Idle, message = problem)
+        state = snapshot.copy(
+            livePhase = LivePhase.Connecting, hearing = false, liveSaved = false,
+            liveMonitor = LiveMonitor(
+                managed = opening.enabled, continuous = longer,
+                captionsOnly = snapshot.liveMonitor.captionsOnly,
+            ),
+            captionLanguage = snapshot.liveSourceLang, message = null,
+            sourceCaption = "", targetCaption = "", sourcePartial = "", targetPartial = "",
+        )
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var sound: LiveDuplexAudio? = null
+            var firstSource = false
+            var firstTarget = false
+            var receivedAudio = false
+            var nextSession = 0
+            fun trace(stage: String) {
+                if (com.yuguang.lumo.BuildConfig.DEBUG) {
+                    android.util.Log.d("LumoAst", "stage=$stage socket=$nextSession elapsedMs=${SystemClock.elapsedRealtime() - start}")
                 }
-                return@launch
             }
-            val preferences = settingsRepository.speech()
-            val freeLane = SpeechRouter.live(preferences) == SpeechRouter.LiveRoute.FREE_PIPELINE
-            // 免费档的语种边界比收费档更窄，也不支持复刻原声，先校验再决定要不要建流。
-            val blocked = if (freeLane) {
-                freeLivePairError(state.liveSourceLang, state.liveTargetLang, state.liveVoice)
-            } else {
-                livePairError(state.liveSourceLang, state.liveTargetLang, state.liveVoice)
-            }
-            if (blocked != null) {
-                liveGateway = null
-                liveJob = null
-                state = state.copy(livePhase = LivePhase.Idle, message = context.getString(blocked))
-                return@launch
-            }
-            val config = settingsRepository.get(ProviderId.DOUBAO)
-            if (!speechGateway.isCurrent(opening)) {
-                liveGateway = null
-                liveJob = null
-                state = state.copy(livePhase = LivePhase.Idle, message = context.getString(R.string.gateway_speech_changed))
-                return@launch
-            }
-            val key = config.speechApiKey.trim()
-            val appId = config.speechAppId.trim()
-            val accessToken = config.speechAccessToken.trim()
-            // 免费档不需要任何语音密钥；收费档仍然要。
-            if (!freeLane && key.isEmpty() && (appId.isEmpty() || accessToken.isEmpty())) {
-                liveGateway = null
-                liveJob = null
-                state = state.copy(livePhase = LivePhase.Idle, message = context.getString(R.string.need_speech_key))
-                return@launch
-            }
-            val audio = Channel<ByteArray>(capacity = 32)
-            liveAudio = audio
-            useSpeakerForTranslation()
-            state = state.copy(
-                livePhase = LivePhase.Connecting,
-                hearing = true,
-                liveSaved = false,
-                message = null,
-                sourceCaption = "",
-                targetCaption = "",
-                sourcePartial = "",
-                targetPartial = "",
-            )
-            val opened = kotlinx.coroutines.CompletableDeferred<AudioRecord>()
-            val startMic = kotlinx.coroutines.CompletableDeferred<Unit>()
-            if (!opening.enabled) startMic.complete(Unit)
-            val capture = launch(Dispatchers.IO) { capture(audio, opened, startMic) }
+            trace("START")
+            fun ownerCurrent() = liveRecorder === recorder && memberClient.sessionRevision.value == owner &&
+                speechGateway.isCurrent(opening)
             try {
-                val record = opened.await()
-                try {
-                    if (freeLane) {
-                        freeInterpreter.interpret(
-                            sourceLanguage = state.liveSourceLang,
-                            targetLanguage = state.liveTargetLang,
-                            voice = state.liveVoice,
-                            audio = audio,
-                            isAudible = { player.isAudible() },
-                        ) { event -> if (liveAudio === audio && speechGateway.isCurrent(opening)) applyLive(event) }
-                    } else {
-                        interpreter.interpret(
-                            apiKey = key,
-                            sourceLanguage = state.liveSourceLang,
-                            targetLanguage = state.liveTargetLang,
-                            speakerId = state.liveVoice.speakerId,
-                            audio = audio,
-                            appId = appId,
-                            accessToken = accessToken,
-                            expectedGateway = opening,
-                        ) { event ->
-                            if (liveAudio === audio && speechGateway.isCurrent(opening)) {
-                                if (event == AstEvent.Started) startMic.complete(Unit)
-                                applyLive(event)
+                previous?.join()
+                if (!ownerCurrent()) return@launch
+                val prefs = settingsRepository.speech()
+                val freeLane = SpeechRouter.live(prefs) == SpeechRouter.LiveRoute.FREE_PIPELINE
+                val source = snapshot.liveSourceLang
+                val target = snapshot.liveTargetLang
+                val speaker = snapshot.liveVoice
+                val blocked = if (freeLane) freeLivePairError(source, target, speaker)
+                    else livePairError(source, target, speaker)
+                if (blocked != null) error(context.getString(blocked))
+                val config = settingsRepository.get(ProviderId.DOUBAO)
+                if (!ownerCurrent()) return@launch
+                val key = config.speechApiKey.trim()
+                val appId = config.speechAppId.trim()
+                val token = config.speechAccessToken.trim()
+                if (!freeLane && key.isEmpty() && (appId.isEmpty() || token.isEmpty())) {
+                    error(context.getString(R.string.need_speech_key))
+                }
+                if (opening.enabled && !opening.speechReady) error(context.getString(R.string.gateway_speech_not_available))
+                val audio = LiveDuplexAudio(context, state.liveMonitor.captionsOnly, timing)
+                sound = audio
+                liveAudio = audio
+                fun current() = liveAudio === audio && ownerCurrent()
+                val connection = LiveConnection(
+                    window = audio.window, managed = opening.enabled, continuous = longer,
+                    elapsed = { SystemClock.elapsedRealtime() - start }, current = ::current,
+                    onBoundary = { retry, renewing ->
+                        recorder.seal()
+                        trace(if (renewing) "RENEW" else "RETRY")
+                        state = state.copy(
+                            livePhase = LivePhase.Connecting, hearing = false,
+                            sourcePartial = "", targetPartial = "",
+                            liveMonitor = state.liveMonitor.copy(reconnecting = !renewing, renewing = renewing,
+                                retry = retry, unstable = !renewing),
+                        )
+                    },
+                    onAudio = { audio.offer(it) },
+                    onEvent = { event ->
+                        val now = SystemClock.elapsedRealtime()
+                        when (event) {
+                            AstEvent.Started -> {
+                                nextSession++
+                                trace("READY")
+                                timing.connected(now)
+                                state = state.copy(liveMonitor = state.liveMonitor.copy(
+                                    reconnecting = false, renewing = false, retry = 0, unstable = false,
+                                ))
                             }
+                            is AstEvent.SourcePartial, is AstEvent.SourceFinal -> {
+                                timing.source(now)
+                                if (!firstSource) { trace("SOURCE"); firstSource = true }
+                            }
+                            is AstEvent.TargetPartial, is AstEvent.TargetFinal -> {
+                                timing.target(now)
+                                if (!firstTarget) { trace("TARGET"); firstTarget = true }
+                            }
+                            else -> Unit
+                        }
+                        recorder.accept(event)
+                        applyLiveNow(event)
+                    },
+                )
+                kotlinx.coroutines.coroutineScope {
+                    // Recording is local and bounded until authorization and the provider's 150.
+                    val capture = launch(Dispatchers.IO) { audio.capture() }
+                    val playback = launch(Dispatchers.IO) { audio.play() }
+                    val updates = launch {
+                        var warned = false
+                        while (current()) {
+                            val now = SystemClock.elapsedRealtime()
+                            audio.checkRoute(now)
+                            val trouble = audio.degraded
+                            val old = state.liveMonitor
+                            val silent = timing.lastVoice?.let { now - it > 1_600L } ?: true
+                            val monitor = timing.report(old.copy(
+                                inputLevel = audio.level, micReady = audio.micReady, playing = audio.playing,
+                                waitingForSpeech = silent, onHeadphones = audio.personal, captionsOnly = audio.muted,
+                                unstable = audio.unstable(now) || old.reconnecting ||
+                                    (state.livePhase == LivePhase.Connecting && !old.renewing && now - start >= 3_000),
+                            ))
+                            if (!old.micReady && monitor.micReady) trace("MIC_READY")
+                            if (!receivedAudio && monitor.firstAudioMs != null) { trace("PLAY"); receivedAudio = true }
+                            if (old != monitor) state = state.copy(liveMonitor = monitor)
+                            if (trouble && !warned) state = state.copy(message = context.getString(R.string.live_audio_fallback))
+                            warned = trouble
+                            delay(125)
                         }
                     }
-                } finally {
-                    audio.close()
-                    runCatching { record.stop() }
+                    try {
+                        authorizeAst(opening)?.let { error(it) }
+                        if (!current()) return@coroutineScope
+                        if (kotlinx.coroutines.withTimeoutOrNull(3_500L) { audio.ready.await() } == null) {
+                            error(context.getString(R.string.mic_unavailable))
+                        }
+                        val limit = if (longer) LiveLimits.MAX_SESSION_MS else if (opening.enabled) 300_000L else Long.MAX_VALUE
+                        val complete = kotlinx.coroutines.withTimeoutOrNull(limit - (SystemClock.elapsedRealtime() - start)) {
+                            connection.run { input, sink ->
+                                if (freeLane) {
+                                    freeInterpreter.interpret(
+                                        sourceLanguage = source, targetLanguage = target, voice = speaker,
+                                        audio = input, isAudible = { false }, allowSpeech = { !audio.muted }, onEvent = sink,
+                                    )
+                                } else {
+                                    interpreter.interpret(
+                                        apiKey = key, sourceLanguage = source, targetLanguage = target,
+                                        speakerId = speaker.speakerId, audio = input, appId = appId, accessToken = token,
+                                        expectedGateway = opening, onAudioDropped = {}, muteDownlink = { audio.muted },
+                                        onEvent = sink,
+                                    )
+                                }
+                            }
+                            true
+                        }
+                        if (complete == null && current()) {
+                            state = state.copy(message = context.getString(R.string.live_time_limit))
+                        }
+                    } finally {
+                        audio.stop()
+                        updates.cancel()
+                        capture.cancel()
+                        playback.cancel()
+                    }
                 }
             } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                state = state.copy(message = context.getString(R.string.live_failed))
+                if (ownerCurrent()) state = state.copy(message = context.getString(R.string.live_timeout_keep))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                state = state.copy(message = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.live_failed))
+                if (ownerCurrent()) {
+                    val message = when (error) {
+                        is com.yuguang.lumo.data.remote.AstTransportFailure -> {
+                            trace(error.problem.name)
+                            error.message
+                        }
+                        is IllegalStateException -> error.message?.takeIf { it.isNotBlank() }
+                        else -> null
+                    }
+                    state = state.copy(message = message ?: context.getString(R.string.live_failed))
+                }
             } finally {
-                audio.close()
-                startMic.cancel()
-                withContext(NonCancellable) { capture.join() }
-                if (liveAudio === audio) {
+                sound?.stop()
+                trace("STOP")
+                if (liveRecorder === recorder) {
                     liveAudio = null
                     liveJob = null
                     liveGateway = null
@@ -1144,45 +1254,48 @@ class TranslateViewModel @Inject constructor(
                 }
             }
         }
+        liveJob = job
+        job.start()
     }
 
-    fun stopLive() {
-        if (!state.livePhase.active) {
-            liveAudio?.close()
-            return
-        }
+    fun stopLive() = stopLive(graceful = false)
+
+    private fun stopLive(graceful: Boolean) {
+        if (!state.livePhase.active) return
         val audio = liveAudio
+        val job = liveJob
         liveAudio = null
         liveGateway = null
-        audio?.close()
-        val job = liveJob
-        closingLive = job
         liveJob = null
+        closingLive = job
+        audio?.stop(finish = graceful)
         finishLiveSession()
-        job?.cancel()
+        if (graceful && job != null && audio != null) {
+            // Microphone and playback stop synchronously. Bound shutdown of the old socket.
+            viewModelScope.launch {
+                delay(1_000)
+                if (job.isActive) job.cancel()
+            }
+        } else job?.cancel()
     }
 
     private fun finishLiveSession() {
-        player.stop()
-        val committed = state.sourceCaption.trim()
-        val transcript = appendLine(committed, state.sourcePartial).trim()
-        val translation = appendLine(state.targetCaption, state.targetPartial).trim()
-        val keep = transcript.isNotBlank() || translation.isNotBlank()
-        if (keep) saveLiveRecord(transcript, translation, committed.length)
+        val recorder = liveRecorder ?: return
+        liveRecorder = null
+        recorder.seal()
+        val record = recorder.archive()
+        val keep = record.source.isNotBlank() || record.target.isNotBlank()
+        if (keep) saveLiveRecord(record)
         state = state.copy(
-            livePhase = if (keep) LivePhase.Ended else LivePhase.Idle,
-            liveSaved = keep,
-            hearing = true,
-            sourcePartial = "",
-            targetPartial = "",
+            livePhase = if (keep) LivePhase.Ended else LivePhase.Idle, liveSaved = keep,
+            liveMonitor = state.liveMonitor.afterStop(), hearing = false,
         )
-        restoreAudioRoute()
     }
 
     /**
      * 面对面：开始一轮双向同传。
      *
-     * 与 [toggleLive] 共用同一套采集与同传引擎，但落点不同：这里把每句定稿拆成
+     * 与 [toggleLive] 共用同传引擎。面对面保留轮流说话的采播策略：这里把每句定稿拆成
      * 「我方 / 对方」两张卡片，并在结束时写成一条 kind = "FACE" 的历史记录。
      * 方向在一段会话内固定（同传流是单向的），换方向用 [swapFace]，会重启这一段流。
      */
@@ -1539,25 +1652,18 @@ class TranslateViewModel @Inject constructor(
         faceAudio?.close()
         faceJob?.cancel()
         clearPhoto()
-        liveAudio?.close()
+        liveAudio?.stop()
+        liveAudio = null
+        liveRecorder = null
         liveJob?.cancel()
+        closingLive?.cancel()
         restoreAudioRoute()
         if (speechReader.speaking.value?.startsWith("chat:") != true) speechReader.stop()
         player.release()
     }
 
-    private fun applyLive(event: AstEvent) {
-        // 同 applyFace：音频块直接给播放器，不进快照。
-        if (event is AstEvent.Audio) {
-            player.write(event.pcm)
-            return
-        }
-        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-            applyLiveNow(event)
-        }
-    }
-
     private fun applyLiveNow(event: AstEvent) {
+        // All caption events are serialized on Main. PCM writes never enter this path.
         state = when (event) {
             AstEvent.Started -> state.copy(livePhase = LivePhase.Listening, hearing = true)
             AstEvent.Finished -> state
@@ -1574,14 +1680,11 @@ class TranslateViewModel @Inject constructor(
                 targetPartial = "",
                 hearing = true,
             )
-            is AstEvent.Audio -> {
-                player.write(event.pcm)
-                state.copy(hearing = true)
-            }
+            is AstEvent.Audio -> state
         }
     }
 
-    private fun saveLiveRecord(source: String, target: String, committedLength: Int) {
+    private fun saveLiveRecord(record: LiveArchive) {
         val snapshot = state
         viewModelScope.launch {
             insertTranslation(
@@ -1589,9 +1692,9 @@ class TranslateViewModel @Inject constructor(
                     kind = "LIVE",
                     sourceLang = snapshot.captionLanguage.ifBlank { snapshot.liveSourceLang },
                     targetLang = snapshot.liveTargetLang,
-                    sourceText = source,
-                    targetText = target,
-                    option = LiveTranscript.option(snapshot.liveVoice.name, committedLength),
+                    sourceText = record.source,
+                    targetText = record.target,
+                    option = LiveTranscript.option(snapshot.liveVoice.name, record.confirmedEnd, record.gaps),
                     createdAt = System.currentTimeMillis(),
                 ),
             )
@@ -1687,14 +1790,6 @@ class TranslateViewModel @Inject constructor(
             audioManager.isSpeakerphoneOn = false
         }
         audioManager.mode = previousAudioMode
-    }
-
-    private fun appendLine(current: String, line: String): String {
-        val sentence = line.trim()
-        if (sentence.isEmpty()) return current
-        val base = current.trimEnd()
-        if (base.substringAfterLast('\n') == sentence) return base
-        return if (base.isEmpty()) sentence else "$base\n$sentence"
     }
 
     private companion object {

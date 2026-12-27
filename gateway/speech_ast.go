@@ -258,6 +258,31 @@ func prepareASTEvent(raw []byte) ([]byte, int, bool, error) {
 	}
 	return astBytes(astNum(nil, 2, 200), 4, astBytes(nil, 14, pcm)), len(pcm), false, nil
 }
+func prepareASTCompactAudio(raw []byte) ([]byte, int, error) {
+	pcm, err := imaADPCMDecode(raw, 6400)
+	if err != nil {
+		return nil, 0, err
+	}
+	return astBytes(astNum(nil, 2, 200), 4, astBytes(nil, 14, pcm)), len(pcm), nil
+}
+func encodeASTCompactTTS(normalized []byte, stepIndex *int) ([]byte, error) {
+	f, err := readAST(normalized)
+	if err != nil || !f.numberIs(2, 352) {
+		return nil, errors.New("invalid AST TTS frame")
+	}
+	pcm, ok := f.bytes(3)
+	if !ok || len(pcm) < 2 || len(pcm)%2 != 0 {
+		return nil, errors.New("invalid AST TTS PCM")
+	}
+	block, err := imaADPCMEncode(pcm, stepIndex)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 1+len(block))
+	out[0] = astWireOpTTS
+	copy(out[1:], block)
+	return out, nil
+}
 func astFailureFrame(code int, message string) []byte {
 	// Lumo's AST decoder reads the numeric meta field and safe message on Event 153.
 	meta := []byte{}

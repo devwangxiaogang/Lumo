@@ -1,0 +1,10 @@
+<resources>
+    <string name="ast_network_interrupted">The live connection was interrupted. Completed captions are still available.</string>
+    <string name="ast_open_timeout">The live session did not open in time. Check the connection.</string>
+    <string name="ast_end_timeout">The service did not confirm the end. The final line may be incomplete.</string>
+    <string name="ast_result_timeout">No response from the interpretation service. Check the connection and service.</string>
+    <string name="ast_queue_full">Interpretation stopped because the backlog was too large. Check network and device load.</string>
+    <string name="ast_write_failed">The live session stopped because a frame could not be sent.</string>
+    <string name="ast_protocol_error">The live session stopped because a message was invalid.</string>
+    <string name="ast_closed">The live service closed the connection (%1$d). Check permissions and usage limits.</string>
+</resources>

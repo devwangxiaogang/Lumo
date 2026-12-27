@@ -7,25 +7,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -38,7 +27,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -89,7 +77,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -108,7 +95,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,20 +105,16 @@ import com.yuguang.lumo.data.local.TranslationEntity
 import com.yuguang.lumo.domain.model.SpeechLanguage
 import com.yuguang.lumo.domain.model.VoiceChoice
 import com.yuguang.lumo.domain.model.liveLanguages
-import com.yuguang.lumo.domain.model.livePairError
 import com.yuguang.lumo.domain.model.textLanguages
 import com.yuguang.lumo.domain.model.translationModels
 import com.yuguang.lumo.ui.assist.ReplyAssistantDialog
 import coil.compose.AsyncImage
 import com.yuguang.lumo.ui.chat.SpeechInput
 import com.yuguang.lumo.ui.chat.VoicePhase
-import com.yuguang.lumo.ui.components.BreathingSeal
 import com.yuguang.lumo.ui.components.ErrorCard
 import com.yuguang.lumo.ui.components.GlassCard
 import com.yuguang.lumo.ui.components.GlassChip
 import com.yuguang.lumo.ui.components.GlassTone
-import com.yuguang.lumo.ui.components.InkDivider
-import com.yuguang.lumo.ui.components.InkRipple
 import com.yuguang.lumo.ui.components.glass
 import com.yuguang.lumo.ui.languageLabel
 import com.yuguang.lumo.ui.shell.AppSection
@@ -142,8 +124,6 @@ import com.yuguang.lumo.ui.theme.LocalSkin
 import com.yuguang.lumo.ui.theme.LocalLumoPalette
 import com.yuguang.lumo.ui.theme.LocalMotionEnabled
 import com.yuguang.lumo.ui.theme.LumoIcons
-import com.yuguang.lumo.ui.theme.LumoMotion
-import com.yuguang.lumo.ui.theme.LumoType
 import com.yuguang.lumo.ui.theme.SceneryCatalog
 import com.yuguang.lumo.ui.storedVoiceLabel
 import com.yuguang.lumo.ui.translationModelLabel
@@ -161,6 +141,8 @@ fun TranslateScreen(
     onInitialTabConsumed: () -> Unit = {},
 ) {
     val state = viewModel.state
+    // A late permission result must not default to opening a live (possibly paid) session.
+    var pendingMicrophone by remember { mutableStateOf<MicRequest?>(null) }
     var upperFlipped by rememberSaveable { mutableStateOf(true) }
     var largeFaceText by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(initialTab) {
@@ -174,6 +156,7 @@ fun TranslateScreen(
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
         // Leaving the visible screen is an explicit capture boundary. Never auto-reconnect.
+        pendingMicrophone = null
         viewModel.stopLive()
         viewModel.stopFace()
     }
@@ -186,7 +169,6 @@ fun TranslateScreen(
         false -> R.string.speech_check_failed
         null -> R.string.gateway_speech_unavailable
     })
-    val sampleSentence = stringResource(R.string.translate_sample_sentence)
     val clipboard = LocalClipboard.current
     val clipLabel = stringResource(R.string.clip_translation)
     val scope = rememberCoroutineScope()
@@ -222,9 +204,6 @@ fun TranslateScreen(
     DisposableEffect(openRecordId) {
         onDispose { if (openRecordId != null) viewModel.stopRecordSpeech() }
     }
-    var pendingTextMic by remember { mutableStateOf(false) }
-    var pendingFaceMic by remember { mutableStateOf(false) }
-    var pendingMicRevision by remember { mutableStateOf(gatewayRevision) }
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri -> viewModel.selectPhoto(uri) }
@@ -260,35 +239,32 @@ fun TranslateScreen(
         else android.widget.Toast.makeText(context, needCameraText, android.widget.Toast.LENGTH_SHORT).show()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        when {
-            pendingMicRevision != gatewayRevision || gatewayMode && !(if (pendingTextMic) managedSpeech else viewModel.canCheckAst(gatewayRevision)) -> {
-                pendingTextMic = false
-                pendingFaceMic = false
-                viewModel.reportVoiceError(gatewaySpeechMessage)
+        val request = pendingMicrophone
+        pendingMicrophone = null
+        val now = viewModel.state
+        if (request != null && request.matches(now, viewModel.speechRouteRevision()) && browse == null) {
+            when {
+                request.revision != gatewayRevision || (gatewayMode && !(if (request.tab == TranslateTab.Text) {
+                    managedSpeech
+                } else {
+                    viewModel.canCheckAst(gatewayRevision)
+                })) -> viewModel.reportVoiceError(gatewaySpeechMessage)
+                !granted && request.tab == TranslateTab.Text -> viewModel.denyTextMicrophone()
+                !granted -> viewModel.denyMicrophone()
+                request.tab == TranslateTab.Face -> viewModel.startFace()
+                request.tab == TranslateTab.Live -> viewModel.toggleLive()
+                else -> Unit // Text input still requires another physical press.
             }
-            !granted && pendingTextMic -> {
-                pendingTextMic = false
-                viewModel.denyTextMicrophone()
-            }
-            !granted && pendingFaceMic -> {
-                pendingFaceMic = false
-                viewModel.denyMicrophone()
-            }
-            !granted -> viewModel.denyMicrophone()
-            pendingTextMic -> pendingTextMic = false
-            pendingFaceMic -> {
-                pendingFaceMic = false
-                viewModel.startFace()
-            }
-            else -> viewModel.toggleLive()
         }
     }
-    val view = LocalView.current
-    DisposableEffect(liveActive, faceActive) {
-        val window = view.context.findActivity().window
-        if (liveActive || faceActive) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    fun requestMicrophone(tab: TranslateTab) {
+        val request = MicRequest(tab, gatewayRevision)
+        if (pendingMicrophone != null || browse != null || !request.matches(viewModel.state, viewModel.speechRouteRevision())) return
+        pendingMicrophone = request
+        permission.launch(Manifest.permission.RECORD_AUDIO)
     }
+    val view = LocalView.current
+    if (liveActive || faceActive) KeepInterpreterAwake()
     DisposableEffect(Unit) {
         onDispose {
             viewModel.leaveLive()
@@ -325,10 +301,10 @@ fun TranslateScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .then(if (state.tab == TranslateTab.Text || browse != null) Modifier.imePadding() else Modifier)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = if (liveActive) 12.dp else 16.dp, vertical = if (liveActive) 4.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (browse == null && !typing) {
+            if (browse == null && !typing && !liveActive) {
                 TranslateModeSwitcher(
                     selected = state.tab,
                     onSelect = { viewModel.selectTab(it) },
@@ -397,12 +373,15 @@ fun TranslateScreen(
                         onSwap = viewModel::swapLiveLanguages,
                         onToggle = {
                             if (liveActive) {
-                                viewModel.stopLive()
+                                when (viewModel.state.livePhase) {
+                                    LivePhase.Listening -> viewModel.toggleLive()
+                                    LivePhase.Connecting -> viewModel.stopLive()
+                                    else -> Unit // a late stop tap must not start another session
+                                }
                             } else if (gatewayMode && !viewModel.canCheckAst(gatewayRevision)) {
                                 viewModel.reportVoiceError(gatewaySpeechMessage)
                             } else {
-                                pendingMicRevision = gatewayRevision
-                                permission.launch(Manifest.permission.RECORD_AUDIO)
+                                requestMicrophone(TranslateTab.Live)
                             }
                         },
                         onCopy = { text ->
@@ -416,11 +395,8 @@ fun TranslateScreen(
                             viewModel.openHistory()
                             browse = RecordBrowse.Detail(record.id, fromAll = false)
                         },
-                        onTry = {
-                            // 示例句直接带到文本模式：用户不用再想「翻什么」。
-                            viewModel.selectTab(TranslateTab.Text)
-                            viewModel.updateInput(sampleSentence)
-                        },
+                        onCaptionsOnly = viewModel::setCaptionsOnly,
+                        onContinuous = viewModel::setContinuous,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else if (state.tab == TranslateTab.Photo) {
@@ -467,9 +443,7 @@ fun TranslateScreen(
                             ) {
                                 viewModel.startFace()
                             } else {
-                                pendingFaceMic = true
-                                pendingMicRevision = gatewayRevision
-                                permission.launch(Manifest.permission.RECORD_AUDIO)
+                                requestMicrophone(TranslateTab.Face)
                             }
                         },
                         onStop = viewModel::stopFace,
@@ -539,11 +513,7 @@ fun TranslateScreen(
                         onVoiceError = viewModel::reportVoiceError,
                         recognize = viewModel::recognize,
                         speechRouteRevision = viewModel::speechRouteRevision,
-                        onRequestMic = {
-                            pendingTextMic = true
-                            pendingMicRevision = gatewayRevision
-                            permission.launch(Manifest.permission.RECORD_AUDIO)
-                        },
+                        onRequestMic = { requestMicrophone(TranslateTab.Text) },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -751,184 +721,6 @@ private fun ModeChip(
                     .background(palette.cinnabar, RoundedCornerShape(1.dp)),
             )
         }
-    }
-}
-
-@Composable
-private fun LiveStage(
-    state: TranslateUiState,
-    records: List<TranslationEntity>,
-    onPickSource: () -> Unit,
-    onPickTarget: () -> Unit,
-    onPickVoice: () -> Unit,
-    onPickReply: () -> Unit,
-    onStopAudio: () -> Unit,
-    onSwap: () -> Unit,
-    onToggle: () -> Unit,
-    onCopy: (String) -> Unit,
-    onSpeak: (String) -> Unit,
-    onSpeakRecord: (TranslationEntity) -> Unit,
-    onOpenRecord: (TranslationEntity) -> Unit,
-    onTry: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val active = state.livePhase == LivePhase.Connecting || state.livePhase == LivePhase.Listening
-    // 免费档的语种边界更窄，且不支持复刻原声：状态与按钮都按免费规则判定。
-    val freeTier = state.tier == com.yuguang.lumo.domain.model.SpeechTier.FREE
-    val blocked = if (freeTier) {
-        com.yuguang.lumo.domain.model.freeLivePairError(
-            state.liveSourceLang,
-            state.liveTargetLang,
-            state.liveVoice,
-        )
-    } else {
-        livePairError(state.liveSourceLang, state.liveTargetLang, state.liveVoice)
-    }
-    val scroll = rememberScrollState()
-    var notesOpen by rememberSaveable { mutableStateOf(false) }
-    val empty = state.sourceCaption.isBlank() && state.targetCaption.isBlank() &&
-        state.sourcePartial.isBlank() && state.targetPartial.isBlank()
-    LaunchedEffect(state.livePhase, state.sourceCaption, state.sourcePartial, state.targetCaption, state.targetPartial) {
-        if (state.livePhase == LivePhase.Listening) scroll.animateScrollTo(scroll.maxValue)
-        if (state.livePhase == LivePhase.Ended) scroll.scrollTo(0)
-    }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (active) {
-            LiveSealStage(
-                source = shortLanguageLabel(state.liveSourceLang),
-                target = shortLanguageLabel(state.liveTargetLang),
-                caption = stringResource(state.liveVoice.labelRes),
-            )
-        } else {
-            // 语言与音色收进同一张卡：中文 ⇄ 英语 在左，女声小 chip 挂在卡右端。
-            LanguageCard(
-                source = languageLabel(state.liveSourceLang, liveLanguages),
-                target = languageLabel(state.liveTargetLang, liveLanguages),
-                trailing = stringResource(state.liveVoice.labelRes),
-                onSource = onPickSource,
-                onTarget = onPickTarget,
-                onSwap = onSwap,
-                onTrailing = onPickVoice,
-                hint = if (state.liveVoice == VoiceChoice.CLONE) stringResource(R.string.clone_hint) else null,
-            )
-        }
-        // 舞台吃掉标题栏与主按钮之间的全部空间：不再固定 420dp，小屏也不会把按钮挤出屏幕。
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        ) {
-            val compact = maxHeight < 380.dp
-            when {
-                empty && !active -> Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    LiveStageIdle(
-                        freeTier = freeTier,
-                        compact = compact,
-                        modifier = Modifier.weight(1f),
-                    )
-                    LastRecordHint(
-                        records = records,
-                        onOpen = onOpenRecord,
-                        onSpeak = onSpeakRecord,
-                        onTry = onTry,
-                    )
-                }
-                empty && active -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    LiveEmptyHint(listening = true, freeTier = freeTier)
-                }
-                else -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scroll),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CaptionCard(stringResource(R.string.source_label), state.sourceCaption, state.sourcePartial, compact = true)
-                    CaptionCard(stringResource(R.string.target_label), state.targetCaption, state.targetPartial, compact = false)
-                    if (active) {
-                        LiveWave()
-                    }
-                    if (state.livePhase == LivePhase.Ended && state.liveSaved) {
-                        // 「已保存」这一行连同复制 / 朗读一起压在同一枚玻璃条上。
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .glass(shape = RoundedCornerShape(999.dp), level = 0.85f)
-                                .padding(start = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                stringResource(R.string.saved),
-                                modifier = Modifier.weight(1f),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            IconButton(onClick = { onCopy(state.targetCaption) }) {
-                                Icon(LumoIcons.Copy, contentDescription = stringResource(R.string.copy_translation))
-                            }
-                            if (state.targetCaption.isNotBlank()) {
-                                IconButton(onClick = { onSpeak(state.targetCaption) }) {
-                                    Icon(
-                                        if (state.speakingKey == "live-caption") LumoIcons.Stop else LumoIcons.Speaker,
-                                        contentDescription = stringResource(R.string.read_translation),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        state.message?.let { message ->
-            // 提示与报错都用现成的 ErrorCard，不在页面上摊开一行红字。
-            ErrorCard(message = message)
-        }
-        // 主操作贴底：状态行 12sp + ≥56dp 的墨押按钮，最后让出导航条。
-        if (state.sourceCaption.isNotBlank() && (active || state.livePhase == LivePhase.Ended)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (active) Box(Modifier.weight(1f)) {
-                    LiveStatusPill(state.livePhase, state.hearing, null)
-                } else {
-                    TextButton(onClick = {
-                        onStopAudio()
-                        notesOpen = true
-                    }, modifier = Modifier.weight(1f)) {
-                        Icon(LumoIcons.MindMap, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(stringResource(R.string.minutes_title))
-                    }
-                }
-                TextButton(onClick = onPickReply, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(if (active) R.string.minutes_end_choose else R.string.minutes_choose))
-                }
-            }
-        } else {
-            LiveStatusPill(
-                phase = state.livePhase,
-                hearing = state.hearing,
-                blocked = if (active) null else blocked,
-            )
-        }
-        if (notesOpen && !active && state.livePhase == LivePhase.Ended && state.sourceCaption.isNotBlank()) {
-            MeetingNotesDialog(transcript = state.sourceCaption, onDismiss = { notesOpen = false })
-        }
-        PrimaryActionButton(
-            label = when (state.livePhase) {
-                LivePhase.Connecting -> stringResource(R.string.connecting)
-                LivePhase.Listening -> stringResource(R.string.end_live)
-                else -> stringResource(R.string.start_live)
-            },
-            onClick = onToggle,
-            enabled = blocked == null || active,
-            stopStyle = active,
-            modifier = Modifier.navigationBarsPadding(),
-        )
     }
 }
 
@@ -1176,243 +968,6 @@ private fun HoldToTalkButton(
 }
 
 /**
- * 同传舞台：一枚呼吸的朱砂印作底，源/目标两枚语言印章上下叠在印心，中间一道墨线。
- * 「正在听 / 正在译」只靠呼吸与印章表达，文字压到一行状态。
- */
-@Composable
-private fun LiveSealStage(
-    source: String,
-    target: String,
-    caption: String,
-) {
-    val palette = LocalLumoPalette.current
-    val sealInk = palette.sealInk
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            // 呼吸环只在收音时跳；连接阶段保持静止，免得让人以为已经在录。
-            BreathingSeal(size = 148.dp)
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    source,
-                    style = LumoType.seal.copy(fontSize = 16.sp, letterSpacing = 2.sp),
-                    color = sealInk,
-                    maxLines = 1,
-                )
-                InkDivider(
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                    color = sealInk,
-                    alpha = 0.55f,
-                )
-                Text(
-                    target,
-                    style = LumoType.seal.copy(fontSize = 16.sp, letterSpacing = 2.sp),
-                    color = sealInk,
-                    maxLines = 1,
-                )
-            }
-        }
-        // 状态词挪到主按钮上方那行 12sp 药丸；印面上只留「音色」这枚小标签。
-        Box(
-            modifier = Modifier
-                .glass(shape = RoundedCornerShape(999.dp), level = 0.85f)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-        ) {
-            Text(
-                caption,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-/**
- * 同传舞台的静止态：180dp 双层墨圈 + 中央「听」朱砂小印，圈自己缓慢呼吸。
- *
- * 高度交给父级的 weight(1f)，自己只负责在剩余空间里垂直居中；小屏（< 380dp）把副文案收掉、
- * 墨圈缩到 132dp，保证 56dp 的主按钮永远露在拇指下。
- */
-@Composable
-private fun LiveStageIdle(
-    freeTier: Boolean,
-    compact: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalLumoPalette.current
-    val motion = LocalMotionEnabled.current
-    val ink = MaterialTheme.colorScheme.onSurface
-    val breath = if (motion) rememberInfiniteTransition(label = "liveIdle").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(LumoMotion.sealBreathMillis, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "liveIdleBreath",
-    ) else null
-    val ring = if (compact) 132.dp else 180.dp
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(modifier = Modifier.size(ring), contentAlignment = Alignment.Center) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = size.minDimension / 2f
-                val wave = breath?.value ?: 0.5f
-                // 双层墨圈：外圈随呼吸开合，内圈定住不动，像水面上的两圈涟漪。
-                drawCircle(
-                    color = ink.copy(alpha = 0.10f + 0.05f * wave),
-                    radius = r * (0.96f + 0.02f * wave),
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-                drawCircle(
-                    color = ink.copy(alpha = 0.16f),
-                    radius = r * 0.72f,
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-            }
-            if (LocalSkin.current == com.yuguang.lumo.ui.theme.Skin.Apple) {
-                Box(
-                    modifier = Modifier
-                        .size(if (compact) 58.dp else 72.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF0A84FF), Color(0xFF007AFF)),
-                            ),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = LumoIcons.Mic,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(if (compact) 26.dp else 32.dp),
-                    )
-                }
-            } else {
-                BreathingSeal(size = if (compact) 52.dp else 64.dp) {
-                    Text(
-                        text = "听",
-                        style = LumoType.seal.copy(fontSize = 22.sp),
-                        color = palette.sealInk,
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(if (compact) 10.dp else 14.dp))
-        // 提示句放在一小片宣纸玻璃上：背景被加强后，11sp 淡字直接压山水会糊。
-        Column(
-            modifier = Modifier
-                .glass(shape = RoundedCornerShape(18.dp), level = 0.85f)
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                stringResource(R.string.live_hint_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (!compact) {
-                Text(
-                    stringResource(if (freeTier) R.string.free_live_hint else R.string.live_hint),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                    color = if (freeTier) {
-                        palette.gold
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LiveEmptyHint(listening: Boolean = false, freeTier: Boolean = false) {
-    // 提示收进一张 0.9f 的玻璃卡：正文不压背景，也不再铺满整块舞台。
-    Column(
-        modifier = Modifier
-            .glass(shape = RoundedCornerShape(20.dp), level = 0.9f)
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            stringResource(if (listening) R.string.hearing else R.string.live_hint_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        if (!listening) {
-            Text(
-                stringResource(if (freeTier) R.string.free_live_hint else R.string.live_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (freeTier) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-/**
- * 主按钮上方的一行状态：未开始 / 正在连接 / 正在听。
- * 12sp 小字不能直接压山水，所以垫一枚 0.85f 的玻璃药丸。
- */
-@Composable
-private fun LiveStatusPill(phase: LivePhase, hearing: Boolean, blocked: Int?) {
-    val palette = LocalLumoPalette.current
-    val listening = phase == LivePhase.Listening && hearing
-    val text = when {
-        phase == LivePhase.Connecting -> stringResource(R.string.connecting)
-        phase == LivePhase.Listening -> stringResource(if (hearing) R.string.hearing else R.string.quiet)
-        blocked != null -> stringResource(blocked)
-        else -> stringResource(R.string.live_status_idle)
-    }
-    val accent = when {
-        blocked != null && phase == LivePhase.Idle -> palette.gold
-        phase == LivePhase.Connecting || listening -> palette.cinnabar
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Row(
-            modifier = Modifier
-                .glass(shape = RoundedCornerShape(999.dp), level = 0.85f)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-            )
-            Text(
-                text,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                color = accent,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-/**
  * 上次记录：一块 0.9f 的玻璃卡。
  *
  * 有记录 → 译文首行（最多两行）+ 时间 + 右侧播放按钮；
@@ -1420,7 +975,7 @@ private fun LiveStatusPill(phase: LivePhase, hearing: Boolean, blocked: Int?) {
  * 原来的裸字贴在画心上，既不好读也不好点。
  */
 @Composable
-private fun LastRecordHint(
+internal fun LastRecordHint(
     records: List<TranslationEntity>,
     onOpen: (TranslationEntity) -> Unit,
     onSpeak: (TranslationEntity) -> Unit,
@@ -1496,62 +1051,6 @@ private fun LastRecordHint(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PrimaryActionButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    stopStyle: Boolean = false,
-) {
-    // 墨押按钮：整幅宣纸上压一道细边，左侧一个墨点。不用实心色条，
-    // 因为「开始同传」是一句招呼，不是一声警报。
-    val palette = LocalLumoPalette.current
-    val celadon = MaterialTheme.colorScheme.primary
-    val accent = if (stopStyle) palette.cinnabar else celadon
-    val shape = RoundedCornerShape(999.dp)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(56.dp)
-            .glass(shape = shape, level = if (enabled) 1f else 0.5f)
-            .border(
-                width = 1.dp,
-                color = accent.copy(alpha = if (enabled) 0.85f else 0.30f),
-                shape = shape,
-            )
-            .clip(shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        InkRipple(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = if (enabled) 1f else 0.35f)),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    label,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                    fontWeight = FontWeight.Medium,
-                    color = accent.copy(alpha = if (enabled) 1f else 0.45f),
-                    maxLines = 1,
-                )
             }
         }
     }
@@ -1904,7 +1403,7 @@ private fun sameDay(left: Calendar, right: Calendar): Boolean =
         left.get(Calendar.DAY_OF_YEAR) == right.get(Calendar.DAY_OF_YEAR)
 
 @Composable
-private fun LanguageCard(
+internal fun LanguageCard(
     source: String,
     target: String,
     trailing: String?,
@@ -2069,38 +1568,6 @@ private fun CaptionCard(title: String, committed: String, partial: String, compa
     }
 }
 
-/** 同传时的动态声波。 */
-@Composable
-private fun LiveWave() {
-    val stroke = LocalLumoPalette.current.cinnabar
-    val phase = if (LocalMotionEnabled.current) rememberInfiniteTransition(label = "liveWave").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), repeatMode = RepeatMode.Restart),
-        label = "liveWavePhase",
-    ) else null
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .padding(top = 4.dp),
-    ) {
-        val count = 32
-        val gap = size.width / count
-        for (i in 0 until count) {
-            val wave = kotlin.math.abs(kotlin.math.sin((phase?.value ?: 0f) * 2f * Math.PI.toFloat() + i * 0.6f))
-            val height = size.height * (0.2f + 0.8f * wave)
-            drawRoundRect(
-                // 同传声波也回到朱砂：不再是那块「品牌蓝」。
-                color = stroke.copy(alpha = 0.55f),
-                topLeft = Offset(i * gap + gap * 0.2f, (size.height - height) / 2f),
-                size = Size(gap * 0.6f, height),
-                cornerRadius = CornerRadius(gap * 0.3f),
-            )
-        }
-    }
-}
-
 private enum class PickTarget { TextSource, TextTarget, LiveSource, LiveTarget, Model, Voice }
 
 private val preferredTextCodes = listOf("zh", "en", "ja", "ko")
@@ -2250,7 +1717,7 @@ private fun preferLanguages(languages: List<SpeechLanguage>, preferred: List<Str
     return head + rest
 }
 
-private tailrec fun Context.findActivity(): Activity = when (this) {
+internal tailrec fun Context.findActivity(): Activity = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> error(getString(R.string.activity_missing))

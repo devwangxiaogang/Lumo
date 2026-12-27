@@ -1,0 +1,10 @@
+<resources>
+    <string name="ast_network_interrupted">同传网络连接中断。已完成的字幕仍可回看。</string>
+    <string name="ast_open_timeout">同传未能及时连接。请检查网络。</string>
+    <string name="ast_end_timeout">服务未确认结束，末句可能不完整。</string>
+    <string name="ast_result_timeout">同传长时间未收到响应，请确认网络和服务状态。</string>
+    <string name="ast_queue_full">同传处理积压，本次已暂停。请检查网络和设备负载。</string>
+    <string name="ast_write_failed">同传数据没有成功提交，已停止本次传输。</string>
+    <string name="ast_protocol_error">同传数据格式异常，本次传输已停止。</string>
+    <string name="ast_closed">同传服务已关闭连接（%1$d）。请检查通道权限和使用限制。</string>
+</resources>
