@@ -44,7 +44,7 @@ footer{justify-content:space-between;padding-bottom:12px}
 </style>
 </head>
 <body>
-<nav><b>LUMO　/　语光</b><a href="../diagrams/">查看架构与流程 →</a></nav>
+<nav><b>LUMO　/　语光</b><a href="../diagrams/index.html">查看架构与流程 →</a></nav>
 <header><div><h1>模块依赖图</h1><p>选一个 Kotlin 包，查看它用到了谁、谁在使用它。</p></div>
 <div class="count" id="count"></div></header>
 <main>

@@ -2,14 +2,24 @@
 
 <img src="docs/screenshots/app-icon.png" width="88" align="right" alt="语光图标">
 
-Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做文字翻译与同声传译，还能直接和豆包**实时语音聊天**。三条主线共用一套本地加密的密钥即可开始。
+语光是一款 Android AI 助手，可以聊天、翻译、同声传译和实时通话。对话与翻译记录保存在手机上，联网服务可以使用个人密钥或私有网关。
 
 `Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MITNC-1.0`
 
 - 包名：`com.yuguang.lumo`
-- 版本：`1.5.1 (versionCode 7)`
+- 版本 `1.6 (versionCode 8)`
 
 ---
+
+## 1.6 搜索、语音与翻译
+
+- **整理对话**。在首页搜索后点「管理」，可以沿用关键词批量勾选。在管理页直接搜索时，键盘弹出和收起都能保留输入。可分别查找对话、归档和最近删除里的标题、正文和模型名。
+- **边生成边阅读**。连续追问时优先更新正在生成的回答。会话被移除时保留草稿，异常中断后重新打开也能读到已经保存的文字。
+- **闪念与复习**。展开「探索更多能力」即可记下新想法或翻看双语卡片。长按底部加号能直接打开闪念。桌面卡片默认隐藏内容。
+- **同传与通话**。可选择已定稿的句子辅助接话，或在本机整理要点、待办和问题。面对面翻译可翻转上半屏。普通实时通话可手动开启前台免按说话。
+- **造物阁**。支持桌面快捷方式、手动记录位置与笔记。作品网页继续在断网环境中运行。
+
+[使用指南与验收方法](docs/Lumo-1.6-搜索与复习.md) · [启动与基线配置](docs/启动与基线配置.md) · [造物阁与桌面快捷方式](docs/造物阁与桌面快捷方式.md) · [翻译输入与性能](docs/翻译输入与性能.md)
 
 ## 1.5.1 连续问答流式显示
 
@@ -52,21 +62,29 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 
 ## 界面预览
 
-| 对话首页 | 聊天 | 翻译 |
-|---|---|---|
-| <img src="docs/screenshots/home.webp" width="240"> | <img src="docs/screenshots/chat.webp" width="240"> | <img src="docs/screenshots/translate.webp" width="240"> |
+以下是语光 1.6 安卓版的实际界面，取自独立模拟器。对话、译文、作品和会议内容都是本机准备的示例。点击图片可看原尺寸。
 
-| 实时语音（浅色） | 实时语音（深色） | 设置 |
-|---|---|---|
-| <img src="docs/screenshots/voice-light.webp" width="240"> | <img src="docs/screenshots/voice-dark.webp" width="240"> | <img src="docs/screenshots/settings.webp" width="240"> |
+| 对话首页 | 连续对话 | 搜索与整理 |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/home.webp"><img src="docs/screenshots/home.webp" alt="对话首页" width="235"></a> | <a href="docs/screenshots/chat.webp"><img src="docs/screenshots/chat.webp" alt="连续对话" width="235"></a> | <a href="docs/screenshots/manager.webp"><img src="docs/screenshots/manager.webp" alt="搜索与整理" width="235"></a> |
 
-| 外观 · 山水画廊 | 首次引导 |
-|---|---|
-| <img src="docs/screenshots/appearance.webp" width="240"> | <img src="docs/screenshots/onboarding.webp" width="240"> |
+| 跨内容搜索 | 闪念 | 复习卡片 |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/search.webp"><img src="docs/screenshots/search.webp" alt="跨内容搜索" width="235"></a> | <a href="docs/screenshots/note.webp"><img src="docs/screenshots/note.webp" alt="闪念" width="235"></a> | <a href="docs/screenshots/review.webp"><img src="docs/screenshots/review.webp" alt="复习卡片" width="235"></a> |
 
-底部三个 Tab：**对话 / 翻译 / 语音**，右上角头像进入设置。每一页都挂一幅公版古画作背景
-（克利夫兰艺术博物馆 CC0，8 幅山水，日/夜各一套），正文落在磨砂宣纸上；动作只有墨、印、云三种语言。
-视觉与动效的完整说明见 [docs/UI-REDESIGN.md](docs/UI-REDESIGN.md)。
+| 文字翻译 | 面对面翻译 | 本机会议纪要 |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/translate.webp"><img src="docs/screenshots/translate.webp" alt="文字翻译" width="235"></a> | <a href="docs/screenshots/face.webp"><img src="docs/screenshots/face.webp" alt="面对面翻译" width="235"></a> | <a href="docs/screenshots/meeting.webp"><img src="docs/screenshots/meeting.webp" alt="本机会议纪要" width="235"></a> |
+
+| 实时语音 · 浅色 | 实时语音 · 深色 | 造物阁 |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/voice-light.webp"><img src="docs/screenshots/voice-light.webp" alt="实时语音 · 浅色" width="235"></a> | <a href="docs/screenshots/voice-dark.webp"><img src="docs/screenshots/voice-dark.webp" alt="实时语音 · 深色" width="235"></a> | <a href="docs/screenshots/workshop.webp"><img src="docs/screenshots/workshop.webp" alt="造物阁" width="235"></a> |
+
+| 服务设置 | 外观 | 首次引导 |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/settings.webp"><img src="docs/screenshots/settings.webp" alt="服务设置" width="235"></a> | <a href="docs/screenshots/appearance.webp"><img src="docs/screenshots/appearance.webp" alt="外观" width="235"></a> | <a href="docs/screenshots/onboarding.webp"><img src="docs/screenshots/onboarding.webp" alt="首次引导" width="235"></a> |
+
+底部是对话、翻译和语音三个入口，右上角的「我」可以进入设置。默认皮肤为纯净苹果，另有山水和弧光学院。「我 → 设置 → 主题」可以预览和切换皮肤与明暗模式。参见 [界面设计说明](docs/UI-REDESIGN.md)。
 
 ### 应用图标
 
@@ -80,63 +98,31 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 
 ## 架构与流程图
 
-六张交互图都可以在浏览器里缩放、拖动并查看节点详情；也可以从 [图集索引](https://devwangxiaogang.github.io/Lumo/diagrams/) 进入。
+[打开交互图集](https://devwangxiaogang.github.io/Lumo/diagrams/) · [本地入口](docs/diagrams/index.html) · [图表源文件](docs/diagrams/sources/)
 
-| 图 | 说明 |
-|---|---|
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-architecture.html"><img src="docs/diagrams/preview/lumo-architecture.png" width="900" alt="语光 Lumo Android 应用整体架构图"></a> | 整体架构：Compose 界面 → ViewModel → 档位路由（PAID 豆包 / FREE 全链路免费）→ 仓库 → Room v5 与两套云端，含设备内、系统能力与云端三个边界。 |
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-chat-sse.html"><img src="docs/diagrams/preview/lumo-chat-sse.png" width="900" alt="语光 Lumo 一次 AI 对话请求的时序图"></a> | 对话时序：从输入到 SSE 增量回包、消息落库、思考折叠与生图工具回环的完整往返。 |
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-realtime-voice.html"><img src="docs/diagrams/preview/lumo-realtime-voice.png" width="900" alt="语光 Lumo 实时语音一次会话的时序图"></a> | 此图为 `f3fa957` 的直连语音时序。当前网关行为与打断处理见 [1.4 实时语音时序](docs/Lumo-1.4-实时语音连续问答.md#一次问答的过程)。 |
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-voice-states.html"><img src="docs/diagrams/preview/lumo-voice-states.png" width="900" alt="语光 Lumo 实时语音会话状态机图"></a> | 历史状态图以 `f3fa957` 为准。当前版本的 [等待、打断与重拨](docs/Lumo-1.4-实时语音连续问答.md#等待打断与重拨) 包含网关模式。 |
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-local-data.html"><img src="docs/diagrams/preview/lumo-local-data.png" width="900" alt="语光 Lumo 本地数据流图"></a> | 本地数据流：用户输入 → Room / 媒体文件 / 加密偏好 / 模型目录缓存 → 界面与备份。 |
-| <a href="https://devwangxiaogang.github.io/Lumo/diagrams/lumo-startup-keys.html"><img src="docs/diagrams/preview/lumo-startup-keys.png" width="900" alt="语光 Lumo 启动与密钥配置流程图"></a> | 启动与密钥：冷启动的初始化顺序、密钥读取与首次配置引导的分支。 |
+这六张图依据 [语光 1.6 安卓源码 `c2cf8b2`](https://github.com/devwangxiaogang/Lumo/tree/c2cf8b25872a78827147c9aceb9e8dab2d592581) 重新绘制。点预览进入交互图，选择节点可打开当时的代码行。下载仓库后也可以直接打开 HTML，访问 GitHub 源码时需要联网。
 
----
+[![语光 Android 应用架构](docs/diagrams/preview/lumo-architecture.png)](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-architecture.html)
+
+| 交互图 | 建议从这里看起 |
+| --- | --- |
+| [![连续追问与流式回答](docs/diagrams/preview/lumo-chat-sse.png)](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-chat-sse.html) | [连续追问与流式回答](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-chat-sse.html) · 跟随一条消息，查看提问、空回复、逐段显示和最终保存的顺序。 |
+| [![实时语音的一轮问答](docs/diagrams/preview/lumo-realtime-voice.png)](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-realtime-voice.html) | [实时语音的一轮问答](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-realtime-voice.html) · 看清麦克风何时开启、回答何时播完，以及下一轮开始的条件。 |
+| [![实时语音状态切换](docs/diagrams/preview/lumo-voice-states.png)](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-voice-states.html) | [实时语音状态切换](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-voice-states.html) · 定位等候、打断、漏听恢复、分段对话和挂断的分支。 |
+| [![从启动到选择服务](docs/diagrams/preview/lumo-startup-keys.png)](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-startup-keys.html) | [从启动到选择服务](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-startup-keys.html) · 了解首屏、数据库预热、首次引导和密钥处理如何配合。 |
+| [![本机数据流](docs/diagrams/preview/lumo-local-data.png)](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-local-data.html) | [本机数据流](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-local-data.html) · 查看对话、翻译、闪念和服务配置分别存到哪里、由谁读取。 |
 
 ## GitNexus 代码图谱
 
-使用 GitNexus 分析类、函数、调用关系、依赖注入与静态执行链路。查看 [图谱说明与模块依赖图](docs/gitnexus/README.md)，或下载 [全量 JSON](docs/gitnexus/code-graph.json)、[GraphML](docs/gitnexus/code-graph.graphml) 和 [Mermaid 模块图](docs/gitnexus/modules.mmd)。GraphML 可导入 Gephi、Cytoscape、yEd 等工具。
+[查看模块依赖](https://devwangxiaogang.github.io/Lumo/gitnexus/) · [分析说明与复现命令](docs/gitnexus/README.md) · [JSON](docs/gitnexus/code-graph.json) · [GraphML](docs/gitnexus/code-graph.graphml) · [Mermaid](docs/gitnexus/modules.mmd)
 
-当前索引（1.1）：**4283 节点、7759 条关系、110 个聚类、321 条静态执行流**，覆盖 21 个 Kotlin 包与 75 条跨包依赖。本轮新增的 `data/remote/free`（免费链路）、`data/audio`（MP3 解码）、`ui/components`（档位徽章）已计入模块图。
+想改管理页搜索时，输入「管理」定位 `ui/list`，切换「依赖了谁」和「被谁依赖」查看关联的包。点一行可以继续追踪。图谱可以[离线打开](docs/gitnexus/index.html)，无需启动本机服务。
 
-### 启动本机浏览服务
+[![浏览安卓模块之间的依赖](docs/gitnexus/modules.png)](https://devwangxiaogang.github.io/Lumo/gitnexus/)
 
-需要 Node.js / npm 和 GitNexus CLI。本次图谱使用 GitNexus **1.6.12** 生成。以下命令均在项目根目录执行，适用于 PowerShell；`npx` 会优先使用已安装的 GitNexus，未安装时可能提示下载。
+GitNexus 1.6.12 基于 [`c2cf8b2`](https://github.com/devwangxiaogang/Lumo/tree/c2cf8b25872a78827147c9aceb9e8dab2d592581) 索引了 **17,863 个节点、34,525 条关系、404 个聚类和 796 条静态执行流**。模块图汇总 45 个 Kotlin 生产代码包之间的 231 组有向依赖。全量图还包括测试、网关和文档。已排除旧图谱、架构图、截图和构建目录。
 
-首次使用或修改代码后，先建立或更新索引：
-
-```powershell
-npx gitnexus analyze . --index-only --name Lumo
-```
-
-索引完成后启动浏览服务：
-
-```powershell
-npx gitnexus serve --host 127.0.0.1 --port 4747
-```
-
-保持终端运行，在浏览器打开 **[本机 GitNexus](http://127.0.0.1:4747/)**，从仓库列表中选择 **Lumo**，即可搜索符号、查看依赖和执行链路。已有索引时可直接启动服务，无需每次重新分析。
-
-- `127.0.0.1` 仅供当前电脑访问；本机链接需要先启动服务。
-- 在运行服务的终端按 **Ctrl+C** 停止服务。
-- 若提示 `4747` 端口被占用，先打开上述地址检查是否已有 GitNexus 服务；也可改用 `--port 4748`，并访问对应端口。
-- 本地索引位于 `.gitnexus/`，已加入 Git 忽略规则；新克隆项目后需要重新建立索引。
-
-### 更新导出文件
-
-更新索引并启动本机服务后，在另一个终端的项目根目录执行：
-
-```powershell
-node docs/gitnexus/export-graph.mjs
-```
-
-脚本会更新 `docs/gitnexus/` 中的图谱说明、JSON、GraphML 和 Mermaid 文件。若服务使用其他端口，可指定地址：
-
-```powershell
-node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
-```
-
-图谱来自静态分析，Hilt/Room 生成代码、动态分派、Compose 回调和外部 SDK 的关系可能无法完整解析；执行链路不是运行时追踪结果，缺少连线不能证明不存在依赖。
+这些连线反映代码中能分析出来的关系，无法据此推算实际耗时或调用次数。Hilt 注入、Room 生成代码、协程和 Compose 回调可能缺少部分连线。图谱更新方法见[导出说明](docs/gitnexus/README.md#更新)。
 
 ---
 
@@ -185,6 +171,7 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 ### 实时语音对话（Seeduplex）
 
 - 接入豆包**端到端实时语音** `wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue`，豆包直接语音回答，无需先识别再合成。
+- **免按说话**。在普通实时会话中手动开启。检测到说话后的停顿就提交，等答复播完再收音。离开前台自动停止。该功能按所用服务消耗额度，详见[免按和会议](docs/Lumo-1.6-搜索与复习.md#实时语音和会议)。
 - **按住说话，松手听回答**。播报中再次按住可以打断。松手后显示等待状态，短回复收完即可播放，长回复分段播放。对方提前回答时等松手后再播，避免手机收进自己的声音。
 - **漏听补识别**。私有网关用户可在待机时打开语音设置启用，其他设备默认关闭。实时通话漏听后，网关复用最近一句录音转写一次，应用用已授权的豆包或 DeepSeek 生成回答，再由原通话播出。每句最长 12 秒，每通最多 6 次。补转写与文本问答可能额外计费，正常回答不触发补识别。
 - 如果这一句没有被听清，可以在原通话中再按一次。没有收到回答、长时间无进展、录音不可用和音频输出失败会给出不同提示。手势取消、切到后台或退出页面时停止这一轮录音。详见[实时语音连续问答与 OPPO 真机验收](docs/Lumo-1.4-实时语音连续问答.md)。
@@ -213,12 +200,12 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 
 ### 数据、备份与隐私
 
-- 会话、消息、图片附件、翻译记录保存在本机 Room 数据库。
-- 会话备份：导出 ZIP（含图片）、导入恢复；数据库迁移版本 v2 → v3 → v4 → v5 → v6。
+- 本机 Room 数据库保存会话、消息、附件索引和翻译记录，图片文件存放在应用私有目录。
+- 会话备份支持导出 ZIP（含图片）和导入恢复。数据库沿用版本 8，升级路径覆盖 v2 至 v8。
 - **迁移不再静默清库**：未覆盖的迁移路径或「库比代码新」（降级安装）会把旧库整组留档为 `ai_chat.db.unsupported-<时间戳>` / `ai_chat.db.failed-<时间戳>`，再建空库，并在「设置 → 数据」里给出留档路径。已移除 `fallbackToDestructiveMigration`。
 - **导入是校验 → 临时文件 → 单事务**：单 entry ≤ 8 MB、索引 ≤ 16 MB、总解压 ≤ 256 MB、条目 ≤ 5000；版本号必须不高于当前；图片先进缓存目录，校验通过才搬进 `chat_media`，写库包在一个事务里，失败整体回滚并清理本次媒体。
 - API Key 使用 Android Keystore 加密保存在本机，不写入源码、不上传第三方。**加密不可用时只保留在内存**（本次运行有效、退出即失），设置页会明确提示；不再退回明文偏好。
-- 权限：`INTERNET`、`RECORD_AUDIO`；选图使用系统照片选择器，无需存储权限。
+- 联网使用 `INTERNET`。录音和相机分别请求 `RECORD_AUDIO` 和 `CAMERA`。选图使用系统照片选择器，无需存储权限。
 
 ### 首次引导
 
@@ -323,7 +310,7 @@ node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
 ### 环境
 
 - Android 7.0（API 24）及以上
-- JDK 17
+- JDK 17 或 21。本次本地构建使用 JDK 21。
 - Android SDK：`compileSdk` / `targetSdk` 37
 - 构建链：AGP 9.4、Gradle 9.6、Kotlin 2.4.10、Compose BOM 2026.09.00
 
@@ -370,8 +357,12 @@ app/src/main/java/com/yuguang/lumo/
 ├── ui/
 │   ├── chat/         # 对话页与流式渲染
 │   ├── translate/    # 文字翻译、同传、翻译记录
-│   ├── voice/        # 实时语音对话（光球页面）
-│   ├── list/         # 对话首页
+│   ├── voice/        # 实时语音、收音控制、播放与恢复
+│   ├── list/         # 首页、跨内容搜索、对话整理
+│   ├── quick/        # 悬浮助手和闪念
+│   ├── review/       # 本机复习与桌面卡片
+│   ├── meeting/      # 本机要点与导图
+│   ├── artifact/     # 作品、快捷方式和断网沙盒
 │   ├── settings/     # 设置与子页面
 │   ├── onboarding/   # 首次引导
 │   ├── shell/        # 底部导航与页面骨架
@@ -382,7 +373,7 @@ app/src/main/java/com/yuguang/lumo/
 
 ### 关键链路
 
-- **对话**：`/chat/completions` SSE 流式返回，增量渲染；支持思考过程折叠。
+- **对话**先在一个事务中写入问题、待回复消息和当前分支。流式接口陆续返回片段，应用合并内存增量与本机消息。以 DeepSeek 为例，可查看[逐步显示过程](https://devwangxiaogang.github.io/Lumo/diagrams/lumo-chat-sse.html)。
 - **实时语音**：WebSocket JSON 事件（`session.create` / `session.update` / `input_audio_buffer.append` / `commit` / `mute` / `unmute` / `speech_text_buffer.commit` / `response.cancel`），下行 base64 PCM 24k 播放，上行 16k 单声道每帧 20 毫秒。手机和私有网关双方协商成功后，每帧直接传输 640 字节原始 PCM。网关校验后还原供应商要求的 JSON。
 - **语音识别 / 同传 / 朗读**：豆包语音 HTTP / WebSocket 接口。
 - **生图**：Seedream `/images/generations`。
@@ -391,12 +382,13 @@ app/src/main/java/com/yuguang/lumo/
 
 ## 测试
 
-1.5.1 的本地验证结果见[版本记录](docs/Lumo-1.5.1-验证记录.md)。
+[1.6 功能与验收方法](docs/Lumo-1.6-搜索与复习.md) · [1.5.1 历史验证记录](docs/Lumo-1.5.1-验证记录.md)
 
-- JVM 单元测试通过 **461 项**，覆盖流式更新、分支投影、消息与附件、翻译代次、朗读和语音等逻辑。
-- Android 17 隔离模拟器通过 **84 项**仪器测试，覆盖数据库迁移、备份还原、界面交互和中途停止。分段回归使用离线模型，不消耗真实账户额度。
+- 1.6 本地通过 **491 项 JVM 单元测试** 和 **102 项 Android 仪器测试**。覆盖流式更新、分支投影、管理搜索、键盘切换、翻译、会议要点、复习安排和作品隔离。
+- 管理页在 1080 × 1920 的模拟器上搜索正文 `Friday`，7 条示例对话筛为 1 条。点键盘搜索键后保留结果，清除关键词后恢复 7 条。回归用例还检查了中文连续输入与焦点保持。
+- 本轮截图和设备测试均在隔离模拟器上进行。没有实测 OPPO 系统键盘、联网语音听感、线上扣款或启动性能提升比例。
 - 数据库沿用版本 8。迁移测试以旧版表结构为起点，检查升级后的消息、索引、分支和整理状态。
-- 使用 `:app:lintDebug` 检查安卓代码与资源。执行设备测试时，应只连接准备好测试数据的专用设备或模拟器。
+- 本轮 `:app:lintDebug` 无错误，保留 129 条警告和 2 条提示，包括未使用的文案、复数形式和 Kotlin 扩展用法。Debug APK、测试 APK 和未签名的 Release AAB 均可构建。设备测试应只使用专门准备的测试设备或模拟器。
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -444,25 +436,37 @@ An Android AI assistant: chat with DeepSeek and Doubao (Volcengine Ark), transla
 `Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MITNC-1.0`
 
 - Package: `com.yuguang.lumo`
-- Version: `1.2 (versionCode 3)`
+- Version `1.6 (versionCode 8)`
+
+## What's new in 1.6
+
+Search across local chats, translations, enabled knowledge and memories, and artifact titles. Open **Manage** to organize matching conversations. The management search field keeps focus as the keyboard changes the available height.
+
+Use **Quick note** to capture a thought by typing or speaking, and **Review cards** for spaced practice with text translations. Desktop text previews are opt-in. The foreground hands-free mode waits for playback to finish before listening again. Local meeting notes group original lines into decisions, tasks and open questions for review.
 
 ## Preview
 
-| Home | Chat | Translate |
-|---|---|---|
-| <img src="docs/screenshots/home.webp" width="240"> | <img src="docs/screenshots/chat.webp" width="240"> | <img src="docs/screenshots/translate.webp" width="240"> |
+These Android emulator captures use fictional sample conversations and translations. Click a screenshot to see it at full resolution.
 
-| Realtime voice (light) | Realtime voice (dark) | Settings |
-|---|---|---|
-| <img src="docs/screenshots/voice-light.webp" width="240"> | <img src="docs/screenshots/voice-dark.webp" width="240"> | <img src="docs/screenshots/settings.webp" width="240"> |
+| Home | Chat | Manage chats |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/home.webp"><img src="docs/screenshots/home.webp" alt="Home" width="235"></a> | <a href="docs/screenshots/chat.webp"><img src="docs/screenshots/chat.webp" alt="Chat" width="235"></a> | <a href="docs/screenshots/manager.webp"><img src="docs/screenshots/manager.webp" alt="Manage chats" width="235"></a> |
 
-| Appearance · landscape gallery | First-run onboarding |
-|---|---|
-| <img src="docs/screenshots/appearance.webp" width="240"> | <img src="docs/screenshots/onboarding.webp" width="240"> |
+| Local search | Quick note | Review cards |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/search.webp"><img src="docs/screenshots/search.webp" alt="Local search" width="235"></a> | <a href="docs/screenshots/note.webp"><img src="docs/screenshots/note.webp" alt="Quick note" width="235"></a> | <a href="docs/screenshots/review.webp"><img src="docs/screenshots/review.webp" alt="Review cards" width="235"></a> |
 
-Every screen sits on a public-domain Chinese landscape painting (Cleveland Museum of Art, CC0 —
-8 scenes, day and night), with the content resting on frosted rice-paper glass. See
-[docs/UI-REDESIGN.md](docs/UI-REDESIGN.md) for the palette, motion table and per-screen notes.
+| Text translation | Face to face | Meeting notes |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/translate.webp"><img src="docs/screenshots/translate.webp" alt="Text translation" width="235"></a> | <a href="docs/screenshots/face.webp"><img src="docs/screenshots/face.webp" alt="Face to face" width="235"></a> | <a href="docs/screenshots/meeting.webp"><img src="docs/screenshots/meeting.webp" alt="Meeting notes" width="235"></a> |
+
+| Voice · Light | Voice · Dark | Workshop |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/voice-light.webp"><img src="docs/screenshots/voice-light.webp" alt="Voice · Light" width="235"></a> | <a href="docs/screenshots/voice-dark.webp"><img src="docs/screenshots/voice-dark.webp" alt="Voice · Dark" width="235"></a> | <a href="docs/screenshots/workshop.webp"><img src="docs/screenshots/workshop.webp" alt="Workshop" width="235"></a> |
+
+| Settings | Appearance | Welcome |
+|:--:|:--:|:--:|
+| <a href="docs/screenshots/settings.webp"><img src="docs/screenshots/settings.webp" alt="Settings" width="235"></a> | <a href="docs/screenshots/appearance.webp"><img src="docs/screenshots/appearance.webp" alt="Appearance" width="235"></a> | <a href="docs/screenshots/onboarding.webp"><img src="docs/screenshots/onboarding.webp" alt="Welcome" width="235"></a> |
 
 ### App icon
 
@@ -475,19 +479,9 @@ the Android 13+ themed monochrome layer all come from one generator,
 
 ## Features
 
-### Two skins, one design system
+### Three skins and independent theme settings
 
-Settings → Appearance → Skin switches the whole app between two looks, and swaps the
-launcher icon with it (both are persisted locally):
-
-- **Ink & Landscape (Lumos)** — rice paper and Song/Yuan landscape paintings, vermilion seals,
-  ink-line ornaments, drifting mist and ink-drop ripples.
-- **Arcanum** — midnight blue and old gold: a procedurally generated magic campus (castle,
-  candle-lit hall, forbidden forest, mirror lake, observatory, potion room, floating library,
-  nebula), stardust, spark bursts and slowly turning rune rings.
-
-Both skins share one component set, one motion vocabulary and the same contrast guard tests, so
-switching never changes how the app behaves — only how it feels.
+Choose a plain interface, ink landscapes or Arcanum in Settings → Appearance. Each supports system, light and dark mode. Ink landscapes and Arcanum offer scene selection and daily changes. The plain interface uses solid backgrounds and grouped cards. Your choices persist between launches.
 
 ### Two tiers: paid (Doubao) and free
 
@@ -547,7 +541,7 @@ The table describes the explicit direct mode. Public endpoints may rate-limit an
 - **The voice stack is visible**: a line under the orb names it (realtime Seeduplex / free turn-by-turn / staged listen → answer → speak) and opens voice settings; once connected it folds into the status card.
 - Call timer, red end button, and a Tab-style back behaviour (back ends the call first).
 - Hot voice / speed switching during a call via `session.update`, no reconnect needed.
-- Text greeting input, and automatic fallback to ASR → LLM → TTS when realtime voice is unavailable.
+- Type a question or start a voice turn. In direct mode the app can fall back to separate recognition, language and synthesis services. Managed mode respects the gateway configuration.
 
 ### Read-aloud
 
@@ -556,7 +550,7 @@ The table describes the explicit direct mode. Public endpoints may rate-limit an
 ### Theme & data
 
 - System / light / dark theme applied to every screen, including the voice page.
-- Session backup ZIP export / import (images included); Room migrations v2 → v3 → v4.
+- Export and import ZIP backups with images. The Room schema is version 8.
 - API keys encrypted with Android Keystore and never committed.
 
 ## Providers
@@ -575,61 +569,23 @@ The table describes the explicit direct mode. Public endpoints may rate-limit an
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Requires JDK 17 and Android SDK with compileSdk/targetSdk 37. Configure keys on first launch or under Settings → Account & keys.
+Use JDK 17 or 21 with Android SDK 37. Local verification used JDK 21. Configure keys on first launch or under Settings → Account & keys.
 
 ## Architecture
 
-Single-module MVVM: Compose UI + ViewModel + Repository, Hilt, Room, OkHttp + kotlinx.serialization. Modules: `data/local` (Room), `data/remote` (DeepSeek, Ark, Doubao Speech, Seeduplex, SSE), `domain`, `di`, `ui/{chat,translate,voice,list,settings,onboarding,shell,theme}`.
+The [six interactive diagrams](https://devwangxiaogang.github.io/Lumo/diagrams/) trace app navigation, streamed replies, realtime speech, recovery, startup and device storage. Select a node to open the matching source lines at [`c2cf8b2`](https://github.com/devwangxiaogang/Lumo/tree/c2cf8b25872a78827147c9aceb9e8dab2d592581). The app combines Jetpack Compose, ViewModels, Hilt, Room and OkHttp.
 
 ## GitNexus code graph
 
-Use GitNexus to explore classes, functions, calls, dependency injection, and static execution flows. Read the [graph guide and module dependencies](docs/gitnexus/README.md), or download the [full JSON](docs/gitnexus/code-graph.json), [GraphML](docs/gitnexus/code-graph.graphml), and [Mermaid module graph](docs/gitnexus/modules.mmd). GraphML can be imported into tools such as Gephi, Cytoscape, and yEd.
+[Explore package dependencies](https://devwangxiaogang.github.io/Lumo/gitnexus/) or open [the offline viewer](docs/gitnexus/index.html). Filter by package name and switch direction to see which other packages depend on it. The viewer covers 45 Kotlin production packages and 231 directed package pairs.
 
-Current index (1.1): **4283 nodes, 7759 relationships, 110 clusters, 321 static execution flows**, covering 21 Kotlin packages and 75 cross-package dependencies. The new `data/remote/free` (free lane), `data/audio` (MP3 decoding), and `ui/components` (tier badge) packages are included in the module graph.
-
-### Start the local viewer
-
-Requires Node.js / npm and the GitNexus CLI. This graph was generated with GitNexus **1.6.12**. Run all commands below from the project root; they work in PowerShell. `npx` uses an installed GitNexus when available and may prompt to download it otherwise.
-
-On first use, or after changing the code, create or update the index:
-
-```powershell
-npx gitnexus analyze . --index-only --name Lumo
-```
-
-Once indexing finishes, start the viewer:
-
-```powershell
-npx gitnexus serve --host 127.0.0.1 --port 4747
-```
-
-Keep the terminal running, open **[local GitNexus](http://127.0.0.1:4747/)** in your browser, and select **Lumo** from the repository list to search symbols and explore dependencies and execution flows. If an index already exists, you can start the viewer directly without analyzing the project again.
-
-- `127.0.0.1` allows access only from the current computer. Start the service before opening the local link.
-- Press **Ctrl+C** in the terminal running the service to stop it.
-- If port `4747` is occupied, open the address above to check for an existing GitNexus service. Alternatively, use `--port 4748` and open that port in your browser.
-- The local index lives in `.gitnexus/` and is ignored by Git. Create a new index after cloning the project.
-
-### Refresh the exports
-
-After updating the index and starting the local service, open another terminal at the project root and run:
-
-```powershell
-node docs/gitnexus/export-graph.mjs
-```
-
-The script updates the graph guide, JSON, GraphML, and Mermaid files in `docs/gitnexus/`. If the service uses a different port, pass its address:
-
-```powershell
-node docs/gitnexus/export-graph.mjs http://127.0.0.1:4748
-```
-
-The graph comes from static analysis. Relationships involving Hilt/Room generated code, dynamic dispatch, Compose callbacks, and external SDKs may be incomplete. Execution flows are not runtime traces, and a missing edge does not prove that no dependency exists.
+GitNexus 1.6.12 indexed 17,863 nodes, 34,525 relationships, 404 clusters and 796 static flows at the same source revision. Static references cannot measure runtime cost. See [export instructions](docs/gitnexus/README.md) or download [JSON](docs/gitnexus/code-graph.json), [GraphML](docs/gitnexus/code-graph.graphml) or [Mermaid](docs/gitnexus/modules.mmd).
 
 ## Testing
 
-- 13 unit-test files / 82 cases (SSE decoding incl. reasoning aliases, streaming overlay, wire protocol, history budget, language rules, model capabilities, tier routing, free-tier language limits, speech sentence splitting, slash commands, photo-line parsing).
-- Instrumented migration tests 2 → 3 and 4 → 5 (FTS backfill and triggers).
+- 491 local JVM tests passed, including streaming conversations, cancellation, microphone pauses and scheduling.
+- 102 Android tests passed on an isolated emulator. The suite covers database migration, message search, keyboard resizing, interface interactions and the offline WebView sandbox.
+- Use a dedicated test device with sample data. The commands below run the unit tests and device suite.
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -642,7 +598,7 @@ Earlier builds used `com.example.myapplication`; the app is now `com.yuguang.lum
 
 ## Limitations
 
-- Provider features depend on your account's access; unavailable realtime voice falls back automatically.
+- Access depends on your provider. Direct mode can use separate speech and language services when realtime voice is unavailable. Managed mode keeps the configured gateway and shows an error.
 - Simultaneous interpretation and voice cloning support a limited set of language combinations (source or target must include Chinese or English).
 - Pure image-generation models are hidden from the chat model picker.
 

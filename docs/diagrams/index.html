@@ -1,52 +1,46 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>语光 Lumo · 架构与流程图</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>语光 Lumo · 应用架构与流程</title>
 <style>
-  :root { color-scheme: light dark; }
-  body {
-    margin: 0 auto;
-    max-width: 46rem;
-    padding: 2.5rem 1.25rem 3rem;
-    font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
-    line-height: 1.7;
-    background: #ffffff;
-    color: #1a1a1a;
-  }
-  h1 { font-size: 1.5rem; margin: 0 0 0.25rem; }
-  p.lede { margin: 0 0 2rem; color: #5c5c5c; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li {
-    padding: 0.9rem 0;
-    border-top: 1px solid #e3e3e3;
-  }
-  li:last-child { border-bottom: 1px solid #e3e3e3; }
-  a { color: #2563eb; text-decoration: none; font-weight: 600; }
-  a:hover { text-decoration: underline; }
-  span.note { display: block; font-weight: 400; color: #5c5c5c; }
-  footer { margin-top: 2.5rem; font-size: 0.875rem; color: #5c5c5c; }
-  @media (prefers-color-scheme: dark) {
-    body { background: #14161a; color: #e8e8e8; }
-    p.lede, span.note, footer { color: #a0a4ab; }
-    li, li:last-child { border-color: #2c3037; }
-    a { color: #7aa7ff; }
-  }
+:root{--bg:#f2f4f8;--card:#fff;--ink:#122941;--muted:#50647a;--blue:#1759b5;--line:#dce4ee}
+@media(prefers-color-scheme:dark){:root{--bg:#0a1623;--card:#162438;--ink:#eff4ff;--muted:#b2c6d9;--blue:#a8cffc;--line:#314759}}
+*{box-sizing:border-box}
+body{max-width:1250px;margin:auto;padding:42px 5vw;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+nav,footer{display:flex;gap:18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+a{color:var(--blue);text-decoration:none}
+nav a:first-child{font-weight:700;letter-spacing:.14em}
+a:hover{text-decoration:underline}
+header{margin:38px 0 28px}
+h1{font-size:clamp(28px,4.6vw,44px);margin:0;line-height:1.35}
+p,footer{color:var(--muted);margin:7px 0}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+main a{background:var(--card);color:inherit;border:1px solid var(--line);border-radius:20px;overflow:hidden;display:flex;flex-direction:column;transition:box-shadow .2s}
+main a:hover,main a:focus-visible{border-color:var(--blue);box-shadow:0 5px 24px #1d3d6e16;text-decoration:none}
+img{width:100%;aspect-ratio:1.8;object-fit:contain;display:block;border-bottom:1px solid var(--line);background:white}
+section{padding:17px 22px 20px}
+h2{font-size:19px;display:flex;align-items:center;gap:14px;margin:0}
+section p{font-size:15px;margin:6px 0}
+span{color:var(--blue);font:600 15px ui-monospace,Consolas,monospace}
+h2::after{content:"↗";margin-left:auto;color:var(--blue)}
+footer{font-size:14px;padding:21px 2px}
+@media(max-width:700px){body{padding:22px 15px}main{grid-template-columns:1fr}header{margin:25px 0 19px}nav,footer{font-size:14px}}
 </style>
 </head>
 <body>
-<h1>语光 Lumo · 架构与流程图</h1>
-<p class="lede">六张交互图，可直接在浏览器中缩放、拖动与查看节点详情。</p>
-<ul>
-  <li><a href="lumo-architecture.html">整体架构</a><span class="note">Compose 界面 → ViewModel → 档位路由 → 仓库 / 两套云端（PAID 豆包 · FREE 全链路免费）；Room v5 与加密存储。</span></li>
-  <li><a href="lumo-chat-sse.html">一次 AI 对话请求的时序</a><span class="note">从输入到 SSE 增量回包、消息落库、思考折叠与生图工具回环的完整往返。</span></li>
-  <li><a href="https://github.com/devwangxiaogang/Lumo/blob/master/docs/Lumo-1.4-实时语音连续问答.md">1.4 实时语音与网关</a><span class="note">查看按住说话、松手提交、回复播放、打断、失联回收和 OPPO 真机记录。</span></li>
-  <li><a href="lumo-realtime-voice.html">历史图 · 实时语音时序</a><span class="note">对应 f3fa957 的直连实现，保留原版源码定位。</span></li>
-  <li><a href="lumo-voice-states.html">历史图 · 实时语音状态机</a><span class="note">对应 f3fa957 的直连会话与降级条件。</span></li>
-  <li><a href="lumo-local-data.html">本地数据流</a><span class="note">用户输入 → Room / 媒体文件 / 加密偏好 / 模型目录缓存 → 界面与备份。</span></li>
-  <li><a href="lumo-startup-keys.html">启动与密钥配置流程</a><span class="note">冷启动的初始化顺序、密钥读取与首次配置引导的分支。</span></li>
-</ul>
-<footer>由 Archify 生成，随 <code>docs/</code> 目录一起发布到 GitHub Pages。</footer>
+<nav><a href="https://github.com/devwangxiaogang/Lumo">LUMO　/　语光</a><a href="../gitnexus/index.html">浏览模块依赖图 →</a></nav>
+<header><h1>应用架构与流程</h1><p>打开一张图，点选模块查看对应源码。遇到故障时，可沿箭头查找上一步和下一步。</p></header>
+<main>
+<a href="lumo-architecture.html"><img src="preview/lumo-architecture.png" alt="应用架构预览"><section><h2><span>01</span>应用架构</h2><p>从首页和语音页到本机数据库、网关和直连服务，查看每个模块的职责。</p></section></a>
+<a href="lumo-chat-sse.html"><img src="preview/lumo-chat-sse.png" alt="连续追问与流式回答预览"><section><h2><span>02</span>连续追问与流式回答</h2><p>跟随一条消息，查看提问、空回复、逐段显示和最终保存的顺序。</p></section></a>
+<a href="lumo-realtime-voice.html"><img src="preview/lumo-realtime-voice.png" alt="实时语音的一轮问答预览"><section><h2><span>03</span>实时语音的一轮问答</h2><p>看清麦克风何时开启、回答何时播完，以及下一轮开始的条件。</p></section></a>
+<a href="lumo-voice-states.html"><img src="preview/lumo-voice-states.png" alt="实时语音状态切换预览"><section><h2><span>04</span>实时语音状态切换</h2><p>定位等候、打断、漏听恢复、分段对话和挂断的分支。</p></section></a>
+<a href="lumo-startup-keys.html"><img src="preview/lumo-startup-keys.png" alt="从启动到选择服务预览"><section><h2><span>05</span>从启动到选择服务</h2><p>了解首屏、数据库预热、首次引导和密钥处理如何配合。</p></section></a>
+<a href="lumo-local-data.html"><img src="preview/lumo-local-data.png" alt="本机数据流预览"><section><h2><span>06</span>本机数据流</h2><p>查看对话、翻译、闪念和服务配置分别存到哪里、由谁读取。</p></section></a>
+</main>
+<footer><a href="https://github.com/devwangxiaogang/Lumo/tree/c2cf8b25872a78827147c9aceb9e8dab2d592581">Android 1.6 · 源码 c2cf8b2</a><a href="https://github.com/devwangxiaogang/Lumo/tree/master/docs/diagrams/sources">图表源文件</a></footer>
 </body>
 </html>

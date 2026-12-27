@@ -1,0 +1,381 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "语光 · 一条回答如何逐步显示",
+    "subtitle": "以 DeepSeek 普通文本对话为例 · 同一会话在上次取消收尾后才能继续发送",
+    "locale": "zh-CN",
+    "output": ".archify/sequence-lumo-chat-sse-20261227-175410/lumo-chat-sse.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/devwangxiaogang/Lumo.git",
+      "revision": "c2cf8b25872a78827147c9aceb9e8dab2d592581",
+      "provider": "github",
+      "link_mode": "web"
+    },
+    "column_fit": "spread",
+    "viewBox": [
+      1080,
+      676
+    ]
+  },
+  "participants": [
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "聊天页",
+      "sublabel": "ChatScreen",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/chat/ChatScreen.kt",
+          "line": 524,
+          "end_line": 538,
+          "label": "发送按钮"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/chat/ChatScreen.kt",
+          "line": 568,
+          "end_line": 589,
+          "label": "渲染消息列表"
+        }
+      ]
+    },
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "页面状态",
+      "sublabel": "ChatViewModel",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/chat/ChatViewModel.kt",
+          "line": 637,
+          "end_line": 677,
+          "label": "发送与草稿保护"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/chat/ChatViewModel.kt",
+          "line": 208,
+          "end_line": 229,
+          "label": "订阅对话和活动路径"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/chat/ChatPathProjection.kt",
+          "line": 24,
+          "end_line": 51,
+          "label": "路径复核与末条快速查找"
+        }
+      ]
+    },
+    {
+      "id": "repo",
+      "type": "backend",
+      "label": "对话仓库",
+      "sublabel": "ChatRepository",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/ChatRepositoryImpl.kt",
+          "line": 486,
+          "end_line": 526,
+          "label": "生成任务与本轮事务"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/ChatRepositoryImpl.kt",
+          "line": 580,
+          "end_line": 621,
+          "label": "请求与正文增量"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/ChatRepositoryImpl.kt",
+          "line": 698,
+          "end_line": 739,
+          "label": "完成、取消和清理"
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "本机数据库",
+      "sublabel": "Room v8",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/ChatStore.kt",
+          "line": 318,
+          "end_line": 365,
+          "label": "校验分支并同时插入消息"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/DatabaseOpener.kt",
+          "line": 55,
+          "end_line": 78,
+          "label": "开库时修复中断的回复"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/ChatStore.kt",
+          "line": 354,
+          "end_line": 368,
+          "label": "取消空回复时回退"
+        }
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "服务适配",
+      "sublabel": "HTTP 与 SSE",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/Providers.kt",
+          "line": 30,
+          "end_line": 47,
+          "label": "DeepSeek请求适配"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/OpenAiCompatibleClient.kt",
+          "line": 31,
+          "end_line": 88,
+          "label": "HTTP与增量解析"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/GatewayNetworkGuard.kt",
+          "line": 120,
+          "end_line": 137,
+          "label": "发送前校验路由"
+        }
+      ]
+    },
+    {
+      "id": "model",
+      "type": "cloud",
+      "label": "模型服务",
+      "sublabel": "DeepSeek",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/Providers.kt",
+          "line": 30,
+          "end_line": 47,
+          "label": "DeepSeek请求适配"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/OpenAiCompatibleClient.kt",
+          "line": 68,
+          "end_line": 101,
+          "label": "增量与结束信号"
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "from": 149,
+      "to": 272,
+      "label": "提交"
+    },
+    {
+      "from": 277,
+      "to": 448,
+      "label": "接收增量"
+    },
+    {
+      "from": 453,
+      "to": 576,
+      "label": "收尾"
+    }
+  ],
+  "messages": [
+    {
+      "id": "step-1",
+      "from": "ui",
+      "to": "vm",
+      "y": 160,
+      "label": "点击发送",
+      "variant": "default"
+    },
+    {
+      "id": "step-2",
+      "from": "vm",
+      "to": "repo",
+      "y": 184,
+      "label": "草稿与分支",
+      "variant": "default"
+    },
+    {
+      "id": "step-3",
+      "from": "repo",
+      "to": "db",
+      "y": 208,
+      "label": "本轮原子写入",
+      "variant": "emphasis"
+    },
+    {
+      "id": "step-4",
+      "from": "db",
+      "to": "repo",
+      "y": 236,
+      "label": "返回回复编号",
+      "variant": "return"
+    },
+    {
+      "id": "step-5",
+      "from": "repo",
+      "to": "vm",
+      "y": 260,
+      "label": "发布活动分支",
+      "variant": "return"
+    },
+    {
+      "id": "step-6",
+      "from": "repo",
+      "to": "http",
+      "y": 288,
+      "label": "选择服务并启动流式请求",
+      "variant": "default"
+    },
+    {
+      "id": "step-7",
+      "from": "http",
+      "to": "model",
+      "y": 312,
+      "label": "提交上下文",
+      "variant": "default"
+    },
+    {
+      "id": "step-8",
+      "from": "model",
+      "to": "http",
+      "y": 340,
+      "label": "增量事件",
+      "variant": "return"
+    },
+    {
+      "id": "step-9",
+      "from": "http",
+      "to": "repo",
+      "y": 364,
+      "label": "正文或推理的新增片段",
+      "variant": "return"
+    },
+    {
+      "id": "step-10",
+      "from": "repo",
+      "to": "vm",
+      "y": 388,
+      "label": "合并内存增量",
+      "variant": "emphasis"
+    },
+    {
+      "id": "step-11",
+      "from": "vm",
+      "to": "ui",
+      "y": 412,
+      "label": "更新当前分支",
+      "variant": "return"
+    },
+    {
+      "id": "step-12",
+      "from": "repo",
+      "to": "db",
+      "y": 436,
+      "label": "分段保存",
+      "variant": "dashed"
+    },
+    {
+      "id": "step-13",
+      "from": "model",
+      "to": "http",
+      "y": 464,
+      "label": "结束信号",
+      "variant": "return"
+    },
+    {
+      "id": "step-14",
+      "from": "http",
+      "to": "repo",
+      "y": 488,
+      "label": "完成事件与用量",
+      "variant": "return"
+    },
+    {
+      "id": "step-15",
+      "from": "repo",
+      "to": "db",
+      "y": 516,
+      "label": "保存最终状态",
+      "variant": "default"
+    },
+    {
+      "id": "step-16",
+      "from": "repo",
+      "to": "vm",
+      "y": 540,
+      "label": "清除生成标记",
+      "variant": "return"
+    },
+    {
+      "id": "step-17",
+      "from": "vm",
+      "to": "ui",
+      "y": 564,
+      "label": "可以继续追问",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "vm",
+      "from": 152,
+      "to": 572,
+      "type": "backend"
+    },
+    {
+      "participant": "repo",
+      "from": 176,
+      "to": 548,
+      "type": "backend"
+    },
+    {
+      "participant": "db",
+      "from": 200,
+      "to": 524,
+      "type": "database"
+    },
+    {
+      "participant": "http",
+      "from": 280,
+      "to": 496,
+      "type": "backend"
+    },
+    {
+      "participant": "model",
+      "from": 304,
+      "to": 472,
+      "type": "cloud"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "连续回复",
+      "items": [
+        "消息与当前分支在同一事务里更新。",
+        "分支缺失时再次查询，避免一直停留在旧内容。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "减少重复工作",
+      "items": [
+        "优先检查最后一条回复。",
+        "已写入的较长前缀不会被迟到的短片段缩回。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "停止和异常",
+      "items": [
+        "取消时保留已有片段，空回复则删除并退回父节点。",
+        "会话已移除时保留输入草稿。"
+      ]
+    }
+  ]
+}

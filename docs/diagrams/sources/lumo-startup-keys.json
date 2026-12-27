@@ -1,0 +1,371 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "语光 · 从冷启动到选择服务",
+    "subtitle": "首屏和数据库预热并行 · 以界面首次打开与后续服务选择为例",
+    "locale": "zh-CN",
+    "output": ".archify/workflow-lumo-startup-keys-20261227-175410/lumo-startup-keys.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/devwangxiaogang/Lumo.git",
+      "revision": "c2cf8b25872a78827147c9aceb9e8dab2d592581",
+      "provider": "github",
+      "link_mode": "web"
+    }
+  },
+  "lanes": [
+    {
+      "id": "client",
+      "label": "使用流程"
+    },
+    {
+      "id": "local",
+      "label": "后台与配置"
+    },
+    {
+      "id": "route",
+      "label": "请求分流"
+    }
+  ],
+  "nodes": [
+    {
+      "lane": "client",
+      "col": 0,
+      "id": "launch",
+      "type": "frontend",
+      "label": "启动语光",
+      "sublabel": "打开应用",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/MainActivity.kt",
+          "line": 35,
+          "end_line": 71,
+          "label": "首次引导与主界面"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/AiApplication.kt",
+          "line": 14,
+          "end_line": 18,
+          "label": "触发后台初始化"
+        }
+      ]
+    },
+    {
+      "lane": "client",
+      "col": 1,
+      "id": "first",
+      "type": "backend",
+      "label": "首次引导",
+      "sublabel": "检查完成标记",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/MainActivity.kt",
+          "line": 35,
+          "end_line": 71,
+          "label": "首次引导与主界面"
+        }
+      ]
+    },
+    {
+      "lane": "client",
+      "col": 2,
+      "id": "intro",
+      "type": "frontend",
+      "label": "选择服务",
+      "sublabel": "填写密钥或跳过",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/onboarding/OnboardingScreen.kt",
+          "line": 111,
+          "end_line": 137,
+          "label": "保存或跳过引导"
+        }
+      ]
+    },
+    {
+      "lane": "client",
+      "col": 3,
+      "id": "shell",
+      "type": "frontend",
+      "label": "进入主页",
+      "sublabel": "对话与翻译",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/AiApp.kt",
+          "line": 278,
+          "end_line": 323,
+          "label": "页面入口与导航"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/MainActivity.kt",
+          "line": 35,
+          "end_line": 71,
+          "label": "首次引导与主界面"
+        }
+      ]
+    },
+    {
+      "lane": "client",
+      "col": 4,
+      "id": "settings",
+      "type": "frontend",
+      "label": "我的设置",
+      "sublabel": "选择连接方式",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/AiApp.kt",
+          "line": 351,
+          "end_line": 382,
+          "label": "语音和设置导航"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SettingsRepositoryImpl.kt",
+          "line": 94,
+          "end_line": 118,
+          "label": "保存服务商配置"
+        }
+      ]
+    },
+    {
+      "lane": "local",
+      "col": 0,
+      "id": "warm",
+      "type": "backend",
+      "label": "后台预热",
+      "sublabel": "首次打开数据库",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/AppStartup.kt",
+          "line": 20,
+          "end_line": 28,
+          "label": "后台初始化"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/di/AppModule.kt",
+          "line": 96,
+          "end_line": 109,
+          "label": "数据库依赖注入"
+        }
+      ]
+    },
+    {
+      "lane": "local",
+      "col": 1,
+      "id": "recover",
+      "type": "database",
+      "label": "修复中断",
+      "sublabel": "处理未完成回答",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/DatabaseOpener.kt",
+          "line": 55,
+          "end_line": 78,
+          "label": "开库时修复中断的回复"
+        }
+      ]
+    },
+    {
+      "lane": "local",
+      "col": 2,
+      "id": "key",
+      "type": "security",
+      "label": "保存密钥",
+      "sublabel": "加密偏好",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/di/AppModule.kt",
+          "line": 146,
+          "end_line": 168,
+          "label": "加密偏好与失败处理"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/onboarding/OnboardingScreen.kt",
+          "line": 111,
+          "end_line": 137,
+          "label": "保存或跳过引导"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SettingsRepositoryImpl.kt",
+          "line": 94,
+          "end_line": 118,
+          "label": "保存服务商配置"
+        }
+      ]
+    },
+    {
+      "lane": "route",
+      "col": 4,
+      "id": "config",
+      "type": "security",
+      "label": "应用配置",
+      "sublabel": "检查服务范围",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/domain/model/GatewayConfig.kt",
+          "line": 14,
+          "end_line": 41,
+          "label": "派生实际服务配置"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/GatewayNetworkGuard.kt",
+          "line": 120,
+          "end_line": 137,
+          "label": "发送前校验路由"
+        }
+      ]
+    },
+    {
+      "lane": "route",
+      "col": 5,
+      "id": "managed",
+      "type": "cloud",
+      "label": "托管网关",
+      "sublabel": "受控服务",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/domain/model/GatewayConfig.kt",
+          "line": 14,
+          "end_line": 41,
+          "label": "派生实际服务配置"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/GatewayNetworkGuard.kt",
+          "line": 120,
+          "end_line": 137,
+          "label": "发送前校验路由"
+        }
+      ]
+    },
+    {
+      "lane": "local",
+      "col": 5,
+      "id": "direct",
+      "type": "cloud",
+      "label": "直连服务",
+      "sublabel": "各服务独立配置",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SettingsRepositoryImpl.kt",
+          "line": 94,
+          "end_line": 118,
+          "label": "保存服务商配置"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/Providers.kt",
+          "line": 30,
+          "end_line": 47,
+          "label": "DeepSeek请求适配"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "launch",
+      "to": "first",
+      "label": "显示界面",
+      "id": "flow-1"
+    },
+    {
+      "from": "first",
+      "to": "intro",
+      "label": "首次",
+      "id": "flow-2"
+    },
+    {
+      "from": "intro",
+      "to": "shell",
+      "label": "完成或跳过",
+      "id": "flow-3"
+    },
+    {
+      "from": "shell",
+      "to": "settings",
+      "label": "点「我」",
+      "id": "flow-4"
+    },
+    {
+      "from": "first",
+      "to": "shell",
+      "label": "已引导",
+      "variant": "dashed",
+      "id": "flow-5"
+    },
+    {
+      "from": "launch",
+      "to": "warm",
+      "label": "并行",
+      "variant": "dashed",
+      "id": "flow-6"
+    },
+    {
+      "from": "warm",
+      "to": "recover",
+      "label": "开库回调",
+      "id": "flow-7"
+    },
+    {
+      "from": "intro",
+      "to": "key",
+      "label": "填写后保存",
+      "variant": "security",
+      "id": "flow-8"
+    },
+    {
+      "from": "settings",
+      "to": "config",
+      "label": "发起请求",
+      "variant": "security",
+      "id": "flow-9"
+    },
+    {
+      "from": "config",
+      "to": "managed",
+      "label": "网关开启",
+      "variant": "security",
+      "id": "flow-10"
+    },
+    {
+      "from": "config",
+      "to": "direct",
+      "label": "直连模式",
+      "id": "flow-11"
+    }
+  ],
+  "mainPath": [
+    "launch",
+    "first",
+    "intro",
+    "shell",
+    "settings",
+    "config",
+    "managed"
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "首屏",
+      "items": [
+        "首启可以跳过密钥设置。",
+        "数据库预热由后台任务执行，实际读写仍要等待数据库就绪。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "本地恢复",
+      "items": [
+        "开库时修复上次中断的回答。",
+        "未完成的回复不再一直显示生成中。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "连接方式",
+      "items": [
+        "网关模式按配置限制可用服务，发送前再次核查目标。",
+        "直接使用模型时需要对应服务的凭据或可用免费模型。"
+      ]
+    }
+  ]
+}

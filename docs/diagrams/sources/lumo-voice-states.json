@@ -1,0 +1,350 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "语光 · 实时语音的状态切换",
+    "subtitle": "一次正常问答、下一轮收音及中断时的处理",
+    "locale": "zh-CN",
+    "output": ".archify/lifecycle-lumo-voice-states-20261227-175410/lumo-voice-states.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/devwangxiaogang/Lumo.git",
+      "revision": "c2cf8b25872a78827147c9aceb9e8dab2d592581",
+      "provider": "github",
+      "link_mode": "web"
+    }
+  },
+  "mainPath": [
+    "idle",
+    "connecting",
+    "ready",
+    "record",
+    "wait",
+    "talk"
+  ],
+  "states": [
+    {
+      "id": "idle",
+      "type": "start",
+      "label": "待机",
+      "sublabel": "麦克风关闭",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatScreen.kt",
+          "line": 272,
+          "end_line": 295,
+          "label": "开始会话与权限"
+        }
+      ],
+      "step": "01"
+    },
+    {
+      "id": "connecting",
+      "type": "waiting",
+      "label": "正在连接",
+      "sublabel": "确认通路",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 336,
+          "end_line": 415,
+          "label": "路由选择和建立连接"
+        }
+      ],
+      "step": "02"
+    },
+    {
+      "id": "ready",
+      "type": "active",
+      "label": "可以说话",
+      "sublabel": "等待用户",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 690,
+          "end_line": 739,
+          "label": "按下与结束本轮输入"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 336,
+          "end_line": 415,
+          "label": "路由选择和建立连接"
+        }
+      ],
+      "step": "03"
+    },
+    {
+      "id": "record",
+      "type": "active",
+      "label": "收音",
+      "sublabel": "按住或免按",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceMicrophone.kt",
+          "line": 67,
+          "end_line": 103,
+          "label": "采集音频与音量"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 626,
+          "end_line": 688,
+          "label": "前台免按收音循环"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoicePauseDetector.kt",
+          "line": 15,
+          "end_line": 35,
+          "label": "静音与超时"
+        }
+      ],
+      "step": "04"
+    },
+    {
+      "id": "wait",
+      "type": "waiting",
+      "label": "等待回答",
+      "sublabel": "结束输入",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 690,
+          "end_line": 739,
+          "label": "按下与结束本轮输入"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceReply.kt",
+          "line": 56,
+          "end_line": 98,
+          "label": "本轮识别与答复归属"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1161,
+          "end_line": 1177,
+          "label": "完成与空结果处理"
+        }
+      ],
+      "step": "05"
+    },
+    {
+      "id": "talk",
+      "type": "active",
+      "label": "回答中",
+      "sublabel": "文字与声音",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1202,
+          "end_line": 1239,
+          "label": "文本和音频事件"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 626,
+          "end_line": 688,
+          "label": "前台免按收音循环"
+        }
+      ],
+      "step": "06"
+    },
+    {
+      "id": "done",
+      "type": "success",
+      "label": "本轮完成",
+      "sublabel": "可继续对话",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1161,
+          "end_line": 1177,
+          "label": "完成与空结果处理"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 626,
+          "end_line": 688,
+          "label": "前台免按收音循环"
+        }
+      ]
+    },
+    {
+      "id": "end",
+      "type": "neutral",
+      "label": "已挂断",
+      "sublabel": "释放资源",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 468,
+          "end_line": 500,
+          "label": "停止与资源回收"
+        }
+      ]
+    },
+    {
+      "id": "fallback",
+      "type": "external",
+      "label": "分段对话",
+      "sublabel": "转写后再提问",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 832,
+          "end_line": 868,
+          "label": "分段转写"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 958,
+          "end_line": 987,
+          "label": "分段请求回答"
+        }
+      ]
+    },
+    {
+      "id": "recover",
+      "type": "decision",
+      "label": "漏听恢复",
+      "sublabel": "须满足条件",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1161,
+          "end_line": 1177,
+          "label": "完成与空结果处理"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1060,
+          "end_line": 1103,
+          "label": "限定条件下的补识别"
+        }
+      ]
+    },
+    {
+      "id": "fail",
+      "type": "failure",
+      "label": "提示并停止",
+      "sublabel": "保留可读内容",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1161,
+          "end_line": 1177,
+          "label": "完成与空结果处理"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1238,
+          "end_line": 1258,
+          "label": "断开或错误反馈"
+        }
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "from": "idle",
+      "to": "connecting",
+      "label": "开始"
+    },
+    {
+      "from": "connecting",
+      "to": "ready",
+      "label": "已连接"
+    },
+    {
+      "from": "ready",
+      "to": "record",
+      "label": "开麦"
+    },
+    {
+      "from": "record",
+      "to": "wait",
+      "label": "提交"
+    },
+    {
+      "from": "wait",
+      "to": "talk",
+      "label": "答复"
+    },
+    {
+      "from": "talk",
+      "to": "done",
+      "label": "播完"
+    },
+    {
+      "from": "done",
+      "to": "ready",
+      "label": "继续"
+    },
+    {
+      "from": "done",
+      "to": "end",
+      "label": "挂断"
+    },
+    {
+      "from": "record",
+      "to": "ready",
+      "label": "取消输入"
+    },
+    {
+      "from": "connecting",
+      "to": "fallback",
+      "label": "改用分段"
+    },
+    {
+      "from": "wait",
+      "to": "recover",
+      "label": "未听清"
+    },
+    {
+      "from": "recover",
+      "to": "talk",
+      "label": "恢复成功"
+    },
+    {
+      "from": "recover",
+      "to": "fail",
+      "label": "未恢复"
+    },
+    {
+      "from": "talk",
+      "to": "ready",
+      "label": "打断"
+    },
+    {
+      "from": "wait",
+      "to": "fail",
+      "label": "无答复"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "手动和免按",
+      "items": [
+        "手动松手或检测到有效停顿时提交。",
+        "下一轮开始前须确认仍在前台且连接未变。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "异常与恢复",
+      "items": [
+        "未听清和听清后没有回答分开处理。",
+        "恢复条件不满足时提示用户。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "结束通话",
+      "items": [
+        "挂断会取消收音并停止播放。",
+        "分段对话使用独立的识别、模型和朗读步骤。"
+      ]
+    }
+  ]
+}

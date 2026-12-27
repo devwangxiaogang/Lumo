@@ -1,0 +1,456 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "语光 · 本机数据如何流动",
+    "subtitle": "四条常用路径 · 搜索只读本机内容，联网识别和模型请求另受服务配置约束",
+    "locale": "zh-CN",
+    "output": ".archify/dataflow-lumo-local-data-20261227-175410/lumo-local-data.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/devwangxiaogang/Lumo.git",
+      "revision": "c2cf8b25872a78827147c9aceb9e8dab2d592581",
+      "provider": "github",
+      "link_mode": "web"
+    },
+    "viewBox": [
+      1060,
+      636
+    ]
+  },
+  "stages": [
+    {
+      "label": "输入"
+    },
+    {
+      "label": "写入路径"
+    },
+    {
+      "label": "本机存储"
+    },
+    {
+      "label": "读取与使用"
+    }
+  ],
+  "nodes": [
+    {
+      "stage": 0,
+      "row": 0,
+      "id": "chat",
+      "type": "frontend",
+      "label": "对话输入",
+      "sublabel": "问题与回复",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/chat/ChatViewModel.kt",
+          "line": 637,
+          "end_line": 677,
+          "label": "发送与草稿保护"
+        }
+      ]
+    },
+    {
+      "stage": 1,
+      "row": 0,
+      "id": "send",
+      "type": "backend",
+      "label": "提交本轮",
+      "sublabel": "分支与消息",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/ChatRepositoryImpl.kt",
+          "line": 486,
+          "end_line": 526,
+          "label": "生成任务与本轮事务"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/ChatStore.kt",
+          "line": 318,
+          "end_line": 365,
+          "label": "校验分支并同时插入消息"
+        }
+      ]
+    },
+    {
+      "stage": 2,
+      "row": 0,
+      "id": "msgs",
+      "type": "database",
+      "label": "会话和消息",
+      "sublabel": "Room v8",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/AppDatabase.kt",
+          "line": 12,
+          "end_line": 45,
+          "label": "数据版本与访问入口"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/ChatStore.kt",
+          "line": 318,
+          "end_line": 365,
+          "label": "校验分支并同时插入消息"
+        }
+      ]
+    },
+    {
+      "stage": 3,
+      "row": 0,
+      "id": "manager",
+      "type": "frontend",
+      "label": "对话管理",
+      "sublabel": "分区与正文搜索",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/list/ConversationManager.kt",
+          "line": 201,
+          "end_line": 235,
+          "label": "正文匹配及勾选范围"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/ChatStore.kt",
+          "line": 217,
+          "end_line": 224,
+          "label": "正文按会话查找"
+        }
+      ]
+    },
+    {
+      "stage": 0,
+      "row": 1,
+      "id": "translation",
+      "type": "frontend",
+      "label": "文字翻译",
+      "sublabel": "原文与译文",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/translate/TranslateViewModel.kt",
+          "line": 748,
+          "end_line": 773,
+          "label": "翻译请求"
+        }
+      ]
+    },
+    {
+      "stage": 1,
+      "row": 1,
+      "id": "translate",
+      "type": "backend",
+      "label": "保存译文",
+      "sublabel": "手动或确认结果",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/translate/TranslateViewModel.kt",
+          "line": 994,
+          "end_line": 1010,
+          "label": "保存文本翻译"
+        }
+      ]
+    },
+    {
+      "stage": 2,
+      "row": 1,
+      "id": "history",
+      "type": "database",
+      "label": "本机翻译记录",
+      "sublabel": "translations",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/translate/TranslateViewModel.kt",
+          "line": 994,
+          "end_line": 1010,
+          "label": "保存文本翻译"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/TranslationStore.kt",
+          "line": 12,
+          "end_line": 27,
+          "label": "记录类型与查询"
+        }
+      ]
+    },
+    {
+      "stage": 3,
+      "row": 1,
+      "id": "review",
+      "type": "frontend",
+      "label": "双语复习",
+      "sublabel": "页面与桌面小组件",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/review/StudyWidget.kt",
+          "line": 71,
+          "end_line": 106,
+          "label": "桌面卡片与隐私"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/review/StudyDeck.kt",
+          "line": 78,
+          "end_line": 107,
+          "label": "本机卡片与进度"
+        }
+      ]
+    },
+    {
+      "stage": 0,
+      "row": 2,
+      "id": "note",
+      "type": "frontend",
+      "label": "闪念草稿",
+      "sublabel": "文字或录音转写",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/quick/QuickNoteScreen.kt",
+          "line": 108,
+          "end_line": 160,
+          "label": "录音与识别"
+        }
+      ]
+    },
+    {
+      "stage": 1,
+      "row": 2,
+      "id": "save",
+      "type": "backend",
+      "label": "确认保存",
+      "sublabel": "用户选择记忆",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/quick/QuickNoteScreen.kt",
+          "line": 167,
+          "end_line": 193,
+          "label": "记录闪念和可选记忆"
+        }
+      ]
+    },
+    {
+      "stage": 2,
+      "row": 2,
+      "id": "knowledge",
+      "type": "database",
+      "label": "知识库与记忆",
+      "sublabel": "文档和片段",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/quick/QuickNoteScreen.kt",
+          "line": 167,
+          "end_line": 193,
+          "label": "记录闪念和可选记忆"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/SearchStore.kt",
+          "line": 52,
+          "end_line": 91,
+          "label": "本机跨类查询"
+        }
+      ]
+    },
+    {
+      "stage": 3,
+      "row": 2,
+      "id": "search",
+      "type": "frontend",
+      "label": "本机搜索",
+      "sublabel": "结果摘要",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/list/ConversationListViewModel.kt",
+          "line": 66,
+          "end_line": 98,
+          "label": "本机并行查询"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/SearchStore.kt",
+          "line": 52,
+          "end_line": 91,
+          "label": "本机跨类查询"
+        }
+      ]
+    },
+    {
+      "stage": 0,
+      "row": 3,
+      "id": "user",
+      "type": "frontend",
+      "label": "服务设置",
+      "sublabel": "服务地址与密钥",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/onboarding/OnboardingScreen.kt",
+          "line": 111,
+          "end_line": 137,
+          "label": "保存或跳过引导"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SettingsRepositoryImpl.kt",
+          "line": 94,
+          "end_line": 118,
+          "label": "保存服务商配置"
+        }
+      ]
+    },
+    {
+      "stage": 1,
+      "row": 3,
+      "id": "config",
+      "type": "backend",
+      "label": "配置仓库",
+      "sublabel": "核对模式",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SettingsRepositoryImpl.kt",
+          "line": 94,
+          "end_line": 118,
+          "label": "保存服务商配置"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SettingsRepositoryImpl.kt",
+          "line": 45,
+          "end_line": 66,
+          "label": "托管设置"
+        }
+      ]
+    },
+    {
+      "stage": 2,
+      "row": 3,
+      "id": "store",
+      "type": "security",
+      "label": "加密偏好",
+      "sublabel": "Android Keystore",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/di/AppModule.kt",
+          "line": 146,
+          "end_line": 168,
+          "label": "加密偏好与失败处理"
+        }
+      ]
+    },
+    {
+      "stage": 3,
+      "row": 3,
+      "id": "gate",
+      "type": "security",
+      "label": "连接检查",
+      "sublabel": "限制请求目标",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/domain/model/GatewayConfig.kt",
+          "line": 14,
+          "end_line": 41,
+          "label": "派生实际服务配置"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/GatewayNetworkGuard.kt",
+          "line": 120,
+          "end_line": 137,
+          "label": "发送前校验路由"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "from": "chat",
+      "to": "send",
+      "label": "提问",
+      "id": "data-0"
+    },
+    {
+      "from": "send",
+      "to": "msgs",
+      "label": "事务写入",
+      "variant": "emphasis",
+      "id": "data-1"
+    },
+    {
+      "from": "msgs",
+      "to": "manager",
+      "label": "命中会话",
+      "id": "data-2"
+    },
+    {
+      "from": "translation",
+      "to": "translate",
+      "label": "确认结果",
+      "id": "data-3"
+    },
+    {
+      "from": "translate",
+      "to": "history",
+      "label": "双语记录",
+      "id": "data-4"
+    },
+    {
+      "from": "history",
+      "to": "review",
+      "label": "卡片原文",
+      "id": "data-5"
+    },
+    {
+      "from": "note",
+      "to": "save",
+      "label": "用户确认",
+      "id": "data-6"
+    },
+    {
+      "from": "save",
+      "to": "knowledge",
+      "label": "写入片段",
+      "id": "data-7"
+    },
+    {
+      "from": "knowledge",
+      "to": "search",
+      "label": "启用记录",
+      "id": "data-8"
+    },
+    {
+      "from": "user",
+      "to": "config",
+      "label": "保存选择",
+      "id": "data-9"
+    },
+    {
+      "from": "config",
+      "to": "store",
+      "label": "加密写入",
+      "variant": "security",
+      "id": "data-10"
+    },
+    {
+      "from": "store",
+      "to": "gate",
+      "label": "有效配置",
+      "variant": "security",
+      "id": "data-11"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "搜索",
+      "items": [
+        "对话管理可以匹配历史正文。",
+        "首页还可搜索译文、作品标题和启用的知识及记忆。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "隐私选择",
+      "items": [
+        "闪念由用户确认保存，长期记忆另需主动勾选。",
+        "桌面小组件默认隐藏译文内容。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "存储边界",
+      "items": [
+        "密钥走加密偏好。",
+        "普通聊天记录由应用私有数据库保存，不等于整库加密。"
+      ]
+    }
+  ]
+}

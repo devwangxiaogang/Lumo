@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>语光 Lumo · 模块依赖图</title>
+<style>
+:root{--bg:#f2f4f8;--card:white;--ink:#122941;--muted:#53657c;--a:#1759b5;--hint:#e9f2ff;--line:#dee5ee;--bar:#2375d8;--alt:#138776}
+@media(prefers-color-scheme:dark){:root{--bg:#0a1623;--card:#162438;--ink:#eff4ff;--muted:#b2c6d9;--a:#a8cffc;--hint:#273d56;--line:#314759;--bar:#67acff;--alt:#4cd9be}}
+*{box-sizing:border-box}
+body{max-width:1240px;margin:auto;padding:40px 5vw 20px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+nav,header,.controls,.count,.row,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+nav{justify-content:space-between;color:var(--a);font-weight:650}
+nav b{letter-spacing:.17em}
+a{color:var(--a);text-decoration:none}
+a:hover{text-decoration:underline}
+header{justify-content:space-between;margin:24px 0 10px}
+h1,p{margin:0}h1{font-size:clamp(25px,4vw,37px);letter-spacing:.015em;font-weight:710}
+p,footer,.aside,small{font-size:14px;color:var(--muted)}
+.count{gap:20px} .count span{color:var(--muted);font-size:13px}.count b{display:block;font-size:24px;color:var(--ink);font-variant-numeric:tabular-nums}
+main{display:grid;grid-template-columns:minmax(220px,28%) minmax(0,1fr);gap:16px;margin:24px 0}
+section,aside{background:var(--card);border-radius:20px;border:1px solid var(--line);padding:22px;min-width:0}
+button,input{font:inherit;color:inherit;background:none;border:none}
+button{cursor:pointer;padding:10px 12px;border-radius:10px}
+button:hover,button[aria-pressed=true]{color:var(--a);background:var(--hint)}
+:focus-visible{outline:2px solid var(--a);outline-offset:-2px}
+input{width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:12px}
+#list{margin-top:14px;max-height:430px;overflow:auto}
+#list button{display:flex;justify-content:space-between;width:100%;align-items:center;text-align:left;overflow-wrap:anywhere}
+code{font:600 15px/1.55 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+#center{font-size:22px;color:var(--a)}
+.controls{gap:5px;margin-bottom:20px}
+#source{margin-left:auto;font-size:14px}
+#stats{margin:6px 0 13px}
+.row{width:100%;text-align:left;display:grid;grid-template-columns: minmax(110px,35%) 1fr 50px;gap:12px;border-radius:9px}
+.row b{text-align:right;font-variant-numeric:tabular-nums}
+.track{display:block;height:10px;background:var(--bg);border-radius:6px}
+.fill{display:block;height:10px;background:var(--bar);border-radius:6px}
+#links.in .fill{background:var(--alt)}
+#links{max-height:355px;overflow:auto}
+footer{justify-content:space-between;padding-bottom:12px}
+@media(max-width:730px){body{padding:20px 14px}main{grid-template-columns:1fr;gap:10px;margin-top:15px}#list{max-height:105px;margin-top:6px}section,aside{padding:15px}.row{padding:10px 2px;grid-template-columns:46% 1fr 38px}.count{gap:15px}.count b{font-size:19px}#source{margin-left:5px}.controls button{padding:9px}#center{font-size:20px}}
+</style>
+</head>
+<body>
+<nav><b>LUMO　/　语光</b><a href="../diagrams/index.html">查看架构与流程 →</a></nav>
+<header><div><h1>模块依赖图</h1><p>选一个 Kotlin 包，查看它用到了谁、谁在使用它。</p></div>
+<div class="count" id="count"></div></header>
+<main>
+<aside>
+<input id="query" type="search" autocomplete="off" placeholder="筛选包名或功能" aria-label="筛选包名或功能">
+<div id="list" aria-label="模块"></div>
+</aside>
+<section>
+<div class="controls"><button id="out">依赖了谁</button><button id="in">被谁依赖</button>
+<a id="source" target="_blank" rel="noopener noreferrer">查看源码 ↗</a></div>
+<code id="center"></code>
+<p id="stats" aria-live="polite"></p>
+<div id="links" aria-label="按静态关系数量排序的模块"></div>
+</section>
+</main>
+<footer><span>条形长度代表跨包静态关系数，无法推算运行次数或耗时。</span>
+<a id="revision" href="#">源码</a><a href="code-graph.json">JSON</a><a href="code-graph.graphml">GraphML</a></footer>
+<script>
+const {packages, edges, revision, totals} = {"revision":"c2cf8b25872a78827147c9aceb9e8dab2d592581","totals":{"nodes":17863,"edges":34525},"packages":["app-entry","data","data/audio","data/local","data/mcp","data/prefs","data/rag","data/remote","data/remote/free","di","domain","domain/artifact","domain/council","domain/mcp","domain/meeting","domain/mindmap","domain/model","domain/rag","domain/voice","service","ui","ui/arena","ui/artifact","ui/assist","ui/backdrop","ui/camera","ui/chat","ui/components","ui/council","ui/list","ui/mcp","ui/meeting","ui/mindmap","ui/model","ui/onboarding","ui/prefs","ui/quick","ui/rag","ui/review","ui/settings","ui/shell","ui/stats","ui/theme","ui/translate","ui/voice"],"edges":[["app-entry","data",7],["app-entry","ui",2],["app-entry","ui/onboarding",2],["app-entry","ui/prefs",2],["app-entry","ui/theme",6],["data","data/local",160],["data","di",4],["data","domain",119],["data","domain/model",66],["data","domain/artifact",7],["data","data/mcp",6],["data","data/remote",24],["data","domain/mcp",5],["data","domain/mindmap",6],["data","domain/council",11],["data","data/remote/free",9],["data","ui/chat",2],["data/local","data/prefs",3],["data/mcp","domain/mcp",21],["data/mcp","data/local",11],["data/mcp","domain",2],["data/rag","data/local",7],["data/rag","domain",2],["data/rag","domain/rag",6],["data/remote","domain",32],["data/remote","domain/model",43],["data/remote","di",1],["data/remote","data",31],["data/remote/free","data/remote",13],["data/remote/free","domain/model",8],["data/remote/free","data",5],["data/remote/free","data/audio",2],["di","data/local",21],["di","data/prefs",4],["di","data",8],["di","data/remote",4],["di","domain",9],["di","domain/model",2],["domain","domain/model",11],["domain","domain/artifact",1],["domain","domain/mindmap",1],["domain","domain/council",1],["domain","domain/rag",1],["domain","domain/mcp",1],["domain/council","domain/model",3],["domain/mindmap","domain/model",7],["domain/mindmap","data/local",1],["domain/mindmap","domain/artifact",3],["domain/voice","domain/model",1],["service","ui/quick",1],["ui","ui/translate",3],["ui","ui/quick",2],["ui","ui/review",2],["ui","ui/arena",2],["ui","ui/artifact",4],["ui","ui/backdrop",2],["ui","ui/chat",2],["ui","ui/components",4],["ui","ui/council",2],["ui","ui/list",2],["ui","ui/mcp",2],["ui","ui/mindmap",4],["ui","ui/prefs",2],["ui","ui/rag",2],["ui","ui/settings",9],["ui","ui/shell",3],["ui","ui/stats",2],["ui","ui/theme",8],["ui","ui/voice",2],["ui","domain/model",3],["ui","data",17],["ui","domain",9],["ui/arena","ui/components",3],["ui/arena","ui/theme",2],["ui/arena","domain",25],["ui/arena","domain/model",2],["ui/arena","ui/chat",5],["ui/arena","ui",1],["ui/arena","ui/model",2],["ui/artifact","domain",26],["ui/artifact","domain/artifact",16],["ui/artifact","app-entry",1],["ui/artifact","data",29],["ui/artifact","ui/theme",11],["ui/artifact","ui/components",14],["ui/artifact","domain/model",1],["ui/assist","ui/theme",2],["ui/assist","ui/components",2],["ui/assist","data",7],["ui/assist","domain/model",1],["ui/backdrop","ui/theme",8],["ui/chat","domain/model",18],["ui/chat","data",63],["ui/chat","data/local",2],["ui/chat","domain",50],["ui/chat","domain/artifact",6],["ui/chat","domain/mcp",2],["ui/chat","ui",1],["ui/chat","ui/model",2],["ui/chat","ui/shell",1],["ui/chat","ui/components",14],["ui/chat","ui/assist",2],["ui/chat","ui/backdrop",1],["ui/chat","ui/theme",8],["ui/chat","data/mcp",3],["ui/chat","data/remote",3],["ui/components","ui/theme",18],["ui/components","domain/model",1],["ui/council","domain/council",5],["ui/council","domain/model",4],["ui/council","ui/chat",2],["ui/council","ui/components",7],["ui/council","ui",1],["ui/council","ui/model",2],["ui/council","ui/theme",2],["ui/council","data",22],["ui/council","domain",16],["ui/council","domain/artifact",1],["ui/list","data/local",5],["ui/list","domain",17],["ui/list","domain/model",3],["ui/list","ui/backdrop",1],["ui/list","ui/components",16],["ui/list","ui",1],["ui/list","ui/model",2],["ui/list","ui/shell",1],["ui/list","ui/theme",8],["ui/list","data",17],["ui/list","ui/assist",2],["ui/mcp","domain/mcp",7],["ui/mcp","ui/components",3],["ui/mcp","ui/theme",2],["ui/mcp","domain",7],["ui/meeting","domain/meeting",4],["ui/meeting","domain/mindmap",2],["ui/meeting","domain/model",1],["ui/meeting","ui/components",2],["ui/meeting","ui/theme",1],["ui/mindmap","domain/mindmap",10],["ui/mindmap","ui/components",11],["ui/mindmap","ui/theme",6],["ui/mindmap","data",19],["ui/mindmap","domain",11],["ui/mindmap","domain/model",2],["ui/mindmap","domain/artifact",3],["ui/model","domain/model",1],["ui/onboarding","domain",5],["ui/onboarding","domain/model",1],["ui/onboarding","ui/backdrop",2],["ui/onboarding","ui/components",8],["ui/onboarding","ui/prefs",4],["ui/onboarding","ui/theme",4],["ui/prefs","ui/theme",2],["ui/quick","data",14],["ui/quick","data/local",9],["ui/quick","data/remote",5],["ui/quick","data/remote/free",3],["ui/quick","domain",9],["ui/quick","domain/model",4],["ui/quick","domain/rag",2],["ui/quick","ui/chat",6],["ui/quick","ui/theme",4],["ui/quick","app-entry",1],["ui/quick","ui/components",2],["ui/quick","ui/prefs",2],["ui/rag","domain/rag",2],["ui/rag","ui/components",3],["ui/rag","ui/theme",2],["ui/rag","domain",9],["ui/review","data/local",5],["ui/review","data",5],["ui/review","ui/theme",1],["ui/review","app-entry",1],["ui/settings","data/remote",22],["ui/settings","ui/components",28],["ui/settings","ui/theme",21],["ui/settings","data",50],["ui/settings","data/local",2],["ui/settings","domain",29],["ui/settings","domain/model",11],["ui/settings","ui/prefs",8],["ui/settings","ui",1],["ui/settings","ui/model",2],["ui/settings","data/prefs",4],["ui/shell","ui/components",3],["ui/shell","ui/theme",6],["ui/stats","data",3],["ui/stats","domain/model",1],["ui/stats","ui/chat",4],["ui/stats","ui/components",3],["ui/stats","ui/settings",3],["ui/stats","ui/theme",2],["ui/theme","ui/prefs",1],["ui/translate","domain/model",19],["ui/translate","ui/components",25],["ui/translate","ui/theme",15],["ui/translate","data",54],["ui/translate","ui",12],["ui/translate","ui/meeting",3],["ui/translate","data/local",6],["ui/translate","ui/assist",6],["ui/translate","ui/chat",3],["ui/translate","ui/shell",2],["ui/translate","data/remote",35],["ui/translate","data/remote/free",10],["ui/translate","domain",24],["ui/voice","data/remote",34],["ui/voice","domain/model",8],["ui/voice","domain/voice",5],["ui/voice","ui/assist",2],["ui/voice","ui/camera",4],["ui/voice","ui/chat",1],["ui/voice","ui/components",1],["ui/voice","ui/theme",4],["ui/voice","data",41],["ui/voice","data/local",4],["ui/voice","data/remote/free",3],["ui/voice","domain",30],["ui/components","ui/chat",1],["domain","data",7],["ui/rag","data",3],["ui/rag","data/rag",6],["data/remote","data/audio",1],["ui/mcp","data/mcp",7],["ui/translate","ui/review",1],["ui","data/remote",3],["data","data/rag",4],["ui/arena","data",13],["ui/list","ui/prefs",2],["ui/onboarding","data",5],["ui/settings","data/mcp",1]]};
+const root="https://github.com/devwangxiaogang/Lumo/";
+const $=id=>document.getElementById(id);
+const aliases={ "ui/list":"管理 对话 搜索", "ui/chat":"聊天 问答", "ui/voice":"语音 通话", "ui/translate":"翻译 同传", "ui/meeting":"纪要", "ui/review":"复习", "ui/quick":"闪念", "ui/artifact":"造物阁", "data/local":"数据库", "data":"数据", "domain":"领域","ui/settings":"设置" };
+const fmt=n=>n.toLocaleString("zh-CN");
+const elem=(tag,text,cls)=>{const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el};
+const seen=packages.map(p=>[p,edges.reduce((s,[a,b,n])=>s+(a===p||b===p ? n:0),0)]).sort((a,b)=>b[1]-a[1]);
+let current=packages.includes("ui/chat")?"ui/chat":seen[0][0], incoming=false;
+for (const [label,value] of [["主代码包",packages.length],["图谱节点",totals.nodes],["静态关系",totals.edges]]) {
+ const item=elem("span",label);item.prepend(elem("b",fmt(value)));$("count").append(item)
+}
+$("revision").textContent="源码 "+revision.slice(0,7);
+$("revision").href=root+"tree/"+revision;
+function select(p){
+ current=p;$("query").value="";render();
+ const active=$("list").querySelector('[aria-pressed="true"]');
+ if(active) $("list").scrollTop += active.getBoundingClientRect().top - $("list").getBoundingClientRect().top-85;
+}
+function filter(){
+ const q=$("query").value.toLowerCase().trim();
+ $("list").replaceChildren();
+ for(const [p,n] of seen){
+  if(!(p+" "+(aliases[p]||"")).toLowerCase().includes(q))continue;
+  const btn=elem("button","");btn.append(elem("code",p),elem("small",fmt(n)));
+  btn.setAttribute("aria-pressed",String(p===current));btn.onclick=()=>select(p);$("list").append(btn)
+ }
+ if(!$("list").childElementCount)$("list").append(elem("p","未找到模块，试试对话或翻译。"))
+}
+function render(){
+ filter();$("out").setAttribute("aria-pressed",String(!incoming));$("in").setAttribute("aria-pressed",String(incoming));
+ $("center").textContent=current;
+ $("source").href=root+"tree/"+revision+"/app/src/main/java/com/yuguang/lumo/"+(current==="app-entry"?"":current);
+ const list=edges.filter(e=>e[incoming?1:0]===current).sort((a,b)=>b[2]-a[2]);
+ $("stats").textContent=(incoming?"被依赖":"依赖")+" · "+list.length+" 个包 · "+fmt(list.reduce((n,e)=>n+e[2],0))+" 条关系";
+ $("links").replaceChildren();$("links").classList.toggle("in",incoming);
+ if(!list.length)$("links").append(elem("p","此方向未收录跨包关系，可切换方向查看。"))
+ for(const e of list){
+  const name=e[incoming?0:1], btn=elem("button","","row");
+  const track=elem("span","","track"), fill=elem("span","","fill");
+  fill.style.width=Math.max(1,e[2]/list[0][2]*100)+"%";track.append(fill);
+  btn.append(elem("code",name),track,elem("b",fmt(e[2])));btn.onclick=()=>select(name);
+  $("links").append(btn)
+ }
+ $("links").scrollTop=0
+}
+$("query").oninput=filter;$("out").onclick=()=>{incoming=false;render()};$("in").onclick=()=>{incoming=true;render()};select(current)
+</script>
+</body>
+</html>

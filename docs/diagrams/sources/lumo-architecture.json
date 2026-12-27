@@ -1,0 +1,576 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "语光 · Android 应用架构",
+    "subtitle": "从页面操作到本机数据与联网服务 · 选择节点查看 1.6 源码",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-lumo-architecture-20261227-175410/lumo-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/devwangxiaogang/Lumo.git",
+      "revision": "c2cf8b25872a78827147c9aceb9e8dab2d592581",
+      "provider": "github",
+      "link_mode": "web"
+    }
+  },
+  "components": [
+    {
+      "id": "search",
+      "type": "frontend",
+      "label": "搜索与管理",
+      "sublabel": "标题 · 正文 · 模型",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/list/ConversationManager.kt",
+          "line": 201,
+          "end_line": 235,
+          "label": "正文匹配及勾选范围"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/list/ConversationListViewModel.kt",
+          "line": 66,
+          "end_line": 98,
+          "label": "本机并行查询"
+        }
+      ],
+      "pos": [
+        55,
+        82
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "study",
+      "type": "backend",
+      "label": "闪念与复习",
+      "sublabel": "知识库 · 翻译卡片",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/quick/QuickNoteScreen.kt",
+          "line": 167,
+          "end_line": 193,
+          "label": "记录闪念和可选记忆"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/review/StudyWidget.kt",
+          "line": 71,
+          "end_line": 106,
+          "label": "桌面卡片与隐私"
+        }
+      ],
+      "pos": [
+        322,
+        82
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "room",
+      "type": "database",
+      "label": "Room v8",
+      "sublabel": "会话 · 译文 · 知识",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/AppDatabase.kt",
+          "line": 12,
+          "end_line": 45,
+          "label": "数据版本与访问入口"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/SearchStore.kt",
+          "line": 52,
+          "end_line": 91,
+          "label": "本机跨类查询"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/DatabaseOpener.kt",
+          "line": 55,
+          "end_line": 78,
+          "label": "开库时修复中断的回复"
+        }
+      ],
+      "pos": [
+        589,
+        82
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "account",
+      "type": "cloud",
+      "label": "账户服务",
+      "sublabel": "登录 · 订阅验单",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/settings/AccountViewModel.kt",
+          "line": 157,
+          "end_line": 173,
+          "label": "提交购买凭据供验单"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/MemberClient.kt",
+          "line": 155,
+          "end_line": 172,
+          "label": "订阅验单请求"
+        }
+      ],
+      "pos": [
+        856,
+        82
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "nav",
+      "type": "frontend",
+      "label": "Compose 界面",
+      "sublabel": "对话 · 翻译 · 语音",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/AiApp.kt",
+          "line": 278,
+          "end_line": 323,
+          "label": "页面入口与导航"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatScreen.kt",
+          "line": 272,
+          "end_line": 295,
+          "label": "开始会话与权限"
+        }
+      ],
+      "pos": [
+        55,
+        238
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "页面状态",
+      "sublabel": "ViewModel",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/chat/ChatViewModel.kt",
+          "line": 637,
+          "end_line": 677,
+          "label": "发送与草稿保护"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 626,
+          "end_line": 688,
+          "label": "前台免按收音循环"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/translate/TranslateViewModel.kt",
+          "line": 994,
+          "end_line": 1010,
+          "label": "保存文本翻译"
+        }
+      ],
+      "pos": [
+        322,
+        238
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "repo",
+      "type": "backend",
+      "label": "对话仓库",
+      "sublabel": "生成任务 · 流式增量",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/GenerationOwners.kt",
+          "line": 13,
+          "end_line": 31,
+          "label": "原子占用及按任务释放"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/local/ChatStore.kt",
+          "line": 318,
+          "end_line": 365,
+          "label": "校验分支并同时插入消息"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/ChatRepositoryImpl.kt",
+          "line": 580,
+          "end_line": 621,
+          "label": "请求与正文增量"
+        }
+      ],
+      "pos": [
+        589,
+        238
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "gateway",
+      "type": "cloud",
+      "label": "私有网关",
+      "sublabel": "托管模型与语音",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/domain/model/GatewayConfig.kt",
+          "line": 14,
+          "end_line": 41,
+          "label": "派生实际服务配置"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/GatewayNetworkGuard.kt",
+          "line": 120,
+          "end_line": 137,
+          "label": "发送前校验路由"
+        }
+      ],
+      "pos": [
+        856,
+        238
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "prefs",
+      "type": "security",
+      "label": "服务配置",
+      "sublabel": "加密偏好 · 路由版本",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/di/AppModule.kt",
+          "line": 146,
+          "end_line": 168,
+          "label": "加密偏好与失败处理"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SettingsRepositoryImpl.kt",
+          "line": 94,
+          "end_line": 118,
+          "label": "保存服务商配置"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/domain/model/GatewayConfig.kt",
+          "line": 14,
+          "end_line": 41,
+          "label": "派生实际服务配置"
+        }
+      ],
+      "pos": [
+        55,
+        550
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "speech",
+      "type": "backend",
+      "label": "语音路由",
+      "sublabel": "实时会话或分段",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 336,
+          "end_line": 415,
+          "label": "路由选择和建立连接"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/SpeechRouter.kt",
+          "line": 50,
+          "end_line": 80,
+          "label": "选择语音与翻译能力"
+        }
+      ],
+      "pos": [
+        322,
+        394
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "guard",
+      "type": "security",
+      "label": "出站检查",
+      "sublabel": "服务地址 · 凭据",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/GatewayNetworkGuard.kt",
+          "line": 120,
+          "end_line": 137,
+          "label": "发送前校验路由"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/domain/model/GatewayConfig.kt",
+          "line": 14,
+          "end_line": 41,
+          "label": "派生实际服务配置"
+        }
+      ],
+      "pos": [
+        589,
+        394
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "direct",
+      "type": "cloud",
+      "label": "直连服务",
+      "sublabel": "模型 · 翻译 · 语音",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/Providers.kt",
+          "line": 30,
+          "end_line": 47,
+          "label": "DeepSeek请求适配"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/OpenAiCompatibleClient.kt",
+          "line": 31,
+          "end_line": 88,
+          "label": "HTTP与增量解析"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/data/remote/DoubaoVoiceChatClient.kt",
+          "line": 150,
+          "end_line": 180,
+          "label": "创建会话与接收事件"
+        }
+      ],
+      "pos": [
+        856,
+        394
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "audio",
+      "type": "external",
+      "label": "系统音频",
+      "sublabel": "麦克风 · 扬声器",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceMicrophone.kt",
+          "line": 67,
+          "end_line": 103,
+          "label": "采集音频与音量"
+        },
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/voice/VoiceChatViewModel.kt",
+          "line": 1202,
+          "end_line": 1239,
+          "label": "文本和音频事件"
+        }
+      ],
+      "pos": [
+        322,
+        550
+      ],
+      "size": [
+        172,
+        70
+      ]
+    },
+    {
+      "id": "sandbox",
+      "type": "security",
+      "label": "独立网页沙盒",
+      "sublabel": "作品离线运行",
+      "sources": [
+        {
+          "path": "app/src/main/java/com/yuguang/lumo/ui/artifact/ArtifactWebSandbox.kt",
+          "line": 141,
+          "end_line": 164,
+          "label": "禁止网络与文件访问"
+        }
+      ],
+      "pos": [
+        55,
+        394
+      ],
+      "size": [
+        172,
+        70
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "nav",
+      "to": "search",
+      "label": "查找"
+    },
+    {
+      "from": "nav",
+      "to": "vm",
+      "label": "操作",
+      "variant": "emphasis"
+    },
+    {
+      "from": "vm",
+      "to": "repo",
+      "label": "发送",
+      "variant": "emphasis"
+    },
+    {
+      "from": "repo",
+      "to": "room",
+      "label": "事务写入"
+    },
+    {
+      "from": "vm",
+      "to": "study",
+      "label": "记录"
+    },
+    {
+      "from": "study",
+      "to": "room",
+      "label": "本机读写"
+    },
+    {
+      "from": "search",
+      "to": "room",
+      "label": "本机查询"
+    },
+    {
+      "from": "vm",
+      "to": "speech",
+      "label": "语音"
+    },
+    {
+      "from": "prefs",
+      "to": "speech",
+      "label": "档位"
+    },
+    {
+      "from": "speech",
+      "to": "audio",
+      "label": "采播"
+    },
+    {
+      "from": "repo",
+      "to": "guard",
+      "label": "请求"
+    },
+    {
+      "from": "speech",
+      "to": "guard",
+      "label": "联网"
+    },
+    {
+      "from": "guard",
+      "to": "gateway",
+      "label": "托管",
+      "variant": "security"
+    },
+    {
+      "from": "guard",
+      "to": "direct",
+      "label": "直连"
+    },
+    {
+      "from": "guard",
+      "to": "account",
+      "label": "凭据",
+      "variant": "security"
+    },
+    {
+      "from": "nav",
+      "to": "sandbox",
+      "label": "打开作品",
+      "variant": "dashed"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Android · 本机",
+      "wraps": [
+        "search",
+        "study",
+        "room",
+        "nav",
+        "vm",
+        "repo",
+        "prefs",
+        "speech",
+        "guard",
+        "audio",
+        "sandbox"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "服务端 · 按配置访问",
+      "wraps": [
+        "account",
+        "gateway",
+        "direct"
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "增量显示",
+      "items": [
+        "先提交提问、空回复和当前分支，再开始网络请求。",
+        "界面合并数据库快照与内存中的文字增量。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "仅在本机处理",
+      "items": [
+        "搜索词、复习安排和会议要点留在手机。",
+        "闪念录音按所选服务转写，保存前可以编辑。"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "按服务分流",
+      "items": [
+        "托管模式发送前复核网关配置。",
+        "账号服务单独验单，作品网页无法访问网络。"
+      ]
+    }
+  ]
+}
