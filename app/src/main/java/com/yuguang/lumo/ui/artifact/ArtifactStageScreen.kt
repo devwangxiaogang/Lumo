@@ -38,7 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
+import com.yuguang.lumo.ui.components.TopNoticeHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,13 +92,17 @@ fun ArtifactStageScreen(
     val palette = LocalLumoPalette.current
     val themeTokens = rememberArtifactThemeTokens()
 
-    var showSource by remember { mutableStateOf(false) }
-    var showMenu by remember { mutableStateOf(false) }
-    var showRename by remember { mutableStateOf(false) }
-    var showConsole by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val owner = state.savedId?.takeIf { it > 0 }?.let { MarkOwner(it, state.createdAt) }
+    val viewport = remember(state.sandboxKey) { ArtifactViewport() }
+    var showProgress by remember(owner) { mutableStateOf(false) }
+    var showSource by remember(state.sandboxKey) { mutableStateOf(false) }
+    var showMenu by remember(state.sandboxKey) { mutableStateOf(false) }
+    var showRename by remember(owner) { mutableStateOf(false) }
+    var showConsole by remember(state.sandboxKey) { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var iterateDraft by rememberSaveable(state.sandboxKey) { mutableStateOf("") }
-    val consoleLogs = remember { mutableStateListOf<String>() }
+    val consoleLogs = remember(state.sandboxKey, state.code, reloadKey) { mutableStateListOf<String>() }
 
     val copiedLabel = stringResource(R.string.artifact_copied_code)
     val copyActionLabel = stringResource(R.string.artifact_copy_code)
@@ -121,8 +125,12 @@ fun ArtifactStageScreen(
             }
         }
     }
-    LaunchedEffect(state.sandboxKey, state.code, reloadKey) {
-        consoleLogs.clear()
+    if (state.missing) {
+        LaunchedEffect(Unit) {
+            android.widget.Toast.makeText(context, R.string.ux_artifact_missing, android.widget.Toast.LENGTH_SHORT).show()
+            onBack()
+        }
+        return
     }
 
     val safeTitle = state.title.ifBlank { stringResource(R.string.artifact_stage_title) }
@@ -131,7 +139,7 @@ fun ArtifactStageScreen(
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { TopNoticeHost(snackbar) },
             topBar = {
                 GlassTopBar(
                     title = safeTitle,
@@ -168,6 +176,7 @@ fun ArtifactStageScreen(
                                     onDismissRequest = { showMenu = false },
                                 ) {
                                     DropdownMenuItem(
+                                        enabled = owner != null && !state.saving,
                                         text = { Text(stringResource(R.string.artifact_pin_shortcut)) },
                                         leadingIcon = { Icon(LumoIcons.Pin, contentDescription = null) },
                                         onClick = {
@@ -328,6 +337,11 @@ fun ArtifactStageScreen(
                             .glass(shape = RoundedCornerShape(percent = 50), tone = GlassTone.Paper, level = 0.7f)
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
+                    if (!showSource && owner != null) {
+                        TextButton(onClick = { showProgress = true }) {
+                            Text(stringResource(R.string.ux_artifact_mark))
+                        }
+                    }
                     if (consoleLogs.isNotEmpty()) {
                         Text(
                             text = stringResource(R.string.artifact_console_errors, consoleLogs.size),
@@ -390,6 +404,7 @@ fun ArtifactStageScreen(
                         kind = state.kind,
                         code = state.code,
                         originKey = state.sandboxKey,
+                        viewport = viewport,
                         themeTokens = themeTokens,
                         reloadKey = reloadKey,
                         onConsoleMessage = { msg ->
@@ -404,6 +419,16 @@ fun ArtifactStageScreen(
                 }
             }
         }
+
+    if (showProgress && !showSource && owner != null) {
+        ProgressDialog(
+            owner = owner,
+            store = viewModel.progress,
+            viewport = viewport,
+            onMessage = viewModel::showProgressNotice,
+            dismiss = { showProgress = false },
+        )
+    }
 
     if (showRename && state.savedId != null) {
         var draft by remember(state.title) { mutableStateOf(state.title) }
@@ -421,7 +446,7 @@ fun ArtifactStageScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.rename(draft)
+                        viewModel.rename(draft, skin)
                         showRename = false
                     },
                     enabled = draft.isNotBlank(),

@@ -33,7 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
+import com.yuguang.lumo.ui.components.TopNoticeHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -93,6 +93,8 @@ fun WorkshopScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<Artifact?>(null) }
     var deleteTarget by remember { mutableStateOf<Artifact?>(null) }
+    var showActions by remember { mutableStateOf(false) }
+    var clearMarks by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/html"),
@@ -125,11 +127,24 @@ fun WorkshopScreen(
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { TopNoticeHost(snackbar) },
         topBar = {
             GlassTopBar(
                 title = stringResource(R.string.workshop_title),
                 onBack = onBack,
+                actions = {
+                    Box {
+                        IconButton(onClick = { showActions = true }) {
+                            Icon(LumoIcons.More, contentDescription = stringResource(R.string.more_actions))
+                        }
+                        DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.ux_artifact_marks_clear_all)) },
+                                onClick = { showActions = false; clearMarks = true },
+                            )
+                        }
+                    }
+                },
             )
         },
     ) { padding ->
@@ -306,6 +321,22 @@ fun WorkshopScreen(
             }
         }
 
+    if (clearMarks) {
+        AlertDialog(
+            onDismissRequest = { clearMarks = false },
+            title = { Text(stringResource(R.string.ux_artifact_marks_clear_all)) },
+            text = { Text(stringResource(R.string.ux_artifact_marks_clear_confirm)) },
+            confirmButton = {
+                TextButton(onClick = { clearMarks = false; viewModel.clearAllMarks() }) {
+                    Text(stringResource(R.string.ux_artifact_marks_clear))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearMarks = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
     renameTarget?.let { target ->
         var draft by remember(target.id) { mutableStateOf(target.title) }
         AlertDialog(
@@ -322,7 +353,7 @@ fun WorkshopScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.rename(target.id, draft)
+                        viewModel.rename(target.id, draft, skin)
                         renameTarget = null
                     },
                     enabled = draft.isNotBlank(),
@@ -338,7 +369,12 @@ fun WorkshopScreen(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text(stringResource(R.string.artifact_delete_title)) },
-            text = { Text(stringResource(R.string.artifact_delete_body, target.title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.artifact_delete_body, target.title))
+                    Text(stringResource(R.string.ux_artifact_delete_note))
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -499,6 +535,7 @@ private fun ArtifactCard(
                         },
                     )
                     DropdownMenuItem(
+                        enabled = remember(artifact.id, artifact.kind, artifact.code) { ArtifactRules.canPin(artifact) },
                         text = { Text(stringResource(R.string.artifact_pin_shortcut)) },
                         leadingIcon = { Icon(LumoIcons.Craft, contentDescription = null) },
                         onClick = {

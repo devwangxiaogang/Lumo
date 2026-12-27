@@ -9,7 +9,6 @@ import com.yuguang.lumo.R
 import com.yuguang.lumo.data.ArtifactStageBus
 import com.yuguang.lumo.domain.ArtifactRepository
 import com.yuguang.lumo.domain.ChatRepository
-import com.yuguang.lumo.domain.artifact.Artifact
 import com.yuguang.lumo.domain.artifact.ArtifactKind
 import com.yuguang.lumo.ui.theme.Skin
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -21,6 +20,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
@@ -36,6 +38,8 @@ data class ArtifactStageUiState(
     val conversationId: Long = 0L,
     val messageId: Long = 0L,
     val savedId: Long? = null,
+    val createdAt: Long = 0L,
+    val missing: Boolean = false,
     val hasArtifact: Boolean = false,
     val sandboxKey: String = "",
     val loaded: Boolean = false,
@@ -51,6 +55,7 @@ sealed interface ArtifactStageNav {
 class ArtifactStageViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val artifactRepository: ArtifactRepository,
+    internal val progress: ArtifactProgressStore,
     private val artifactStageBus: ArtifactStageBus,
     private val chatRepository: ChatRepository,
     savedStateHandle: SavedStateHandle,
@@ -72,10 +77,10 @@ class ArtifactStageViewModel @Inject constructor(
     private val savingKeys = MutableStateFlow<Set<String>>(emptySet())
     private var pendingExport: String? = null
 
-    private val rawState = if (routeArtifactId > 0L) {
-        artifactRepository.observe(routeArtifactId).map { artifact ->
+    private fun savedState(id: Long, key: String): Flow<ArtifactStageUiState> =
+        artifactRepository.observe(id).map { artifact ->
             if (artifact == null) {
-                ArtifactStageUiState(loaded = true, hasArtifact = false)
+                ArtifactStageUiState(loaded = true, missing = true)
             } else {
                 ArtifactStageUiState(
                     title = artifact.title,
@@ -84,27 +89,33 @@ class ArtifactStageViewModel @Inject constructor(
                     conversationId = artifact.conversationId,
                     messageId = artifact.messageId,
                     savedId = artifact.id,
-                    sandboxKey = "saved-${artifact.id}",
+                    createdAt = artifact.createdAt,
+                    sandboxKey = key,
                     loaded = true,
                     hasArtifact = true,
                 )
             }
         }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val rawState = if (routeArtifactId > 0L) {
+        savedState(routeArtifactId, "saved-$routeArtifactId")
     } else {
-        artifactStageBus.current.map { draft ->
-            if (draft == null) {
-                ArtifactStageUiState(loaded = true, hasArtifact = false)
-            } else {
-                ArtifactStageUiState(
-                    title = draft.title,
-                    kind = draft.kind,
-                    code = draft.code,
-                    conversationId = draft.conversationId,
-                    messageId = draft.messageId,
-                    savedId = draft.savedId,
-                    sandboxKey = draft.sandboxKey,
-                    loaded = true,
-                    hasArtifact = true,
+        artifactStageBus.current.flatMapLatest { draft ->
+            when {
+                draft == null -> flowOf(ArtifactStageUiState(loaded = true, hasArtifact = false))
+                draft.savedId != null -> savedState(draft.savedId, draft.sandboxKey)
+                else -> flowOf(
+                    ArtifactStageUiState(
+                        title = draft.title,
+                        kind = draft.kind,
+                        code = draft.code,
+                        conversationId = draft.conversationId,
+                        messageId = draft.messageId,
+                        sandboxKey = draft.sandboxKey,
+                        loaded = true,
+                        hasArtifact = true,
+                    ),
                 )
             }
         }
@@ -118,7 +129,8 @@ class ArtifactStageViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ArtifactStageUiState())
 
     private fun stillCurrent(current: ArtifactStageUiState): Boolean =
-        routeArtifactId > 0L || artifactStageBus.current.value?.sandboxKey == current.sandboxKey
+        state.value.hasArtifact && state.value.sandboxKey == current.sandboxKey &&
+            (routeArtifactId > 0L || artifactStageBus.current.value?.sandboxKey == current.sandboxKey)
 
     fun saveToWorkshop(overrideTitle: String? = null) {
         val current = state.value
@@ -144,13 +156,14 @@ class ArtifactStageViewModel @Inject constructor(
         }
     }
 
-    fun rename(newTitle: String) {
+    fun rename(newTitle: String, skin: Skin) {
         val clean = newTitle.trim()
         val id = state.value.savedId ?: return
         if (clean.isEmpty()) return
         viewModelScope.launch {
             try {
                 artifactRepository.rename(id, clean)
+                ArtifactShortcut.refresh(context, artifactRepository, id, skin)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -166,27 +179,16 @@ class ArtifactStageViewModel @Inject constructor(
             messagesFlow.tryEmit(context.getString(R.string.artifact_shortcut_save_first))
             return
         }
-        if (!ArtifactShortcut.isSupported(context)) {
-            messagesFlow.tryEmit(context.getString(R.string.artifact_shortcut_unsupported))
-            return
+        viewModelScope.launch {
+            val message = ArtifactShortcut.request(context, artifactRepository, id, skin)
+            if (stillCurrent(current)) messagesFlow.tryEmit(context.getString(message))
         }
-        val artifact = Artifact(
-            id = id,
-            title = current.title,
-            kind = current.kind,
-            code = current.code,
-            conversationId = current.conversationId,
-            messageId = current.messageId,
-        )
-        val ok = ArtifactShortcut.pinArtifactToHomeScreen(context, artifact, skin)
-        messagesFlow.tryEmit(
-            context.getString(
-                if (ok) R.string.artifact_shortcut_requested else R.string.artifact_shortcut_unsupported,
-            ),
-        )
     }
 
-    // The document picker may outlive composition (rotation or a replaced preview).
+    fun showProgressNotice(message: Int) {
+        messagesFlow.tryEmit(context.getString(message))
+    }
+
     fun prepareExport(wrappedHtml: String) {
         pendingExport = wrappedHtml
     }

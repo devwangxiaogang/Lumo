@@ -12,12 +12,52 @@ fun List<ChatMessage>.overlayStreaming(
     content: String,
     reasoning: String,
 ): List<ChatMessage> {
-    val index = indexOfLast { it.id == messageId }
+    val index = streamingIndex(messageId)
     if (index < 0) return this
+    return applyStreaming(index, content, reasoning)
+}
+
+private fun List<ChatMessage>.streamingIndex(messageId: Long): Int {
+    if (lastOrNull()?.id == messageId) return lastIndex
+    for (index in lastIndex - 1 downTo 0) if (this[index].id == messageId) return index
+    return -1
+}
+
+private fun List<ChatMessage>.applyStreaming(index: Int, content: String, reasoning: String): List<ChatMessage> {
     val previous = this[index]
     if (previous.status != MessageStatus.STREAMING) return this
     if (previous.content == content && previous.reasoning == reasoning) return this
     return StreamingMessages(this, index, previous.copy(content = content, reasoning = reasoning))
+}
+
+internal data class StreamingText(val messageId: Long, val content: String, val reasoning: String)
+
+/** Keeps the last visible prefix only for the same pending row in this collector. */
+internal class StreamingOverlay {
+    private var last: StreamingText? = null
+
+    fun merge(snapshot: List<ChatMessage>, live: StreamingText?): List<ChatMessage> {
+        val current = live ?: last ?: return snapshot
+        val index = snapshot.streamingIndex(current.messageId)
+        if (index < 0 || snapshot[index].status != MessageStatus.STREAMING) {
+            // An explicit terminal row, disappearance or replacement always wins.
+            last = null
+            return snapshot
+        }
+        val pending = snapshot[index]
+        val prior = last?.takeIf { it.messageId == current.messageId }
+        val content = preferPrefix(pending.content, current.content, prior?.content)
+        val reasoning = preferPrefix(pending.reasoning, current.reasoning, prior?.reasoning)
+        last = if (content === current.content && reasoning === current.reasoning) current
+            else StreamingText(current.messageId, content, reasoning)
+        return snapshot.applyStreaming(index, content, reasoning)
+    }
+
+    // Only extend matching prefixes. A rewritten answer is not an earlier piece of the old one.
+    private fun preferPrefix(saved: String, live: String, prior: String?): String {
+        val best = if (saved.length > live.length && saved.startsWith(live)) saved else live
+        return if (prior != null && prior.length > best.length && prior.startsWith(best)) prior else best
+    }
 }
 
 /** Share immutable Room rows. The active answer is normally last, so no history-sized copy. */

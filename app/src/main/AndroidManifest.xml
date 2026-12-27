@@ -85,6 +85,16 @@
             </intent-filter>
         </service>
 
+        <receiver
+            android:name=".ui.review.StudyWidget"
+            android:exported="false"
+            android:label="@string/cue_widget">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/lumo_study_info" />
+        </receiver>
+
         <!-- 拍照直译临时图片 FileProvider -->
         <provider
             android:name="androidx.core.content.FileProvider"

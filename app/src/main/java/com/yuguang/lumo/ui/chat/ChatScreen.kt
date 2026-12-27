@@ -63,7 +63,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -321,7 +320,7 @@ fun ChatScreen(
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = Color.Transparent,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { com.yuguang.lumo.ui.components.TopNoticeHost(snackbar) },
         topBar = {
             val conversation = state.conversation
             val palette = LocalLumoPalette.current
@@ -1784,18 +1783,6 @@ private fun MessageBubble(
                                     onPrev = onBranchPrev,
                                     onNext = onBranchNext,
                                 )
-                            }
-                            if (canAsk) {
-                                TextButton(
-                                    onClick = { onAsk(0) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.testTag("chat_ask_" + message.id),
-                                ) { Text(stringResource(R.string.chat_ask_short)) }
-                                TextButton(
-                                    onClick = onReply,
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.testTag("chat_reply_" + message.id),
-                                ) { Text(stringResource(R.string.chat_reply_action)) }
                             }
                             IconButton(onClick = onCopy) {
                                 Icon(

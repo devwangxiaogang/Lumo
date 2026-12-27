@@ -21,16 +21,34 @@ internal class ChatPathProjection {
     private var result = ChatPath()
 
     /**
-     * Room invalidates the two queries in one transaction, but combine can still
-     * receive the new cursor before its row (or a discarded row before the fallback).
-     * Do not briefly display all sibling branches in that gap.
+     * A missing leaf can mean either a permanently invalid cursor or a new row still in transit.
+     * Consult Room only for this mismatch, never on ordinary partial text updates.
      */
+    suspend fun projectChecked(
+        all: List<ChatMessage>,
+        leafId: Long,
+        fallback: suspend (Long) -> Long?,
+    ): ChatPath {
+        if (all.isEmpty() || leafId <= 0L || containsLeaf(all, leafId)) return project(all, leafId)
+        return when (val verified = fallback(leafId)) {
+            null -> project(emptyList(), 0L)
+            0L -> result
+            else -> if (containsLeaf(all, verified)) project(all, verified) else result
+        }
+    }
+
+    /** An already consistent in-memory snapshot (also used by the UI fixture). */
     fun projectObserved(all: List<ChatMessage>, leafId: Long): ChatPath {
-        val old = source
-        if (old != null && leafId > 0L && (leaf != leafId || old.size != all.size) &&
-            all.none { it.id == leafId }
-        ) return result
-        return project(all, leafId)
+        if (all.isEmpty() || leafId <= 0L || containsLeaf(all, leafId)) return project(all, leafId)
+        // Without a DB lookup never let resolvePath's legacy linear fallback mix siblings.
+        val latest = all.maxWithOrNull(compareBy<ChatMessage>({ it.createdAt }, { it.id }))
+        return project(all, latest?.id ?: 0L)
+    }
+
+    private fun containsLeaf(all: List<ChatMessage>, leafId: Long): Boolean {
+        if (all.lastOrNull()?.id == leafId) return true
+        if (leaf == leafId && indices.isNotEmpty() && all.getOrNull(indices.last())?.id == leafId) return true
+        return all.any { it.id == leafId }
     }
 
     fun project(all: List<ChatMessage>, leafId: Long): ChatPath {

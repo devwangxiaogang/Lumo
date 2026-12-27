@@ -2,6 +2,8 @@ package com.yuguang.lumo.ui.artifact
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutManager
+import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -14,6 +16,13 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.yuguang.lumo.MainActivity
+import com.yuguang.lumo.R
+import com.yuguang.lumo.domain.ArtifactRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import com.yuguang.lumo.data.IncomingShareBus
 import com.yuguang.lumo.domain.artifact.Artifact
 import com.yuguang.lumo.ui.theme.Skin
@@ -27,30 +36,94 @@ import com.yuguang.lumo.ui.theme.Skin
  */
 object ArtifactShortcut {
 
-    fun isSupported(context: Context): Boolean =
-        ShortcutManagerCompat.isRequestPinShortcutSupported(context)
+    private val gate = Mutex()
 
-    fun pinArtifactToHomeScreen(
-        context: Context,
-        artifact: Artifact,
-        skin: Skin,
-    ): Boolean {
-        if (artifact.id <= 0L) return false
-        if (!isSupported(context)) return false
-        val intent = Intent(context, MainActivity::class.java).apply {
+    // No legacy INSTALL_SHORTCUT broadcast and no new launcher permission.
+    internal fun intent(context: Context, id: Long): Intent {
+        require(id > 0L)
+        return Intent(context, MainActivity::class.java).apply {
             action = IncomingShareBus.ACTION_OPEN_ARTIFACT
-            putExtra(IncomingShareBus.EXTRA_ARTIFACT_ID, artifact.id)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(IncomingShareBus.EXTRA_ARTIFACT_ID, id)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
-        val label = artifact.title.trim().ifBlank { artifact.kind.wire }
-        val icon = IconCompat.createWithBitmap(renderIcon(skin))
-        val shortcut = ShortcutInfoCompat.Builder(context, "lumo_artifact_${artifact.id}")
-            .setShortLabel(label.take(18))
-            .setLongLabel(label.take(40))
-            .setIcon(icon)
-            .setIntent(intent)
+    }
+
+    private fun shortcut(context: Context, item: Artifact, skin: Skin): ShortcutInfoCompat =
+        ShortcutInfoCompat.Builder(context, ArtifactRules.shortcutId(item.id))
+            .setShortLabel(ArtifactRules.label(item, 18))
+            .setLongLabel(ArtifactRules.label(item, 40))
+            .setIcon(IconCompat.createWithBitmap(renderIcon(skin)))
+            .setIntent(intent(context, item.id))
             .build()
-        return ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+
+    private fun isPinned(context: Context, id: Long): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.getSystemService(ShortcutManager::class.java)?.pinnedShortcuts
+                ?.any { it.id == ArtifactRules.shortcutId(id) } == true
+
+    /** Return a message for the request, never claim that the launcher accepted a pin. */
+    internal suspend fun request(
+        context: Context,
+        repository: ArtifactRepository,
+        id: Long,
+        skin: Skin,
+    ): Int = withContext(Dispatchers.IO) {
+        if (!gate.tryLock()) return@withContext R.string.ux_artifact_busy
+        try {
+            val item = if (id > 0) repository.get(id) else null
+            when {
+                item == null -> R.string.ux_artifact_missing
+                !ArtifactRules.canPin(item) -> R.string.ux_artifact_cannot_pin
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> R.string.artifact_shortcut_unsupported
+                isPinned(context, id) -> {
+                    ShortcutManagerCompat.updateShortcuts(context, listOf(shortcut(context, item, skin)))
+                    R.string.ux_artifact_already_pinned
+                }
+                !ShortcutManagerCompat.isRequestPinShortcutSupported(context) -> R.string.artifact_shortcut_unsupported
+                ShortcutManagerCompat.requestPinShortcut(context, shortcut(context, item, skin), null) ->
+                    R.string.artifact_shortcut_requested
+                else -> R.string.artifact_shortcut_unsupported
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            R.string.ux_artifact_pin_failed
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    /** A stale launcher icon may outlive this best-effort update. The stage always checks Room. */
+    internal suspend fun refresh(context: Context, repository: ArtifactRepository, id: Long, skin: Skin) =
+        withContext(Dispatchers.IO) {
+            gate.withLock {
+                try {
+                    if (isPinned(context, id)) {
+                        val item = repository.get(id)
+                        if (item != null) {
+                            ShortcutManagerCompat.updateShortcuts(context, listOf(shortcut(context, item, skin)))
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A locked or rate-limited launcher must not undo the local rename.
+                }
+            }
+        }
+
+    internal suspend fun disable(context: Context, id: Long) = withContext(Dispatchers.IO) {
+        gate.withLock {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && id > 0L) {
+                try {
+                    context.getSystemService(ShortcutManager::class.java)?.disableShortcuts(
+                        listOf(ArtifactRules.shortcutId(id)), context.getString(R.string.ux_artifact_missing),
+                    )
+                } catch (_: RuntimeException) {
+                    // The host still refuses to load a deleted row.
+                }
+            }
+        }
     }
 
     private fun renderIcon(skin: Skin): Bitmap {

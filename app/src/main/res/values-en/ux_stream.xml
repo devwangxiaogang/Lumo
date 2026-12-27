@@ -1,0 +1,5 @@
+<resources>
+    <string name="stream_conversation_unavailable">This chat is missing or in Trash. Restore it before sending.</string>
+    <string name="stream_branch_changed">This branch changed. Check the current chat before sending again.</string>
+    <string name="stream_save_failed">Could not save this message on the device. Nothing was sent.</string>
+</resources>

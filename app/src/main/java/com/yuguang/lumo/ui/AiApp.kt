@@ -13,6 +13,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.yuguang.lumo.ui.translate.TranslateTab
+import com.yuguang.lumo.ui.quick.QuickNoteScreen
+import com.yuguang.lumo.ui.review.StudyScreen
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -70,6 +76,8 @@ import kotlinx.coroutines.launch
 /** 会话列表、翻译、语音、某个会话，以及设置中心（含二级页）。 */
 object Routes {
     const val Conversations = "conversations"
+    const val Note = "quick-note"
+    const val Review = "review"
     const val Translate = "translate"
     const val Voice = "voice"
     const val Chat = "chat/{id}?focus={focus}"
@@ -175,6 +183,7 @@ fun AiApp(
     shellViewModel: ShellViewModel = hiltViewModel(),
 ) {
     val nav = rememberNavController()
+    var requestedTab by rememberSaveable { mutableStateOf<TranslateTab?>(null) }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     // 持续消费分享与桌面快捷方式意图（冷启动 + 热启动 onNewIntent 均有效）。
@@ -186,7 +195,18 @@ fun AiApp(
                 is ShareTarget.Translate -> nav.navigate(Routes.Translate)
                 ShareTarget.Voice -> nav.openSection(AppSection.VoiceChat)
                 is ShareTarget.Chat -> nav.navigate(Routes.chat(target.conversationId))
-                is ShareTarget.Artifact -> nav.navigate(Routes.artifact(target.artifactId))
+                ShareTarget.QuickNote -> nav.navigate(Routes.Note) { launchSingleTop = true }
+                ShareTarget.Review -> nav.navigate(Routes.Review) { launchSingleTop = true }
+                ShareTarget.Live -> {
+                    requestedTab = TranslateTab.Live
+                    nav.navigate(Routes.Translate) { launchSingleTop = true }
+                }
+                is ShareTarget.Artifact -> {
+                    val current = nav.currentBackStackEntry
+                    if (current?.destination?.route != Routes.Artifact ||
+                        current.arguments?.getLong("id") != target.artifactId
+                    ) nav.navigate(Routes.artifact(target.artifactId))
+                }
             }
         }
     }
@@ -242,6 +262,9 @@ fun AiApp(
                         selected = section,
                         dark = false,
                         onSelect = { nav.openSection(it) },
+                        onNewNote = if (section == AppSection.Chat) {
+                            { nav.navigate(Routes.Note) { launchSingleTop = true } }
+                        } else null,
                         onNewChat = {
                             shellViewModel.createNewChat { id ->
                                 nav.navigate(Routes.chat(id)) { launchSingleTop = true }
@@ -266,6 +289,15 @@ fun AiApp(
                 composable(Routes.Conversations) {
                     ConversationListScreen(
                         onOpenChat = { id -> nav.navigate(Routes.chat(id)) { launchSingleTop = true } },
+                        onOpenSavedArtifact = { nav.navigate(Routes.artifact(it)) { launchSingleTop = true } },
+                        onAppearance = { nav.navigate(Routes.Appearance) { launchSingleTop = true } },
+                        onOpenStats = { nav.navigate(Routes.UsageStats) { launchSingleTop = true } },
+                        onOpenNote = { nav.navigate(Routes.Note) { launchSingleTop = true } },
+                        onReviewCards = { nav.navigate(Routes.Review) { launchSingleTop = true } },
+                        onOpenTab = {
+                            requestedTab = it
+                            nav.navigate(Routes.Translate) { launchSingleTop = true }
+                        },
                         onOpenSearchHit = { conversationId, messageId ->
                             nav.navigate(Routes.chat(conversationId, messageId)) { launchSingleTop = true }
                         },
@@ -280,8 +312,19 @@ fun AiApp(
                         onOpenMcp = { nav.navigate(Routes.Mcp) { launchSingleTop = true } },
                     )
                 }
+                composable(Routes.Note) { QuickNoteScreen(back = { nav.popBackStack() }) }
+                composable(Routes.Review) {
+                    StudyScreen(back = { nav.popBackStack() }, translate = {
+                        requestedTab = TranslateTab.Text
+                        nav.navigate(Routes.Translate) { launchSingleTop = true }
+                    })
+                }
                 composable(Routes.Translate) {
-                    TranslateScreen(onNavigate = { section -> nav.openSection(section) })
+                    TranslateScreen(
+                        onNavigate = { section -> nav.openSection(section) },
+                        initialTab = requestedTab,
+                        onInitialTabConsumed = { requestedTab = null },
+                    )
                 }
                 composable(
                     route = Routes.Chat,

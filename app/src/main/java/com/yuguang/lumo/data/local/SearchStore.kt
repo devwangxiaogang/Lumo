@@ -45,8 +45,64 @@ data class SearchHitRow(
     val snippet: String,
 )
 
+data class LibraryHit(val area: String, val id: Long, val title: String, val detail: String)
+
 @Dao
 interface SearchDao {
+    /** Search only titles and short excerpts. Never load artifact code or entire documents into the launcher. */
+    @Query(
+        """
+        SELECT * FROM (
+            SELECT 'translation' AS area, id, substr(sourceText,1,135) AS title,
+                   substr(targetText,1,190) AS detail
+            FROM translations
+            WHERE sourceText LIKE :pattern ESCAPE '!' OR targetText LIKE :pattern ESCAPE '!'
+            ORDER BY createdAt DESC, id DESC LIMIT 4
+        )
+        UNION ALL
+        SELECT * FROM (
+            SELECT 'artifact' AS area, id, substr(title,1,135) AS title, kind AS detail
+            FROM artifacts WHERE title LIKE :pattern ESCAPE '!'
+            ORDER BY pinned DESC, updatedAt DESC, id DESC LIMIT 4
+        )
+        UNION ALL
+        SELECT * FROM (
+            SELECT 'memory' AS area, id, substr(content,1,135) AS title, substr(tags,1,100) AS detail
+            FROM memories WHERE enabled = 1 AND (content LIKE :pattern ESCAPE '!' OR tags LIKE :pattern ESCAPE '!')
+            ORDER BY createdAt DESC, id DESC LIMIT 4
+        )
+        UNION ALL
+        SELECT * FROM (
+            SELECT 'knowledge' AS area, d.id AS id, substr(d.title,1,135) AS title,
+                COALESCE((SELECT substr(c.content,1,190) FROM knowledge_chunks c
+                          WHERE c.docId = d.id AND c.content LIKE :pattern ESCAPE '!'
+                          ORDER BY c.chunkIndex LIMIT 1), '') AS detail
+            FROM knowledge_docs d WHERE d.enabled = 1 AND
+                (d.title LIKE :pattern ESCAPE '!' OR EXISTS (
+                    SELECT 1 FROM knowledge_chunks k WHERE k.docId = d.id AND k.content LIKE :pattern ESCAPE '!'
+                ))
+            ORDER BY d.createdAt DESC, d.id DESC LIMIT 4
+        )
+        """,
+    )
+    fun searchLibrary(pattern: String): Flow<List<LibraryHit>>
+
+    @Query("SELECT * FROM translations WHERE id=:id LIMIT 1")
+    fun observeTranslation(id: Long): Flow<TranslationEntity?>
+
+    // Keep a stable id for a repeated phrase. Meetings, images and long paragraphs are excluded.
+    @Query(
+        """
+        SELECT MIN(id) FROM translations
+        WHERE kind = 'TEXT' AND length(trim(sourceText)) BETWEEN 1 AND 180
+            AND length(trim(targetText)) BETWEEN 1 AND 360
+        GROUP BY sourceLang, targetLang, sourceText, targetText
+        ORDER BY MAX(createdAt) DESC, MIN(id) DESC
+        """,
+    )
+    suspend fun reviewIds(): List<Long>
+
+
     /**
      * 两种检索方式共用一条 RawQuery：含中日韩文字时按 LIKE 子串匹配，
      * 纯拉丁查询走 FTS 的 MATCH + snippet 高亮。

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="home_feature_hub">探索更多能力</string>
-    <string name="home_feature_hub_summary">造物阁 · 圆桌 · 星图 · 知识库 · MCP</string>
+    <string name="home_feature_hub_summary">闪念 · 复习卡片 · 造物阁 · 圆桌等</string>
     <string name="home_tools_expanded">已展开</string>
     <string name="home_tools_collapsed">已收起</string>
     <string name="home_searching">正在查找消息…</string>

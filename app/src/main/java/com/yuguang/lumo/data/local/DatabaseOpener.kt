@@ -56,8 +56,28 @@ object DatabaseOpener {
         .databaseBuilder(context, AppDatabase::class.java, DB_NAME)
         .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
         .addCallback(recoverInterruptedCouncil(context))
+        .addCallback(recoverInterruptedReplies(context))
         // 显式不给破坏性兜底：迁移缺失就交给上面的 catch，旧文件一定留住。
         .build()
+
+    /** Complete recovery before any caller can create a new turn on this Room instance. */
+    internal fun recoverInterruptedReplies(context: Context): RoomDatabase.Callback =
+        object : RoomDatabase.Callback() {
+            private val firstOpen = java.util.concurrent.atomic.AtomicBoolean(true)
+
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                if (!firstOpen.compareAndSet(true, false)) return
+                try {
+                    db.execSQL(
+                        "UPDATE messages SET status = 'FAILED', error = ? WHERE status = 'STREAMING'",
+                        arrayOf(context.getString(R.string.generation_interrupted)),
+                    )
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    // A transient cleanup write failure alone must not quarantine a healthy database.
+                    Log.w(TAG, "Could not settle interrupted replies on first open")
+                }
+            }
+        }
 
     internal fun recoverInterruptedCouncil(context: Context): RoomDatabase.Callback =
         object : RoomDatabase.Callback() {

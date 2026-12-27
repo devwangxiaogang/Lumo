@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -81,6 +82,8 @@ class QuickOverlayActivity : ComponentActivity() {
     @Inject
     lateinit var uiPreferences: UiPreferences
 
+    private val note: QuickNoteViewModel by viewModels()
+
     private fun mainIntent(action: String? = null): Intent =
         Intent(this, MainActivity::class.java).apply {
             if (action != null) setAction(action)
@@ -105,6 +108,18 @@ class QuickOverlayActivity : ComponentActivity() {
             AiTheme(darkTheme = dark, skin = skin) {
                 val vm: QuickOverlayViewModel = hiltViewModel()
                 val state = vm.state
+                val writing = androidx.compose.runtime.saveable.rememberSaveable {
+                    androidx.compose.runtime.mutableStateOf(false)
+                }
+                if (writing.value) {
+                    QuickNoteScreen(vm = note, back = {
+                        if (note.saved != 0) finish() else {
+                            note.resetDraft()
+                            writing.value = false
+                        }
+                    })
+                    return@AiTheme
+                }
                 BackHandler(enabled = state.promoting) { /* finishing the local transaction */ }
                 val palette = LocalLumoPalette.current
                 val context = LocalContext.current
@@ -117,6 +132,10 @@ class QuickOverlayActivity : ComponentActivity() {
                     finish()
                 }
                 val copiedLabel = stringResource(R.string.quick_overlay_copied)
+                val selected = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+                selected.value?.let { source ->
+                    com.yuguang.lumo.ui.assist.ReplyAssistantDialog(source = source, onDismiss = { selected.value = null })
+                }
 
                 Box(
                     modifier = Modifier
@@ -174,6 +193,25 @@ class QuickOverlayActivity : ComponentActivity() {
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            GlassChip(text = stringResource(R.string.chat_reply_action), selected = false, onClick = {
+                                if (!state.promoting && !state.running) {
+                                    if (state.query.isNotBlank()) selected.value = state.query
+                                    else Toast.makeText(context, R.string.enter_message, Toast.LENGTH_SHORT).show()
+                                }
+                            })
+                            GlassChip(text = stringResource(R.string.sp_note), selected = false, onClick = {
+                                if (!state.promoting && !state.running) {
+                                    if (state.query.isBlank()) {
+                                        startActivity(mainIntent(IncomingShareBus.ACTION_NOTE))
+                                        finish()
+                                    } else {
+                                        // Keep draft text inside this activity, out of intents and saved navigation arguments.
+                                        note.resetDraft()
+                                        note.text = state.query
+                                        writing.value = true
+                                    }
+                                }
+                            })
                             GlassChip(text = stringResource(R.string.quick_overlay_chat), selected = false, onClick = {
                                 if (!state.promoting) {
                                     startActivity(mainIntent())

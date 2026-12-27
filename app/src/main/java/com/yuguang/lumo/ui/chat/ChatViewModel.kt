@@ -209,7 +209,11 @@ class ChatViewModel @Inject constructor(
     private val timeline = flow {
         val projection = ChatPathProjection()
         combine(conversationFlow, repository.observeMessages(conversationId)) { conversation, all ->
-            conversation to projection.projectObserved(all, conversation?.leafMessageId ?: 0L)
+            val path = if (conversation == null) projection.project(emptyList(), 0L)
+            else projection.projectChecked(all, conversation.leafMessageId) { cursor ->
+                repository.missingLeafFallback(conversationId, cursor)
+            }
+            conversation to path
         }.collect { emit(it) }
     }.flowOn(Dispatchers.Default).shareIn(
         viewModelScope,
@@ -855,8 +859,14 @@ class ChatViewModel @Inject constructor(
             if (reason == null) {
                 if (editDraft.value === active) editDraft.value = null
                 sentFlow.tryEmit(Unit)
-            } else if (editDraft.value === active) {
+            } else if (editDraft.value === active && active.source.isCurrent()) {
                 editDraft.value = current.copy(failure = reason)
+            } else if (settingsRepository.observeGateway().value.revision == active.source.revision) {
+                // If a missing source closed the editor, do not lose the error or replace a newer draft.
+                if (active.text != active.source.content && pendingImages.value.isEmpty() && !drawMode.value) {
+                    input.compareAndSet("", active.text)
+                }
+                errorsFlow.emit(reason)
             }
         }
     }

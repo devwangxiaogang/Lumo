@@ -33,7 +33,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -122,7 +121,7 @@ fun ProviderSettingsScreen(
     SettingPageScaffold(
         title = stringResource(provider.nameRes),
         onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { com.yuguang.lumo.ui.components.TopNoticeHost(snackbar) },
     ) { padding ->
         if (config == null) {
             Box(
@@ -456,7 +455,7 @@ fun VoicePrefsScreen(    onBack: () -> Unit,
     SettingPageScaffold(
         title = stringResource(R.string.settings_section_voice),
         onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { com.yuguang.lumo.ui.components.TopNoticeHost(snackbar) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -1184,7 +1183,7 @@ fun DataSettingsScreen(
     SettingPageScaffold(
         title = stringResource(R.string.settings_section_data),
         onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { com.yuguang.lumo.ui.components.TopNoticeHost(snackbar) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -1397,7 +1396,7 @@ fun MemoryScreen(
     SettingPageScaffold(
         title = stringResource(R.string.memory_title),
         onBack = onBack,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { com.yuguang.lumo.ui.components.TopNoticeHost(snackbar) },
     ) { padding ->
         Column(
             modifier = Modifier

@@ -18,6 +18,7 @@ import com.yuguang.lumo.ui.chat.pressedSourceOffset
 import com.yuguang.lumo.ui.chat.readingPassages
 import com.yuguang.lumo.ui.chat.tailChanged
 import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -124,18 +125,32 @@ class ChatReadingTest {
         assertEquals(1, projection.project(rows, 3).branches.getValue(3).index)
     }
 
-    @Test fun observeNewLeafBeforeItsRowNeverFlashesOtherBranches() {
+    @Test fun observeNewLeafBeforeItsRowNeverFlashesOtherBranches() = runBlocking<Unit> {
         val projection = ChatPathProjection()
         val old = listOf(row(1).copy(role = Role.USER), row(2, 1), row(3, 1, "hidden"))
         val initial = projection.projectObserved(old, 2)
         assertEquals(listOf(1L, 2L), initial.messages.map { it.id })
-        assertSame(initial, projection.projectObserved(old, 5))
+        assertSame(initial, projection.projectChecked(old, 5) { 0L })
         val pending = old + row(4, 2).copy(role = Role.USER) +
             row(5, 4, "").copy(status = MessageStatus.STREAMING)
         val showing = projection.projectObserved(pending, 5)
         assertEquals(listOf(1L, 2L, 4L, 5L), showing.messages.map { it.id })
-        assertSame(showing, projection.projectObserved(pending.dropLast(1), 5))
+        assertSame(showing, projection.projectChecked(pending.dropLast(1), 5) { 0L })
         assertEquals(listOf(1L, 2L, 4L), projection.projectObserved(pending.dropLast(1), 4).messages.map { it.id })
+    }
+
+    @Test fun danglingLeafRecoversWithoutFreezingOrExposingSiblings() = runBlocking<Unit> {
+        val rows = listOf(row(1), row(2, 1), row(3, 1))
+        val projection = ChatPathProjection()
+        val first = projection.projectChecked(rows, 2) { error("No query needed for an existing cursor") }
+        assertSame(first, projection.projectChecked(rows, 6) { 0L })
+        val visible = projection.projectChecked(rows, 6) { 3L }
+        assertEquals(listOf(1L, 3L), visible.messages.map { it.id })
+        val fresh = rows.dropLast(1) + row(3, 1, "updated")
+        assertEquals("updated", projection.projectChecked(fresh, 6) { 3L }.messages.last().content)
+        assertTrue(projection.projectChecked(emptyList(), 6) { error("Empty rows clear immediately") }.messages.isEmpty())
+        assertTrue(projection.projectChecked(rows, 6) { null }.messages.isEmpty())
+        assertEquals(listOf(1L, 3L), projection.projectObserved(rows.reversed(), 6).messages.map { it.id })
     }
 
     @Test fun activeReplyCanStreamBeforeItsFinalDatabaseWrite() {

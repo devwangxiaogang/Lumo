@@ -1,0 +1,5 @@
+<resources>
+    <string name="stream_conversation_unavailable">对话已移到最近删除或已不存在。请先恢复后再发送。</string>
+    <string name="stream_branch_changed">当前分支已变化，请核对对话后再发送。</string>
+    <string name="stream_save_failed">消息未能保存到本机，本次没有发送。</string>
+</resources>

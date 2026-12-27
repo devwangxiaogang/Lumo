@@ -1,0 +1,26 @@
+<resources>
+    <string name="ux_artifact_missing">This item was deleted or could not be found.</string>
+    <string name="ux_artifact_cannot_pin">Save an item that can be previewed offline first.</string>
+    <string name="ux_artifact_already_pinned">A shortcut for this item is already on your home screen.</string>
+    <string name="ux_artifact_pin_failed">Cannot request a shortcut. Unlock the phone and check launcher settings.</string>
+    <string name="ux_artifact_busy">A shortcut request is already in progress.</string>
+    <string name="ux_artifact_mark">My progress</string>
+    <string name="ux_artifact_mark_saved">Saved on this device only.</string>
+    <string name="ux_artifact_mark_cleared">Local progress cleared.</string>
+    <string name="ux_artifact_mark_help">Only the page position and your note are saved. Page inputs and game state are not collected.</string>
+    <string name="ux_artifact_mark_goto">Go to mark</string>
+    <string name="ux_artifact_mark_save">Save position</string>
+    <string name="ux_artifact_mark_note">Note (optional)</string>
+    <string name="ux_artifact_mark_clear">Clear mark</string>
+    <string name="ux_artifact_marks_clear_all">Clear all local progress</string>
+    <string name="ux_artifact_marks_clear_confirm">Remove all Workshop position markers and notes. Items and chats stay. This cannot be undone.</string>
+    <string name="ux_artifact_marks_clear">Clear</string>
+    <string name="ux_artifact_mark_full">You can keep up to 64 marks. Clear unused marks first.</string>
+    <string name="ux_artifact_mark_error">Could not read or write this mark. Retry or clear the mark and save again.</string>
+    <string name="ux_artifact_mark_invalid">This mark is no longer valid. Clear it to save a new one.</string>
+    <string name="ux_artifact_delete_note">Its local progress will be cleared and existing home screen links will stop working.</string>
+    <string name="ux_artifact_storage_prompt">Use self-contained offline HTML. Keep stats and undo state in memory for this session only. Do not rely on localStorage, IndexedDB, network resources or device permissions.</string>
+    <string name="ux_artifact_progress_note_hint">For example, a number to check next</string>
+    <string name="ux_artifact_mark_load">Loading local progress…</string>
+    <string name="ux_artifact_mark_scroll_top">Marks use the full page. Scrollable areas inside the page may not restore.</string>
+</resources>

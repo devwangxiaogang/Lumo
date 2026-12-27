@@ -13,7 +13,7 @@ class AiApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // 上一次进程可能停在流式生成中，先把残留状态收尾。
+        // 只调度后台预热。上一进程残留的任务在数据库首次打开时收尾。
         startup.run()
     }
 }

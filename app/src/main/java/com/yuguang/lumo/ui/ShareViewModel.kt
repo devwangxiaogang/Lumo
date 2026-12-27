@@ -19,6 +19,9 @@ sealed interface ShareTarget {
     data object Translate : ShareTarget
 
     data object Voice : ShareTarget
+    data object QuickNote : ShareTarget
+    data object Review : ShareTarget
+    data object Live : ShareTarget
 
     data class Chat(val conversationId: Long) : ShareTarget
 
@@ -48,6 +51,9 @@ class ShareViewModel @Inject constructor(
             when (incoming) {
                 is IncomingShare.Translate -> onTarget(ShareTarget.Translate)
                 IncomingShare.OpenTranslate -> onTarget(ShareTarget.Translate)
+                IncomingShare.QuickNote -> onTarget(ShareTarget.QuickNote)
+                IncomingShare.Review -> onTarget(ShareTarget.Review)
+                IncomingShare.OpenLive -> onTarget(ShareTarget.Live)
                 IncomingShare.OpenVoice -> onTarget(ShareTarget.Voice)
                 is IncomingShare.OpenChat -> onTarget(ShareTarget.Chat(incoming.conversationId))
                 is IncomingShare.OpenArtifact -> onTarget(ShareTarget.Artifact(incoming.artifactId))

@@ -67,12 +67,13 @@ internal data class ReplySeed(
     val model: String?,
     val identity: Long,
     val gateway: Long,
+    val initialIntent: String = "",
 )
 
 /** Lives only with the navigation entry. No message text or draft enters a saved-state Bundle. */
 internal class ReplySession(val seed: ReplySeed, zh: Boolean) {
     val original = mutableStateOf(seed.source.trim())
-    val intent = mutableStateOf("")
+    val intent = mutableStateOf(seed.initialIntent.take(600))
     val language = mutableStateOf(seed.language?.takeIf { it.isNotBlank() } ?: ReplyRules.language(seed.source, zh))
     val tone = mutableIntStateOf(0)
     val draft = mutableStateOf<ReviewedReply?>(null)
@@ -99,10 +100,11 @@ fun ReplyAssistantDialog(
     provider: ProviderId? = null,
     model: String? = null,
     onInsertDraft: ((String) -> Unit)? = null,
+    initialIntent: String = "",
 ) {
     val services = hiltViewModel<ReplyServices>()
-    key(source, provider, model, targetLanguage) {
-        ReplyEditor(source, onDismiss, targetLanguage, provider, model, onInsertDraft, services)
+    key(source, provider, model, targetLanguage, initialIntent) {
+        ReplyEditor(source, onDismiss, targetLanguage, provider, model, onInsertDraft, services, initialIntent)
     }
 }
 
@@ -116,6 +118,7 @@ internal fun ReplyEditor(
     model: String?,
     onInsertDraft: ((String) -> Unit)?,
     owner: ReplyServices,
+    initialIntent: String = "",
 ) {
     val service = owner.text
     val context = LocalContext.current
@@ -138,7 +141,7 @@ internal fun ReplyEditor(
     val scroll = rememberScrollState()
     val tones = listOf(R.string.assist_natural, R.string.assist_brief, R.string.assist_formal)
     val session = remember(owner) {
-        owner.enter(ReplySeed(source, languageHint, provider, model, openingSession, openingRevision), zh)
+        owner.enter(ReplySeed(source, languageHint, provider, model, openingSession, openingRevision, initialIntent), zh)
     }
     val activity = remember(context) {
         generateSequence(context) { current ->

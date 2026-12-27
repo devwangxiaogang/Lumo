@@ -267,6 +267,9 @@ fun VoiceChatScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showRoles by remember { mutableStateOf(false) }
     var reviewHidden by rememberSaveable { mutableStateOf(false) }
+    var notesOpen by remember { mutableStateOf(false) }
+    var autoConfirm by remember { mutableStateOf(false) }
+    val automatic = viewModel.handsFree
     val reviewing = !state.connected && !state.connecting && !reviewHidden && state.turns.isNotEmpty()
     val replySource = if (reviewing) viewModel.replySource(gatewayRevision) else null
     var confirmRedial by remember { mutableStateOf(false) }
@@ -294,6 +297,7 @@ fun VoiceChatScreen(
         else localError = needCameraText
     }
     val toggleEye: () -> Unit = {
+        viewModel.stopHandsFree()
         if (state.visionEyeEnabled) {
             viewModel.toggleVisionEye(false)
         } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -325,11 +329,14 @@ fun VoiceChatScreen(
     }
     DisposableEffect(speech) {
         onDispose {
+            viewModel.stopHandsFree()
             viewModel.cancelHold()
             speech.destroy()
         }
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+        autoConfirm = false
+        viewModel.stopHandsFree()
         when (heldStaged) {
             false -> viewModel.cancelHold()
             true -> {
@@ -344,6 +351,7 @@ fun VoiceChatScreen(
         if (!state.connected) localError = null
         if (gatewayMicBlocked || !state.connected || heldStaged != null) {
             speech.destroy()
+            viewModel.stopHandsFree()
             if (heldStaged == false) viewModel.cancelHold()
             voicePhase = VoicePhase.Idle
             heldStaged = null
@@ -355,6 +363,7 @@ fun VoiceChatScreen(
     val canSubmitText = state.connected && !state.holding && voicePhase == VoicePhase.Idle && input.isNotBlank()
     BackHandler {
         when {
+            automatic -> viewModel.stopHandsFree()
             showTextInput -> showTextInput = false
             state.connected || state.connecting -> viewModel.hangUp()
             reviewing -> { viewModel.dismissReply(); reviewHidden = true }
@@ -393,9 +402,9 @@ fun VoiceChatScreen(
         ) {
             CompactCallHeader(
                 state = state, phase = voicePhase, palette = palette, active = speakingNow, level = level,
-                reviewing = reviewing, toggleCamera = toggleEye, settings = { showSettings = true },
+                reviewing = reviewing, toggleCamera = toggleEye, settings = { viewModel.stopHandsFree(); showSettings = true },
                 save = { viewModel.saveTranscriptNow(openChat = false) },
-                interrupt = { viewModel.interruptAnswer() },
+                interrupt = { viewModel.stopHandsFree(); viewModel.interruptAnswer() },
                 openSaved = { viewModel.dismissReply(); state.savedConversationId?.let(onOpenChat) },
                 dismissReview = { reviewHidden = true; viewModel.clearSavedBanner() },
                 hangUp = viewModel::hangUp,
@@ -500,7 +509,7 @@ fun VoiceChatScreen(
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             VoiceWelcome(
                                 state = state, phase = voicePhase, palette = palette, largeText = largeText, level = level,
-                                openRoles = { showRoles = true }, settings = { showSettings = true },
+                                openRoles = { viewModel.stopHandsFree(); showRoles = true }, settings = { viewModel.stopHandsFree(); showSettings = true },
                             )
                         }
                         if (error != null) {
@@ -519,11 +528,32 @@ fun VoiceChatScreen(
                 }
             }
             if (reviewing) {
-                Text(
-                    stringResource(R.string.voice_review_reply_hint), color = palette.textDim,
-                    fontSize = 13.sp, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.voice_review_reply_hint), color = palette.textDim,
+                        fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { notesOpen = true }) {
+                        Icon(LumoIcons.MindMap, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(stringResource(R.string.sp_session))
+                    }
+                }
+            }
+            if (state.connected && !state.fallback && !state.visionEyeEnabled && !gatewayMicBlocked && !showTextInput) {
+                if (automatic) {
+                    Text(stringResource(if (state.holding && state.micReady) R.string.sp_handsfree_on
+                        else R.string.sp_handsfree_wait), color = palette.accentDeep,
+                        style = MaterialTheme.typography.labelLarge, modifier = Modifier.align(Alignment.CenterHorizontally))
+                } else {
+                    TextButton(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED) autoConfirm = true
+                            else permission.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        enabled = !state.holding && !state.canInterrupt && voicePhase == VoicePhase.Idle,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 42.dp),
+                    ) { Text(stringResource(R.string.sp_handsfree)) }
+                }
             }
             if (showTextInput) {
                 Spacer(Modifier.height(8.dp))
@@ -577,7 +607,7 @@ fun VoiceChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
-                    onClick = { showTextInput = !showTextInput },
+                    onClick = { viewModel.stopHandsFree(); showTextInput = !showTextInput },
                     enabled = !state.holding && voicePhase != VoicePhase.Listening,
                     modifier = Modifier.size(48.dp).background(palette.card, CircleShape),
                 ) {
@@ -587,7 +617,16 @@ fun VoiceChatScreen(
                         tint = palette.text,
                     )
                 }
-                CallButton(
+                if (automatic) {
+                    androidx.compose.material3.Button(
+                        onClick = viewModel::stopHandsFree,
+                        modifier = Modifier.weight(1f).heightIn(min = 54.dp),
+                    ) {
+                        Icon(LumoIcons.Stop, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.sp_handsfree_stop))
+                    }
+                } else CallButton(
                     modifier = Modifier.weight(1f),
                     connected = state.connected,
                     connecting = state.connecting,
@@ -657,6 +696,34 @@ fun VoiceChatScreen(
         }
     }
 
+    if (reviewing && notesOpen) {
+        val mine = stringResource(R.string.sp_speaker_me)
+        val bot = stringResource(R.string.app_name)
+        val transcript = remember(state.turns, state.interruptedTurns, mine, bot) {
+            state.turns.mapIndexedNotNull { index, turn ->
+                if (index in state.interruptedTurns || turn.second.isBlank() ||
+                    turn.first !in listOf(Role.USER, Role.ASSISTANT)) null
+                else (if (turn.first == Role.USER) mine else bot) + " · " + turn.second.trim()
+            }.joinToString("\n")
+        }
+        com.yuguang.lumo.ui.meeting.MeetingNotesDialog(transcript, onDismiss = { notesOpen = false })
+    }
+    if (autoConfirm && state.connected && !state.fallback && !state.visionEyeEnabled && !gatewayMicBlocked) {
+        AlertDialog(
+            onDismissRequest = { autoConfirm = false },
+            title = { Text(stringResource(R.string.sp_handsfree)) },
+            text = { Text(stringResource(R.string.sp_handsfree_intro)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    autoConfirm = false
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED) viewModel.enableHandsFree()
+                    else localError = needMicText
+                }) { Text(stringResource(R.string.sp_handsfree_confirm)) }
+            },
+            dismissButton = { TextButton(onClick = { autoConfirm = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     replySource?.let { selected ->
         ReplyAssistantDialog(source = selected, onDismiss = viewModel::dismissReply)
     }

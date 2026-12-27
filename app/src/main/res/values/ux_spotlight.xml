@@ -1,0 +1,27 @@
+<resources>
+    <string name="sp_search">搜消息、译文、作品或功能</string>
+    <string name="sp_actions">常用功能</string>
+    <string name="sp_functions">打开功能</string>
+    <string name="sp_hits">本机结果</string>
+    <string name="sp_trans">译文</string>
+    <string name="sp_creation">作品</string>
+    <string name="sp_memory">记忆</string>
+    <string name="sp_knowledge">知识</string>
+    <string name="sp_local_hint">下拉或点放大镜搜索。不会上传搜索词。</string>
+    <string name="sp_recall">复习卡片</string>
+    <string name="sp_note">闪念</string>
+    <string name="sp_pin">整理对话</string>
+    <string name="sp_unavailable">这条记录已移除</string>
+    <string name="sp_query_empty">未找到匹配内容，换个关键词试试。</string>
+    <string name="sp_toast_dismiss">关闭提示</string>
+    <string name="sp_quick_original">原话</string>
+    <string name="sp_quick_translation">译文</string>
+    <string name="sp_session">本次要点</string>
+    <string name="sp_handsfree">免提畅聊</string>
+    <string name="sp_handsfree_stop">停止免提</string>
+    <string name="sp_handsfree_intro">免提期间，应用会在前台打开麦克风。说完停顿后自动提交，回答播完再开始听。长时间无声、离开页面或异常时停止。语音会按当前服务计费。</string>
+    <string name="sp_handsfree_confirm">开启免提</string>
+    <string name="sp_handsfree_wait">免提已开 · 等待回答</string>
+    <string name="sp_handsfree_on">免提收音中 · 停顿后提交</string>
+    <string name="sp_speaker_me">我</string>
+</resources>

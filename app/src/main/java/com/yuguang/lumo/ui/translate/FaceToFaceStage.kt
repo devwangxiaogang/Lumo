@@ -11,6 +11,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -97,9 +104,12 @@ fun FaceToFaceStage(
     onSpeak: (String) -> Unit,
     onCopy: (String) -> Unit,
     onClear: () -> Unit,
+    upperFlipped: Boolean,
+    largeText: Boolean,
+    onFlip: () -> Unit,
+    onTextSize: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = LocalLumoPalette.current
     val running = state.facePhase == LivePhase.Listening || state.facePhase == LivePhase.Connecting
     val freeTier = state.tier == SpeechTier.FREE
     val pending = state.facePending
@@ -122,87 +132,80 @@ fun FaceToFaceStage(
     var showEngine by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        FaceHeader(
-            from = state.faceFrom,
-            to = state.faceTo,
-            locked = state.faceLocked,
-            running = running,
-            freeTier = freeTier,
-            voiceLabel = stringResource(state.liveVoice.labelRes),
-            phase = state.facePhase,
-            hint = if (freeTier) stringResource(R.string.face_engine_hint_free) else null,
-            onOpenEngine = { showEngine = true },
-            onSwap = onSwap,
-            onToggleLock = onToggleLock,
-        )
+    // Cards are addressed to the reader, not the speaker: my translation faces the
+    // person across the table; their translation always faces me.
+    val upper: @Composable (Modifier) -> Unit = { slot ->
         FaceCard(
-            title = stringResource(R.string.face_other),
-            turn = otherPending ?: otherTurn,
-            placeholder = stringResource(R.string.face_other_hint),
-            freeTier = freeTier,
-            onSpeak = speak,
-            onCopy = copy,
-            modifier = Modifier.weight(1f),
-        )
-        ControlBar(
-            running = running,
-            phase = state.facePhase,
-            turnCount = turns.size,
-            onToggleRun = { if (running) onStop() else onStart() },
-            onOpenHistory = { showHistory = true },
-        )
-        FaceCard(
-            title = stringResource(R.string.face_me),
+            title = stringResource(R.string.meeting_face_guest),
             turn = myPending ?: myTurn,
-            placeholder = stringResource(R.string.face_me_hint),
+            placeholder = stringResource(R.string.meeting_face_guest_hint),
             freeTier = freeTier,
+            running = running,
+            large = largeText,
             onSpeak = speak,
             onCopy = copy,
-            modifier = Modifier.weight(1f),
+            modifier = slot.testTag("faceGuest").rotate(if (upperFlipped) 180f else 0f),
         )
-        if (turns.isNotEmpty()) {
-            // 摘要从「只读一行字」变成入口：点开能看到本次全部句子，并可朗读/复制。
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .glass(shape = RoundedCornerShape(999.dp), level = 0.9f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(role = SemanticsRole.Button) { showHistory = true }
-                    .padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    stringResource(R.string.face_summary, turns.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "·",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    stringResource(R.string.face_open_history),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.cinnabar,
-                )
-                Icon(
-                    LumoIcons.ChevronRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = palette.cinnabar,
-                )
-            }
-        }
-        Spacer(Modifier.height(2.dp))
     }
+    val lower: @Composable (Modifier) -> Unit = { slot ->
+        FaceCard(
+            title = stringResource(R.string.meeting_face_local),
+            turn = otherPending ?: otherTurn,
+            placeholder = stringResource(R.string.meeting_face_local_hint),
+            freeTier = freeTier,
+            running = running,
+            large = largeText,
+            onSpeak = speak,
+            onCopy = copy,
+            modifier = slot.testTag("faceOwner"),
+        )
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+        val compact = maxHeight < 396.dp
+        val showHint = freeTier && maxHeight >= 490.dp
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!compact) {
+                FaceHeader(
+                    from = state.faceFrom,
+                    to = state.faceTo,
+                    locked = state.faceLocked,
+                    running = running,
+                    freeTier = freeTier,
+                    voiceLabel = stringResource(state.liveVoice.labelRes),
+                    phase = state.facePhase,
+                    hint = if (showHint) stringResource(R.string.face_engine_hint_free) else null,
+                    onOpenEngine = { showEngine = true },
+                    onSwap = onSwap,
+                    onToggleLock = onToggleLock,
+                )
+                upper(Modifier.weight(1f))
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    upper(Modifier.weight(1f).fillMaxHeight())
+                    lower(Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+            ControlBar(
+                running = running,
+                phase = state.facePhase,
+                turnCount = turns.size,
+                onToggleRun = { if (running) onStop() else onStart() },
+                onOpenHistory = { if (!running) showHistory = true },
+                compact = compact,
+                upperFlipped = upperFlipped,
+                largeText = largeText,
+                onTextSize = onTextSize,
+                onFlip = onFlip,
+                onSwap = onSwap,
+            )
+            if (!compact) lower(Modifier.weight(1f))
+        }
+    }
+
     if (showEngine) {
         EngineSheet(
             freeTier = freeTier,
@@ -215,6 +218,7 @@ fun FaceToFaceStage(
     if (showHistory) {
         FaceHistorySheet(
             turns = turns,
+            running = running,
             onSpeak = speak,
             onCopy = copy,
             onClear = {
@@ -266,7 +270,7 @@ private fun FaceHeader(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable(role = SemanticsRole.Button, onClick = onOpenEngine)
+                    .clickable(enabled = !running, role = SemanticsRole.Button, onClick = onOpenEngine)
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -356,6 +360,12 @@ private fun ControlBar(
     turnCount: Int,
     onToggleRun: () -> Unit,
     onOpenHistory: () -> Unit,
+    compact: Boolean,
+    upperFlipped: Boolean,
+    largeText: Boolean,
+    onTextSize: () -> Unit,
+    onFlip: () -> Unit,
+    onSwap: () -> Unit,
 ) {
     val palette = LocalLumoPalette.current
     Column(
@@ -367,29 +377,49 @@ private fun ControlBar(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = onOpenHistory,
-                    enabled = turnCount > 0,
-                    modifier = Modifier.size(40.dp),
+                    enabled = !running && turnCount > 0,
+                    modifier = Modifier.testTag("faceHistory"),
                 ) {
-                    Icon(
-                        LumoIcons.Doc,
-                        contentDescription = stringResource(R.string.face_history_title),
-                        modifier = Modifier.size(20.dp),
-                        tint = if (turnCount > 0) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                        },
-                    )
+                    Icon(LumoIcons.Doc, contentDescription = stringResource(R.string.face_history_title))
+                }
+                if (compact) {
+                    IconButton(onClick = onSwap, enabled = !running) {
+                        Icon(LumoIcons.Swap, contentDescription = stringResource(R.string.face_swap))
+                    }
+                } else if (turnCount > 0 && !running) {
+                    TextButton(onClick = onOpenHistory) {
+                        Text(stringResource(R.string.face_summary, turnCount), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             SealMicButton(running = running, onClick = onToggleRun)
-            Box(modifier = Modifier.weight(1f))
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                val flipLabel = stringResource(if (upperFlipped) R.string.meeting_face_unflip else R.string.meeting_face_flip)
+                val sizeLabel = stringResource(if (largeText) R.string.meeting_face_normal else R.string.meeting_face_large)
+                IconButton(
+                    onClick = onFlip,
+                    modifier = Modifier.testTag("faceFlip").semantics {
+                        selected = upperFlipped
+                        contentDescription = flipLabel
+                    },
+                ) {
+                    Text("180°", color = if (upperFlipped) palette.cinnabar else MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+                IconButton(
+                    onClick = onTextSize,
+                    modifier = Modifier.testTag("faceTextSize").semantics {
+                        selected = largeText
+                        contentDescription = sizeLabel
+                    },
+                ) { Text(if (largeText) "A−" else "A+", fontWeight = FontWeight.Bold) }
+            }
         }
         // 状态小字不直接压画心：垫一层 0.9f 的玻璃药丸（浅色 level-0 只有 4.46:1，不达标）
-        Text(
+        if (!compact) Text(
             when (phase) {
                 LivePhase.Listening -> stringResource(R.string.face_listening)
                 LivePhase.Connecting -> stringResource(R.string.face_connecting)
@@ -465,6 +495,8 @@ private fun FaceCard(
     turn: FaceTurn?,
     placeholder: String,
     freeTier: Boolean,
+    running: Boolean,
+    large: Boolean,
     onSpeak: (String) -> Unit,
     onCopy: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -472,18 +504,22 @@ private fun FaceCard(
     val palette = LocalLumoPalette.current
     val shape = RoundedCornerShape(18.dp)
     val active = turn?.pending == true
+    val innerScroll = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(turn?.createdAt) { innerScroll.scrollTo(0) }
     val borderColor = if (active) palette.cinnabar.copy(alpha = 0.55f) else palette.glassBorder
     Column(
         modifier = modifier
             .fillMaxWidth()
             .glass(shape = shape, level = 0.9f)
             .border(if (active) 1.5.dp else 1.dp, borderColor, shape)
-            .padding(14.dp),
+            .verticalScroll(innerScroll)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
                 color = if (active) palette.cinnabar else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -492,17 +528,16 @@ private fun FaceCard(
                 Spacer(Modifier.width(6.dp))
                 ActiveDot()
             }
-            Spacer(Modifier.weight(1f))
             val target = turn?.targetText.orEmpty()
-            if (target.isNotBlank()) {
-                IconButton(onClick = { onSpeak(target) }, modifier = Modifier.size(28.dp)) {
+            if (target.isNotBlank() && !active) {
+                if (!running) IconButton(onClick = { onSpeak(target) }) {
                     Icon(
                         LumoIcons.Speaker,
                         contentDescription = stringResource(R.string.face_speak),
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                IconButton(onClick = { onCopy(target) }, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = { onCopy(target) }) {
                     Icon(
                         LumoIcons.Copy,
                         contentDescription = stringResource(R.string.copy_translation),
@@ -514,7 +549,7 @@ private fun FaceCard(
         when {
             turn == null -> Text(
                 placeholder,
-                style = MaterialTheme.typography.bodyMedium,
+                style = if (large) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Start,
             )
@@ -523,11 +558,11 @@ private fun FaceCard(
                 Text(
                     turn.targetText,
                     style = MaterialTheme.typography.titleLarge,
+                    fontSize = if (large) 32.sp else 23.sp,
+                    lineHeight = if (large) 43.sp else 32.sp,
                     fontWeight = if (turn.pending) FontWeight.Normal else FontWeight.SemiBold,
-                    maxLines = 5,
-                    overflow = TextOverflow.Ellipsis,
                 )
-                if (turn.sourceText.isNotBlank()) {
+                if (!large && turn.sourceText.isNotBlank()) {
                     Text(
                         turn.sourceText,
                         style = MaterialTheme.typography.bodySmall,
@@ -712,6 +747,7 @@ private fun EngineRow(label: String, value: String, accent: Boolean = false) {
 @Composable
 private fun FaceHistorySheet(
     turns: List<FaceTurn>,
+    running: Boolean,
     onSpeak: (String) -> Unit,
     onCopy: (String) -> Unit,
     onClear: () -> Unit,
@@ -779,7 +815,7 @@ private fun FaceHistorySheet(
                                 )
                                 Spacer(Modifier.weight(1f))
                                 if (turn.targetText.isNotBlank()) {
-                                    IconButton(
+                                    if (!running) IconButton(
                                         onClick = { onSpeak(turn.targetText) },
                                         modifier = Modifier.size(28.dp),
                                     ) {

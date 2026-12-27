@@ -6,7 +6,7 @@
     <string name="section_settings">Settings</string>
     <string name="back">Back</string>
     <string name="new_chat">New chat</string>
-    <string name="keys_in_settings">Add API keys in Settings from the sidebar.</string>
+    <string name="keys_in_settings">You can also set up services from Me in the top right.</string>
     <string name="start">Start</string>
     <string name="change_model">Change model</string>
     <string name="cancel">Cancel</string>
@@ -410,7 +410,7 @@
     <string name="nav_translate">Translate</string>
     <string name="nav_voice">Voice</string>
     <string name="quick_backup">Backup</string>
-    <string name="search_hint">Search chats and messages</string>
+    <string name="search_hint">Search chats, translations, creations and actions</string>
     <string name="search_empty">No matching chats</string>
     <string name="conversation_group_pinned">Pinned</string>
     <string name="conversation_group_today">Today</string>

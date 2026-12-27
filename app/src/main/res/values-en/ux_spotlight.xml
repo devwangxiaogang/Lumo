@@ -1,0 +1,27 @@
+<resources>
+    <string name="sp_search">Search messages, translations, creations or tools</string>
+    <string name="sp_actions">Quick actions</string>
+    <string name="sp_functions">Open a tool</string>
+    <string name="sp_hits">On this device</string>
+    <string name="sp_trans">Translation</string>
+    <string name="sp_creation">Creation</string>
+    <string name="sp_memory">Memory</string>
+    <string name="sp_knowledge">Document</string>
+    <string name="sp_local_hint">Pull down or tap search. Queries stay on this device.</string>
+    <string name="sp_recall">Review cards</string>
+    <string name="sp_note">Quick note</string>
+    <string name="sp_pin">Organize chats</string>
+    <string name="sp_unavailable">This item has been removed</string>
+    <string name="sp_query_empty">No matches. Try a different word.</string>
+    <string name="sp_toast_dismiss">Dismiss message</string>
+    <string name="sp_quick_original">Original</string>
+    <string name="sp_quick_translation">Translation</string>
+    <string name="sp_session">Highlights</string>
+    <string name="sp_handsfree">Hands-free</string>
+    <string name="sp_handsfree_stop">Stop hands-free</string>
+    <string name="sp_handsfree_intro">While open, Lumo will listen in the foreground, submit after a pause and listen again after playback. Silence, leaving the screen or an error stops hands-free mode. Your current voice rates apply.</string>
+    <string name="sp_handsfree_confirm">Start hands-free</string>
+    <string name="sp_handsfree_wait">Hands-free · Waiting</string>
+    <string name="sp_handsfree_on">Listening · Pause to submit</string>
+    <string name="sp_speaker_me">Me</string>
+</resources>

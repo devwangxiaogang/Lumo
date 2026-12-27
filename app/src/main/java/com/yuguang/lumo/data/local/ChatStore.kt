@@ -253,6 +253,25 @@ interface ConversationDao {
 
 @Dao
 interface MessageDao {
+    /**
+     * One indexed statement disambiguates a dangling cursor from two Room flows arriving
+     * out of order. A live cursor (or a newer one in the DB) means wait for the other flow.
+     */
+    @Query(
+        """
+        SELECT CASE
+            WHEN c.leafMessageId != :cursor OR EXISTS (
+                SELECT 1 FROM messages m WHERE m.id = :cursor AND m.conversationId = c.id
+            ) THEN 0
+            ELSE (
+                SELECT m.id FROM messages m WHERE m.conversationId = c.id
+                ORDER BY m.createdAt DESC, m.id DESC LIMIT 1
+            )
+        END FROM conversations c WHERE c.id = :conversationId AND c.trashedAt = 0
+        """,
+    )
+    suspend fun missingLeafFallback(conversationId: Long, cursor: Long): Long?
+
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC, id ASC")
     fun observe(conversationId: Long): Flow<List<MessageEntity>>
 
@@ -288,17 +307,52 @@ interface MessageDao {
     @Insert
     suspend fun insert(entity: MessageEntity): Long
 
-    // Write the visible branch cursor with the new row. Waiting for the provider's
-    // final event hides the whole streaming turn behind the previous leaf.
-    @Transaction
-    suspend fun insertAndActivate(entity: MessageEntity): Long {
-        val id = insert(entity)
-        check(activate(entity.conversationId, id) == 1)
-        return id
-    }
+    @Insert
+    suspend fun insertTurnAttachments(rows: List<AttachmentEntity>)
 
-    @Query("UPDATE conversations SET leafMessageId = :messageId WHERE id = :conversationId AND trashedAt = 0")
-    suspend fun activate(conversationId: Long, messageId: Long): Int
+    @Query("SELECT leafMessageId FROM conversations WHERE id = :id AND trashedAt = 0")
+    suspend fun activeCursor(id: Long): Long?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE conversationId = :id AND id = :node)")
+    suspend fun containsMessage(id: Long, node: Long): Boolean
+
+    @Query(
+        "UPDATE conversations SET leafMessageId = :leaf, model = :model, updatedAt = :time, " +
+            "title = CASE WHEN title = :expectedTitle THEN :title ELSE title END " +
+            "WHERE id = :id AND trashedAt = 0 AND leafMessageId = :expectedLeaf",
+    )
+    suspend fun commitTurn(
+        id: Long, leaf: Long, model: String, time: Long, expectedTitle: String, title: String, expectedLeaf: Long,
+    ): Int
+
+    // Do not acknowledge a send before both the question and its active reply exist.
+    // A disappearing conversation, stale branch or attachment error rolls everything back.
+    @Transaction
+    suspend fun beginTurn(
+        conversation: ConversationEntity,
+        user: MessageEntity?,
+        attachments: List<AttachmentEntity>,
+        pending: MessageEntity,
+        title: String,
+    ): StartedTurn {
+        val id = conversation.id
+        val cursor = activeCursor(id) ?: throw ConversationUnavailable()
+        if (cursor != conversation.leafMessageId) throw BranchChanged()
+        val previous = if (cursor > 0 && !containsMessage(id, cursor)) missingLeafFallback(id, cursor) ?: 0L else cursor
+        val parent = if (pending.parentId == cursor) previous else pending.parentId
+        if (parent != 0L && parent != previous && !containsMessage(id, parent)) throw BranchChanged()
+        val userId = user?.let { insert(it.copy(parentId = parent)) } ?: 0L
+        if (attachments.isNotEmpty()) {
+            check(userId != 0L)
+            insertTurnAttachments(attachments.map { it.copy(messageId = userId) })
+        }
+        val historyLeaf = userId.takeIf { it != 0L } ?: parent
+        val assistant = insert(pending.copy(parentId = historyLeaf))
+        if (commitTurn(id, assistant, conversation.model, pending.createdAt, conversation.title, title, cursor) != 1) {
+            throw ConversationUnavailable()
+        }
+        return StartedTurn(assistant, historyLeaf, userId.takeIf { it != 0L } ?: previous)
+    }
 
     @Transaction
     suspend fun discardPending(conversationId: Long, assistantId: Long, fallbackLeaf: Long) {
@@ -340,13 +394,11 @@ interface MessageDao {
     @Query("UPDATE messages SET toolTrace = :trace WHERE id = :id")
     suspend fun updateToolTrace(id: Long, trace: String)
 
-    /**
-     * 进程在流式生成中被杀掉时，回复会停在 STREAMING。
-     * 启动时把这些行改成 FAILED，界面才不会一直显示「生成中」，重试也能用。
-     */
-    @Query("UPDATE messages SET status = 'FAILED', error = :error WHERE status = 'STREAMING'")
-    suspend fun failStreaming(error: String): Int
 }
+
+data class StartedTurn(val assistantId: Long, val historyLeaf: Long, val fallbackLeaf: Long)
+class ConversationUnavailable : IllegalStateException()
+class BranchChanged : IllegalStateException()
 
 @Dao
 interface AttachmentDao {

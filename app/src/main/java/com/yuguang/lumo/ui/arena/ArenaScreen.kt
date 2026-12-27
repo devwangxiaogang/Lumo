@@ -32,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -101,7 +100,7 @@ fun ArenaScreen(
         // 透明底：山水由外壳统一铺，擂台页只在上面叠玻璃卡。
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { com.yuguang.lumo.ui.components.TopNoticeHost(snackbar) },
         topBar = {
             GlassTopBar(
                 title = stringResource(R.string.arena_title),

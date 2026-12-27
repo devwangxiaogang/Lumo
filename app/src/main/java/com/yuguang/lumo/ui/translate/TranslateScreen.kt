@@ -94,7 +94,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalClipboard
+import com.yuguang.lumo.ui.meeting.MeetingNotesDialog
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -155,10 +157,25 @@ import kotlinx.coroutines.launch
 fun TranslateScreen(
     onNavigate: (AppSection) -> Unit,
     viewModel: TranslateViewModel = hiltViewModel(),
+    initialTab: TranslateTab? = null,
+    onInitialTabConsumed: () -> Unit = {},
 ) {
     val state = viewModel.state
+    var upperFlipped by rememberSaveable { mutableStateOf(true) }
+    var largeFaceText by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(initialTab) {
+        initialTab?.let { requested ->
+            viewModel.selectTab(requested, rememberChoice = false)
+            onInitialTabConsumed()
+        }
+    }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
         viewModel.pausePreview()
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        // Leaving the visible screen is an explicit capture boundary. Never auto-reconnect.
+        viewModel.stopLive()
+        viewModel.stopFace()
     }
     val gatewayMode = com.yuguang.lumo.ui.model.LocalGatewayMode.current
     val managedSpeech = com.yuguang.lumo.ui.model.LocalManagedSpeech.current
@@ -351,6 +368,7 @@ fun TranslateScreen(
                         },
                         onDelete = viewModel::deleteRecord,
                         onDeleteSelected = viewModel::deleteRecords,
+                        onStopAudio = viewModel::stopRecordSpeech,
                         deleting = state.deletingRecords,
                         notice = state.historyNotice,
                         onRetakePhoto = {
@@ -374,6 +392,8 @@ fun TranslateScreen(
                         onPickSource = { picking = PickTarget.LiveSource },
                         onPickTarget = { picking = PickTarget.LiveTarget },
                         onPickVoice = { picking = PickTarget.Voice },
+                        onPickReply = viewModel::pickLiveReply,
+                        onStopAudio = viewModel::stopPresentationAudio,
                         onSwap = viewModel::swapLiveLanguages,
                         onToggle = {
                             if (liveActive) {
@@ -432,6 +452,8 @@ fun TranslateScreen(
                             android.widget.Toast.makeText(context, photoCopiedText, android.widget.Toast.LENGTH_SHORT).show()
                         },
                         onSpeak = { text -> viewModel.speak("photo-line", text) },
+                        onReply = viewModel::usePhotoLine,
+                        onStopAudio = viewModel::stopPresentationAudio,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else if (state.tab == TranslateTab.Face) {
@@ -453,6 +475,10 @@ fun TranslateScreen(
                         onStop = viewModel::stopFace,
                         onSwap = viewModel::swapFace,
                         onToggleLock = viewModel::toggleFaceLock,
+                        upperFlipped = upperFlipped,
+                        largeText = largeFaceText,
+                        onFlip = { upperFlipped = !upperFlipped },
+                        onTextSize = { largeFaceText = !largeFaceText },
                         onSpeak = { text -> viewModel.speak("face-line", text) },
                         onCopy = { text ->
                             scope.launch {
@@ -527,10 +553,19 @@ fun TranslateScreen(
     picking?.let { target ->
         OptionSheet(target = target, state = state, onDismiss = { picking = null }, viewModel = viewModel)
     }
+    viewModel.liveSelection?.let { current ->
+        LiveSelectionDialog(
+            selection = current,
+            onApply = { viewModel.useLiveSelection(current, it) },
+            onDismiss = viewModel::closeReply,
+        )
+    }
     viewModel.pendingReply?.let { snapshot ->
         ReplyAssistantDialog(
             source = snapshot.original,
-            targetLanguage = languageLabel(snapshot.sourceLanguage, textLanguages).takeIf { it.isNotBlank() },
+            targetLanguage = if (snapshot.sourceLanguage.isBlank()) null
+                else languageLabel(snapshot.sourceLanguage, textLanguages).takeIf { it.isNotBlank() },
+            initialIntent = snapshot.initialIntent,
             onDismiss = viewModel::closeReply,
         )
     }
@@ -726,6 +761,8 @@ private fun LiveStage(
     onPickSource: () -> Unit,
     onPickTarget: () -> Unit,
     onPickVoice: () -> Unit,
+    onPickReply: () -> Unit,
+    onStopAudio: () -> Unit,
     onSwap: () -> Unit,
     onToggle: () -> Unit,
     onCopy: (String) -> Unit,
@@ -748,6 +785,7 @@ private fun LiveStage(
         livePairError(state.liveSourceLang, state.liveTargetLang, state.liveVoice)
     }
     val scroll = rememberScrollState()
+    var notesOpen by rememberSaveable { mutableStateOf(false) }
     val empty = state.sourceCaption.isBlank() && state.targetCaption.isBlank() &&
         state.sourcePartial.isBlank() && state.targetPartial.isBlank()
     LaunchedEffect(state.livePhase, state.sourceCaption, state.sourcePartial, state.targetCaption, state.targetPartial) {
@@ -852,11 +890,34 @@ private fun LiveStage(
             ErrorCard(message = message)
         }
         // 主操作贴底：状态行 12sp + ≥56dp 的墨押按钮，最后让出导航条。
-        LiveStatusPill(
-            phase = state.livePhase,
-            hearing = state.hearing,
-            blocked = if (active) null else blocked,
-        )
+        if (state.sourceCaption.isNotBlank() && (active || state.livePhase == LivePhase.Ended)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (active) Box(Modifier.weight(1f)) {
+                    LiveStatusPill(state.livePhase, state.hearing, null)
+                } else {
+                    TextButton(onClick = {
+                        onStopAudio()
+                        notesOpen = true
+                    }, modifier = Modifier.weight(1f)) {
+                        Icon(LumoIcons.MindMap, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(stringResource(R.string.minutes_title))
+                    }
+                }
+                TextButton(onClick = onPickReply, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(if (active) R.string.minutes_end_choose else R.string.minutes_choose))
+                }
+            }
+        } else {
+            LiveStatusPill(
+                phase = state.livePhase,
+                hearing = state.hearing,
+                blocked = if (active) null else blocked,
+            )
+        }
+        if (notesOpen && !active && state.livePhase == LivePhase.Ended && state.sourceCaption.isNotBlank()) {
+            MeetingNotesDialog(transcript = state.sourceCaption, onDismiss = { notesOpen = false })
+        }
         PrimaryActionButton(
             label = when (state.livePhase) {
                 LivePhase.Connecting -> stringResource(R.string.connecting)
@@ -1515,6 +1576,7 @@ private fun RecordBrowser(
     onUseLocal: (String) -> Unit,
     onDelete: (Long) -> Unit,
     onDeleteSelected: (Set<Long>) -> Unit,
+    onStopAudio: () -> Unit,
     deleting: Boolean,
     notice: String?,
     onReuse: (TranslationEntity) -> Unit,
@@ -1550,6 +1612,7 @@ private fun RecordBrowser(
                     onBack = onBack,
                     onCopy = { onCopy(record.targetText) },
                     onSpeak = { onSpeak(record) },
+                    onStopAudio = onStopAudio,
                     onUseLocal = onUseLocal,
                     onDelete = { onDelete(record.id) },
                     onReuse = { onReuse(record) },
@@ -1571,6 +1634,7 @@ private fun RecordDetail(
     onBack: () -> Unit,
     onCopy: () -> Unit,
     onSpeak: () -> Unit,
+    onStopAudio: () -> Unit,
     onUseLocal: (String) -> Unit,
     onDelete: () -> Unit,
     onReuse: () -> Unit,
@@ -1600,7 +1664,7 @@ private fun RecordDetail(
                 )
                 Text(
                     when (record.kind) {
-                        "LIVE" -> storedVoiceLabel(record.option)
+                        "LIVE" -> storedVoiceLabel(LiveTranscript.voice(record.option))
                         "PHOTO" -> record.option
                         "FACE" -> stringResource(
                             if (record.option == "ME") R.string.face_me else R.string.face_other,
@@ -1640,6 +1704,31 @@ private fun RecordDetail(
                             ) { Text(stringResource(R.string.photo_record_retake)) }
                         }
                     }
+                }
+            }
+            if (record.kind == "LIVE") {
+                val stable = remember(record.sourceText, record.option) {
+                    LiveTranscript.confirmed(record.sourceText, record.option)
+                }
+                var viewing by rememberSaveable(record.id) { mutableStateOf(false) }
+                if (stable.isNotBlank()) {
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onStopAudio(); viewing = true },
+                    ) {
+                        Icon(LumoIcons.MindMap, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.minutes_title))
+                    }
+                    if (viewing) MeetingNotesDialog(stable) { viewing = false }
+                }
+                if (LiveTranscript.legacy(record.option) || stable != record.sourceText) {
+                    Text(
+                        stringResource(if (LiveTranscript.legacy(record.option)) R.string.minutes_legacy
+                            else R.string.minutes_partial),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             CaptionCard(stringResource(R.string.source_label), record.sourceText.ifBlank { stringResource(R.string.no_source) }, "", compact = true)

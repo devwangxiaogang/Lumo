@@ -36,6 +36,7 @@ sealed interface WorkshopNav {
 class WorkshopViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val artifactRepository: ArtifactRepository,
+    private val progress: ArtifactProgressStore,
     private val chatRepository: ChatRepository,
     private val settingsRepository: SettingsRepository,
 ) : ViewModel() {
@@ -73,21 +74,21 @@ class WorkshopViewModel @Inject constructor(
 
     fun togglePinned(artifact: Artifact) = mutate { artifactRepository.setPinned(artifact.id, !artifact.pinned) }
 
-    fun rename(id: Long, title: String) = mutate { artifactRepository.rename(id, title) }
+    fun rename(id: Long, title: String, skin: Skin) = mutate {
+        artifactRepository.rename(id, title)
+        ArtifactShortcut.refresh(context, artifactRepository, id, skin)
+    }
 
-    fun delete(id: Long) = mutate { artifactRepository.delete(id) }
+    fun delete(id: Long) = mutate { progress.deleteArtifact(id) }
 
-    fun pinToHomeScreen(artifact: Artifact, skin: Skin) {
-        if (!ArtifactShortcut.isSupported(context)) {
-            messagesFlow.tryEmit(context.getString(R.string.artifact_shortcut_unsupported))
-            return
-        }
-        val ok = ArtifactShortcut.pinArtifactToHomeScreen(context, artifact, skin)
-        messagesFlow.tryEmit(
-            context.getString(
-                if (ok) R.string.artifact_shortcut_requested else R.string.artifact_shortcut_unsupported,
-            ),
-        )
+    fun clearAllMarks() = mutate {
+        progress.clearAll()
+        messagesFlow.tryEmit(context.getString(R.string.ux_artifact_mark_cleared))
+    }
+
+    fun pinToHomeScreen(artifact: Artifact, skin: Skin) = mutate {
+        val message = ArtifactShortcut.request(context, artifactRepository, artifact.id, skin)
+        messagesFlow.tryEmit(context.getString(message))
     }
 
     fun prepareExport(wrappedHtml: String) { pendingExport = wrappedHtml }
@@ -134,7 +135,8 @@ class WorkshopViewModel @Inject constructor(
                     chat != null && chat.provider == selected.provider && chat.model == selected.model &&
                         chatRepository.observeMessages(id).first().isEmpty()
                 } ?: chatRepository.createConversation(selected.provider, selected.model).also { pendingConversation = selected to it }
-                val prompt = context.getString(R.string.artifact_build_prompt, description)
+                val prompt = context.getString(R.string.artifact_build_prompt, description) +
+                    "\n" + context.getString(R.string.ux_artifact_storage_prompt)
                 val reason = chatRepository.send(conversationId, prompt)
                 if (reason != null) {
                     messagesFlow.tryEmit(reason)

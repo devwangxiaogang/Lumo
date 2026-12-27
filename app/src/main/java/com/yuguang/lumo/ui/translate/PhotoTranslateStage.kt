@@ -29,6 +29,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.yuguang.lumo.data.PhotoLine
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,8 +73,25 @@ internal fun PhotoStage(
     onPickTarget: () -> Unit,
     onCopy: (String) -> Unit,
     onSpeak: (String) -> Unit,
+    onReply: (PhotoLine, String) -> Unit,
+    onStopAudio: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var selected by rememberSaveable(state.photoUri, state.photoLines) { mutableStateOf<Int?>(null) }
+    val select: (PhotoLine) -> Unit = { line ->
+        if (line.source.isNotBlank()) {
+            onStopAudio()
+            selected = state.photoLines.indexOfFirst { it === line }.takeIf { it >= 0 }
+        } else if (line.target.isNotBlank()) onCopy(line.target)
+    }
+    selected?.let { state.photoLines.getOrNull(it) }?.let { line ->
+        PhotoSelectionDialog(
+            line = line,
+            onCopy = { onCopy(line.target.ifBlank { line.source }); selected = null },
+            onReply = { intent -> selected = null; onReply(line, intent) },
+            onDismiss = { selected = null },
+        )
+    }
     var prefersOverlay by remember(state.photoUri) { mutableStateOf(true) }
     val hasCoordinates = state.photoLines.isNotEmpty() && state.photoLines.all { it.box != null }
     val overlayMode = prefersOverlay && hasCoordinates
@@ -195,7 +214,7 @@ internal fun PhotoStage(
                 PhotoOverlayStage(
                     uri = state.photoUri,
                     lines = state.photoLines,
-                    onCopy = onCopy,
+                    onSelect = select,
                     onSpeak = onSpeak,
                     modifier = Modifier.weight(1f),
                 )
@@ -210,6 +229,7 @@ internal fun PhotoStage(
                         PhotoLineCard(
                             source = line.source,
                             target = line.target,
+                            onSelect = { select(line) },
                             onCopy = onCopy,
                             onSpeak = onSpeak,
                         )
@@ -225,7 +245,7 @@ internal fun PhotoStage(
 private fun PhotoOverlayStage(
     uri: Uri,
     lines: List<com.yuguang.lumo.data.PhotoLine>,
-    onCopy: (String) -> Unit,
+    onSelect: (PhotoLine) -> Unit,
     onSpeak: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -236,7 +256,7 @@ private fun PhotoOverlayStage(
     var imageFailed by remember(uri) { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            stringResource(R.string.photo_overlay_tap_hint),
+            stringResource(R.string.meeting_photo_hint),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -291,7 +311,8 @@ private fun PhotoOverlayStage(
                         .glass(shape = RoundedCornerShape(10.dp), level = 0.92f)
                         .border(1.dp, palette.gold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                         .combinedClickable(
-                            onClick = { onCopy(label) },
+                            onClick = { onSelect(line) },
+                            onClickLabel = stringResource(R.string.meeting_photo_choose),
                             onLongClick = { onSpeak(label) },
                         )
                         .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
@@ -378,6 +399,7 @@ private fun PhotoPickerCard(
 private fun PhotoLineCard(
     source: String,
     target: String,
+    onSelect: () -> Unit,
     onCopy: (String) -> Unit,
     onSpeak: (String) -> Unit,
 ) {
@@ -387,6 +409,8 @@ private fun PhotoLineCard(
             .fillMaxWidth()
             .glass(shape = shape, level = 0.9f)
             .border(1.dp, LocalLumoPalette.current.glassBorder, shape)
+            .clip(shape)
+            .clickable(enabled = source.isNotBlank(), onClick = onSelect)
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         if (source.isNotBlank()) {
@@ -404,8 +428,18 @@ private fun PhotoLineCard(
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Medium,
         )
-        if (target.isNotBlank()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (source.isNotBlank()) {
+                androidx.compose.material3.TextButton(onClick = onSelect) {
+                    Text(stringResource(R.string.meeting_photo_choose))
+                }
+                Spacer(Modifier.weight(1f))
+            }
+            if (target.isNotBlank()) {
                 IconButton(onClick = { onCopy(target) }, modifier = Modifier.size(30.dp)) {
                     Icon(
                         LumoIcons.Copy,

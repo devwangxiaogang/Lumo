@@ -12,6 +12,11 @@ import com.yuguang.lumo.domain.LibraryAction
 import com.yuguang.lumo.domain.LibraryChange
 import kotlinx.coroutines.delay
 import com.yuguang.lumo.data.local.SearchHitRow
+import com.yuguang.lumo.data.local.SearchDao
+import com.yuguang.lumo.data.local.LibraryHit
+import com.yuguang.lumo.domain.LibrarySearch
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import com.yuguang.lumo.domain.ChatRepository
 import com.yuguang.lumo.domain.ModelCatalogRepository
 import com.yuguang.lumo.domain.SettingsRepository
@@ -34,6 +39,7 @@ class ConversationListViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val modelCatalog: ModelCatalogRepository,
     private val search: ChatSearch,
+    private val searchDao: SearchDao,
     private val organizer: ConversationOrganizer,
     private val uiPreferences: com.yuguang.lumo.ui.prefs.UiPreferences,
 ) : ViewModel() {
@@ -49,6 +55,11 @@ class ConversationListViewModel @Inject constructor(
         private set
     var searchFailed by mutableStateOf(false)
         private set
+    var libraryHits by mutableStateOf<List<LibraryHit>>(emptyList())
+        private set
+
+    fun translation(id: Long) = searchDao.observeTranslation(id)
+
     private var searchJob: Job? = null
     private var searchGeneration = 0L
 
@@ -56,15 +67,26 @@ class ConversationListViewModel @Inject constructor(
         val generation = ++searchGeneration
         searchJob?.cancel()
         hits = emptyList()
+        libraryHits = emptyList()
         searchFailed = false
         searching = query.isNotBlank()
         if (!searching) return
         searchJob = viewModelScope.launch {
             try {
                 delay(180)
-                search.search(query.trim()).collect {
+                val key = query.trim().take(240)
+                val body = search.search(key).catch {
+                    if (generation == searchGeneration) searchFailed = true
+                    emit(emptyList())
+                }
+                val sources = searchDao.searchLibrary(LibrarySearch.likePattern(key)).catch {
+                    if (generation == searchGeneration) searchFailed = true
+                    emit(emptyList())
+                }
+                combine(body, sources) { messages, entries -> messages to entries }.collect { (messages, entries) ->
                     if (generation == searchGeneration) {
-                        hits = it
+                        hits = messages
+                        libraryHits = entries
                         searching = false
                     }
                 }
@@ -80,6 +102,12 @@ class ConversationListViewModel @Inject constructor(
 
     init {
         refreshStarting()
+    }
+
+    private var catalogStarted = false
+    fun loadCatalogAfterFirstFrame() {
+        if (catalogStarted) return
+        catalogStarted = true
         viewModelScope.launch { modelCatalog.refreshAll() }
     }
 

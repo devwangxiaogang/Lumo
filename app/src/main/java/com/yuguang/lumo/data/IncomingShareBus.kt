@@ -32,6 +32,9 @@ sealed interface IncomingShare {
 
     /** 从悬浮灵犀条直达实时语音。 */
     data object OpenVoice : IncomingShare
+    data object QuickNote : IncomingShare
+    data object Review : IncomingShare
+    data object OpenLive : IncomingShare
 
     /** 从悬浮灵犀条直达翻译页。 */
     data object OpenTranslate : IncomingShare
@@ -66,6 +69,9 @@ class IncomingShareBus @Inject constructor(
             val id = intent.getLongExtra(EXTRA_ARTIFACT_ID, 0L)
             if (id > 0L) IncomingShare.OpenArtifact(id) else null
         }
+        ACTION_NOTE -> IncomingShare.QuickNote
+        ACTION_REVIEW -> IncomingShare.Review
+        ACTION_OPEN_LIVE -> IncomingShare.OpenLive
         ACTION_OPEN_VOICE -> IncomingShare.OpenVoice
         ACTION_OPEN_TRANSLATE -> IncomingShare.OpenTranslate
         ACTION_OPEN_CHAT -> {
@@ -115,6 +121,9 @@ class IncomingShareBus @Inject constructor(
     companion object {
         const val ACTION_OPEN_ARTIFACT = "com.yuguang.lumo.ACTION_OPEN_ARTIFACT"
         const val EXTRA_ARTIFACT_ID = "artifact_id"
+        const val ACTION_NOTE = "com.yuguang.lumo.ACTION_NOTE"
+        const val ACTION_REVIEW = "com.yuguang.lumo.ACTION_REVIEW"
+        const val ACTION_OPEN_LIVE = "com.yuguang.lumo.ACTION_OPEN_LIVE"
         const val ACTION_OPEN_VOICE = "com.yuguang.lumo.ACTION_OPEN_VOICE"
         const val ACTION_OPEN_TRANSLATE = "com.yuguang.lumo.ACTION_OPEN_TRANSLATE"
         const val ACTION_OPEN_CHAT = "com.yuguang.lumo.ACTION_OPEN_CHAT"

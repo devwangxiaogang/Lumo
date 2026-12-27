@@ -27,6 +27,12 @@ interface ChatRepository {
 
     fun observeMessages(conversationId: Long): Flow<List<ChatMessage>>
 
+    /**
+     * Only when the observed cursor is absent from the observed rows.
+     * Empty: conversation gone, zero: Room deliveries crossed, positive: verified replacement.
+     */
+    suspend fun missingLeafFallback(conversationId: Long, cursor: Long): Long?
+
     fun isGenerating(conversationId: Long): Flow<Boolean>
 
     suspend fun createConversation(provider: ProviderId, model: String): Long
@@ -56,7 +62,7 @@ interface ChatRepository {
 
     suspend fun renameConversation(id: Long, title: String)
 
-    /** 返回 null 表示已开始生成，否则是需要展示给用户的原因。 */
+    /** 问题和回复占位成功落库后返回 null。否则保留草稿并展示原因，不等待模型回包。 */
     suspend fun send(
         conversationId: Long,
         text: String,

@@ -1,0 +1,26 @@
+<resources>
+    <string name="ux_artifact_missing">这件作品已删除或无法找到。</string>
+    <string name="ux_artifact_cannot_pin">请先保存一件能在本机预览的作品。</string>
+    <string name="ux_artifact_already_pinned">这件作品已经添加到桌面。</string>
+    <string name="ux_artifact_pin_failed">暂时无法请求添加，请解锁手机并检查桌面设置。</string>
+    <string name="ux_artifact_busy">正在处理上一次桌面请求。</string>
+    <string name="ux_artifact_mark">我的进度</string>
+    <string name="ux_artifact_mark_saved">已保存进度，仅在本机可见。</string>
+    <string name="ux_artifact_mark_cleared">已清除本机进度。</string>
+    <string name="ux_artifact_mark_help">只记下当前位置和你填写的备注。不会读取网页输入或保存游戏局面。</string>
+    <string name="ux_artifact_mark_goto">回到标记</string>
+    <string name="ux_artifact_mark_save">保存当前位置</string>
+    <string name="ux_artifact_mark_note">备注（可选）</string>
+    <string name="ux_artifact_mark_clear">清除此标记</string>
+    <string name="ux_artifact_marks_clear_all">清除全部本机进度</string>
+    <string name="ux_artifact_marks_clear_confirm">只清除造物阁中的位置标记和备注，作品及聊天保留。此操作无法撤销。</string>
+    <string name="ux_artifact_marks_clear">确认清除</string>
+    <string name="ux_artifact_mark_full">最多保存 64 份进度。请先清理不需要的标记。</string>
+    <string name="ux_artifact_mark_error">无法读写此标记。请稍后重试，或清除标记后重新保存。</string>
+    <string name="ux_artifact_mark_invalid">标记已失效。可以清除后重新保存。</string>
+    <string name="ux_artifact_delete_note">删除时会同时清除本机进度，已有的桌面入口将失效。</string>
+    <string name="ux_artifact_storage_prompt">使用纯离线 HTML，统计与撤销只保留在本次打开期间。不要依赖 localStorage、IndexedDB、联网资源或设备权限。</string>
+    <string name="ux_artifact_progress_note_hint">例如，下一步要检查的数字</string>
+    <string name="ux_artifact_mark_load">正在读取本机进度…</string>
+    <string name="ux_artifact_mark_scroll_top">当前只能标记整页位置。网页内部的独立滚动区不支持定位。</string>
+</resources>

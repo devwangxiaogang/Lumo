@@ -10,7 +10,11 @@ import com.yuguang.lumo.data.MemoryStore
 import com.yuguang.lumo.data.SettingsRepositoryImpl
 import com.yuguang.lumo.data.ToolRegistry
 import com.yuguang.lumo.data.local.AppDatabase
+import com.yuguang.lumo.data.local.AttachmentEntity
 import com.yuguang.lumo.data.local.ChatMediaStore
+import com.yuguang.lumo.data.local.ConversationEntity
+import com.yuguang.lumo.data.local.MessageDao
+import com.yuguang.lumo.data.local.StartedTurn
 import com.yuguang.lumo.data.local.MessageEntity
 import com.yuguang.lumo.data.mcp.McpClient
 import com.yuguang.lumo.data.mcp.McpRepositoryImpl
@@ -63,6 +67,20 @@ class StreamingConversationTest {
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
     private val chats = db.conversationDao()
     private val messages = db.messageDao()
+    // Simulate the exact race after prepare() returned but before the write transaction.
+    private var beforeBegin: suspend () -> Unit = {}
+    private val intercepted = object : MessageDao by messages {
+        override suspend fun beginTurn(
+            conversation: ConversationEntity,
+            user: MessageEntity?,
+            attachments: List<AttachmentEntity>,
+            pending: MessageEntity,
+            title: String,
+        ): StartedTurn {
+            beforeBegin()
+            return messages.beginTurn(conversation, user, attachments, pending, title)
+        }
+    }
     private val lifetime = SupervisorJob()
     private val scope = CoroutineScope(lifetime + Dispatchers.Default)
     private val provider = GatedProvider()
@@ -71,7 +89,7 @@ class StreamingConversationTest {
     private val knowledge = KnowledgeRepositoryImpl(context, db.knowledgeDao())
     private val providers = mapOf<ProviderId, LlmProvider>(provider.id to provider)
     private val repository = ChatRepositoryImpl(
-        context, chats, messages, db.attachmentDao(), ChatMediaStore(context),
+        context, chats, intercepted, db.attachmentDao(), ChatMediaStore(context),
         SeedreamClient(context, http, Json), GeminiImageClient(context, http, Json),
         OfflineModels, providers, settings,
         MemoryStore(context, db.memoryDao(), settings, providers, Json),
@@ -108,7 +126,10 @@ class StreamingConversationTest {
         chats.setLeaf(chat, oldReply)
         val projection = ChatPathProjection()
         visible = combine(repository.observeConversation(chat), repository.observeMessages(chat)) { header, rows ->
-            projection.projectObserved(rows, header?.leafMessageId ?: 0L).messages
+            if (header == null) projection.project(emptyList(), 0L).messages
+            else projection.projectChecked(rows, header.leafMessageId) { cursor ->
+                repository.missingLeafFallback(chat, cursor)
+            }.messages
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
         visible.first { it.map { row -> row.id } == listOf(oldUser, oldReply) }
     }
@@ -231,6 +252,63 @@ class StreamingConversationTest {
             assertEquals("partial", messages.byId(id)?.content)
             val shown = visible.first { it.lastOrNull()?.let { row -> row.id == id && row.status == MessageStatus.DONE } == true }
             assertEquals(path, shown.map { it.content })
+        }
+    }
+
+    @Test fun movingToTrashBeforeCommitRejectsSendAndPreservesThePriorBranch() = runBlocking<Unit> {
+        withTimeout(15_000L) {
+            prepare()
+            beforeBegin = { chats.trash(listOf(chat), 2_000L) }
+            assertEquals(context.getString(R.string.stream_conversation_unavailable), repository.send(chat, "late"))
+            repository.isGenerating(chat).first { !it }
+            assertFalse(provider.started.isCompleted)
+            assertEquals(listOf(oldUser, oldReply), messages.list(chat).map { it.id })
+            assertTrue(visible.first { it.isEmpty() }.isEmpty())
+            chats.restore(listOf(chat))
+            assertEquals(oldReply, chats.leaf(chat))
+        }
+    }
+
+    @Test fun deletedConversationCannotAcceptANewQuestion() = runBlocking<Unit> {
+        withTimeout(15_000L) {
+            prepare()
+            beforeBegin = { chats.delete(chat) }
+            assertEquals(context.getString(R.string.stream_conversation_unavailable), repository.send(chat, "late"))
+            repository.isGenerating(chat).first { !it }
+            assertFalse(provider.started.isCompleted)
+            assertTrue(messages.list(chat).isEmpty())
+        }
+    }
+
+    @Test fun failedPlaceholderInsertRollsBackQuestionAndReturnsAnError() = runBlocking<Unit> {
+        withTimeout(15_000L) {
+            prepare()
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER reject_placeholder BEFORE INSERT ON messages " +
+                    "WHEN NEW.status='STREAMING' BEGIN SELECT RAISE(ABORT, 'simulated error'); END",
+            )
+            assertEquals(context.getString(R.string.stream_save_failed), repository.send(chat, "late"))
+            repository.isGenerating(chat).first { !it }
+            assertFalse(provider.started.isCompleted)
+            assertEquals(listOf(oldUser, oldReply), messages.list(chat).map { it.id })
+            assertEquals(oldReply, chats.leaf(chat))
+        }
+    }
+
+    @Test fun invalidPersistedCursorRecoversAndSubsequentSendUsesTheVisibleParent() = runBlocking<Unit> {
+        withTimeout(15_000L) {
+            prepare()
+            val sibling = messages.insert(
+                MessageEntity(conversationId = chat, role = Role.ASSISTANT.name, content = "recovered",
+                    status = MessageStatus.DONE.name, createdAt = 3L, parentId = oldUser),
+            )
+            chats.setLeaf(chat, 999_999L)
+            val recovered = visible.first { it.lastOrNull()?.id == sibling }
+            assertEquals(listOf(oldUser, sibling), recovered.map { it.id })
+            assertNull(repository.send(chat, "Q2"))
+            val id = placeholder("Q1", "recovered", "Q2")
+            provider.events.send(StreamEvent.Delta("A2"))
+            finish(id, listOf("Q1", "recovered", "Q2", "A2"))
         }
     }
 

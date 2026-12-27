@@ -34,8 +34,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 冷启动的分享/文字处理也要喂进同一条通道。
-        shareBus.accept(intent)
+        // Do not reopen the same tool or artifact when restoring its navigation stack.
+        if (savedInstanceState == null || intent.action !in setOf(
+                IncomingShareBus.ACTION_OPEN_ARTIFACT, IncomingShareBus.ACTION_NOTE,
+                IncomingShareBus.ACTION_REVIEW, IncomingShareBus.ACTION_OPEN_LIVE,
+            )
+        ) shareBus.accept(intent)
         // 内容延伸到系统栏，输入框再单独避让键盘和导航栏。
         enableEdgeToEdge()
         // 桌面图标跟着皮肤走。这里只是「自愈」：万一上次切换把两个入口都关掉了，

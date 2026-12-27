@@ -64,6 +64,7 @@ internal class TranslationReplySource(
     val sourceLanguage: String,
     private val sessionRevision: Long,
     private val gatewayRevision: Long,
+    val initialIntent: String = "",
 ) {
     fun matches(session: Long, gateway: Long): Boolean =
         session == sessionRevision && gateway == gatewayRevision

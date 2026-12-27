@@ -168,7 +168,7 @@ class VoiceChatViewModel @Inject constructor(
 
     private val player = VoicePlayback(viewModelScope) { success ->
         mark(if (success) Stage.PLAYER_DRAINED else Stage.PLAYBACK_FAILED)
-        meter.value = 0f
+        meter.floatValue = 0f
         state = state.copy(
             speaking = false,
             error = if (success) state.error else context.getString(R.string.voice_output_failed),
@@ -468,6 +468,7 @@ class VoiceChatViewModel @Inject constructor(
     fun stopSession() = stopSession(userRequested = false)
 
     private fun stopSession(userRequested: Boolean) {
+        stopHandsFree()
         commitVisibleAnswer()
         val shouldPersist = transcript.isNotEmpty() && !transcriptSaved
         sessionGeneration++
@@ -551,7 +552,7 @@ class VoiceChatViewModel @Inject constructor(
 
     private fun clearExchange() {
         timing = null
-        meter.value = 0f
+        meter.floatValue = 0f
         lastOutputMeter = 0L
         recoveryJob?.cancel()
         recoveryJob = null
@@ -605,6 +606,87 @@ class VoiceChatViewModel @Inject constructor(
         return true
     }
 
+    /** Explicit opt-in for the current foreground call only. Reuse normal press/submit and
+     * wait for both response.done and physical playback drain before opening the next turn. */
+    var handsFree by mutableStateOf(false)
+        private set
+    private var automatic: Job? = null
+    private var handsFreeGeneration = 0L
+    private var lastMicFrame = 0L
+
+    fun stopHandsFree() {
+        if (!handsFree) return
+        handsFree = false
+        handsFreeGeneration++
+        automatic?.cancel()
+        automatic = null
+        if (state.holding) cancelHold()
+    }
+
+    fun enableHandsFree() {
+        if (handsFree || !state.connected || state.holding || state.canInterrupt ||
+            state.fallback || state.visionEyeEnabled || session == null) return
+        val owner = ++handsFreeGeneration
+        val connection = sessionGeneration
+        fun eligible(): Boolean = handsFree && owner == handsFreeGeneration &&
+            connection == sessionGeneration && state.connected && !state.fallback &&
+            !state.visionEyeEnabled && sessionGateway == settingsRepository.observeGateway().value
+        handsFree = true
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                while (eligible()) {
+                    if (state.canInterrupt || player.playing || exchange?.open == true) break
+                    lastMicFrame = 0L
+                    if (!pressStart()) break
+                    val start = SystemClock.elapsedRealtime()
+                    val gate = VoicePauseDetector(start)
+                    var previousText = ""
+                    var previousSample = 0L
+                    var submit = false
+                    while (eligible() && state.holding) {
+                        delay(40)
+                        val clock = SystemClock.elapsedRealtime()
+                        if (state.error != null || clock - start >= 25_000L) break
+                        if (!state.micReady) {
+                            if (clock - start > 3_000L) break
+                            continue
+                        }
+                        if (previousSample == lastMicFrame) continue
+                        previousSample = lastMicFrame
+                        val hasNewText = state.partialUserText.isNotBlank() && state.partialUserText != previousText
+                        previousText = state.partialUserText
+                        when (gate.sample(clock, meter.floatValue, hasNewText, exchange?.answered == true)) {
+                            VoicePauseDetector.Decision.LISTEN -> Unit
+                            VoicePauseDetector.Decision.SUBMIT -> { submit = true; break }
+                            VoicePauseDetector.Decision.CANCEL -> break
+                        }
+                    }
+                    if (!submit || !eligible() || !state.holding) break
+                    pressEnd()
+                    val waitingSince = SystemClock.elapsedRealtime()
+                    while (eligible() && state.error == null &&
+                        (state.canInterrupt || player.playing || exchange?.open == true)
+                    ) {
+                        if (SystemClock.elapsedRealtime() - waitingSince > 120_000L) break
+                        delay(100)
+                    }
+                    if (!eligible() || state.error != null || exchange?.answered != true ||
+                        exchange?.open == true || state.canInterrupt || player.playing) break
+                    // Avoid feeding an output route's short acoustic tail into the next capture.
+                    delay(450)
+                }
+            } finally {
+                if (owner == handsFreeGeneration) {
+                    handsFree = false
+                    automatic = null
+                    if (state.holding) cancelHold()
+                }
+            }
+        }
+        automatic = job
+        job.start()
+    }
+
     fun pressStart(): Boolean {
         val start = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         val current = session ?: return false
@@ -639,7 +721,7 @@ class VoiceChatViewModel @Inject constructor(
         // The full-duplex provider can decide that the question ended before
         // the finger is lifted. Mute then, without submitting the same speech twice.
         val end = stopCapture(submit = exchange?.answered != true)
-        meter.value = 0f
+        meter.floatValue = 0f
         state = state.copy(holding = false, micReady = false)
         when (end) {
             MicrophoneTurn.End.SUBMITTED, MicrophoneTurn.End.CANCELLED -> {
@@ -970,7 +1052,7 @@ class VoiceChatViewModel @Inject constructor(
         // The text tail may follow output_audio.done. Keep it in one bubble
         // until response.done, a new question, or a hang-up commits it.
         if (final) commitVisibleAnswer(interrupted = false)
-        meter.value = 0f
+        meter.floatValue = 0f
         state = state.copy(speaking = player.playing, waitingForAnswer = false)
     }
 
@@ -1145,7 +1227,7 @@ class VoiceChatViewModel @Inject constructor(
                     }
                     if (player.playing && lastProgress - lastOutputMeter >= 80) {
                         lastOutputMeter = lastProgress
-                        meter.value = levelOf(event.pcm)
+                        meter.floatValue = levelOf(event.pcm)
                     }
                 }
             }
@@ -1199,11 +1281,12 @@ class VoiceChatViewModel @Inject constructor(
                         // Do not make the 20 ms recording loop wait on rendering.
                         launch(Dispatchers.Main.immediate) {
                             if (micTurn === turn) {
+                                lastMicFrame = SystemClock.elapsedRealtime()
                                 if (!state.micReady) {
                                     mark(Stage.MIC_READY)
                                     state = state.copy(micReady = true)
                                 }
-                                meter.value = level
+                                meter.floatValue = level
                             }
                         }
                     }

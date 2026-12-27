@@ -149,7 +149,7 @@ internal fun LibraryLauncher(
 }
 
 @Composable
-internal fun LibraryNotice(vm: ConversationListViewModel, modifier: Modifier = Modifier) {
+internal fun LibraryNotice(vm: ConversationListViewModel) {
     val host = remember { SnackbarHostState() }
     val change = vm.change
     val failed = vm.organizeFailed
@@ -174,7 +174,7 @@ internal fun LibraryNotice(vm: ConversationListViewModel, modifier: Modifier = M
             else if (vm.change === change) vm.clearNotice()
         }
     }
-    SnackbarHost(host, modifier)
+    com.yuguang.lumo.ui.components.TopNoticeHost(host)
 }
 
 private data class ShelfMatches(val search: LibrarySearch, val ids: Set<Long>, val failed: Boolean = false)
@@ -200,14 +200,14 @@ internal fun ConversationManager(
     val now = remember(shelf, filter, all) { System.currentTimeMillis() }
     val label = rememberModelLabel()
     val counts = remember(all) { all.groupingBy { it.shelf }.eachCount() }
-    val matches by produceState<ShelfMatches?>(null, query.trim(), shelf, retry, all) {
-        if (query.isBlank()) {
+    val matches by produceState<ShelfMatches?>(null, search.query.trim(), search.shelf, retry, all) {
+        if (search.query.isBlank()) {
             value = null
         } else {
             value = null
             delay(190)
             value = try {
-                ShelfMatches(search, vm.matchingBodies(query, shelf))
+                ShelfMatches(search, vm.matchingBodies(search.query, search.shelf))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -266,40 +266,11 @@ internal fun ConversationManager(
                 val compact = maxHeight < 490.dp
                 val focus = LocalFocusManager.current
                 Column(Modifier.widthIn(max = 820.dp).fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onClose, enabled = !busy) {
-                            Icon(LumoIcons.Back, stringResource(R.string.lib_close))
-                        }
-                        if (!compact) {
-                            Text(stringResource(R.string.lib_manage), style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.lib_done)) }
-                        } else {
-                            ManagerSearch(query, !busy, Modifier.weight(1f)) { selected = emptySet(); query = it }
-                            var menu by remember { mutableStateOf(false) }
-                            Box {
-                                TextButton(onClick = { menu = true }, enabled = !busy) {
-                                    Text(stringResource(filter.label()), maxLines = 1)
-                                    Icon(LumoIcons.ChevronDown, null, Modifier.size(16.dp))
-                                }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    LibraryFilter.entries.forEach { kind ->
-                                        DropdownMenuItem(text = { Text(stringResource(kind.label())) }, onClick = {
-                                            focus.clearFocus()
-                                            if (filter != kind) { selected = emptySet(); filter = kind }
-                                            menu = false
-                                        })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (!compact) {
-                        ManagerSearch(query, !busy, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                            selected = emptySet()
-                            query = it
-                        }
-                    }
+                    ManagerHeader(
+                        compact = compact, query = query, filter = filter, busy = busy, onClose = onClose,
+                        onFilter = { if (filter != it) { selected = emptySet(); filter = it } },
+                        onQuery = { selected = emptySet(); query = it },
+                    )
                     if (!compact || picked.isEmpty()) {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -454,7 +425,7 @@ internal fun ConversationManager(
                         }
                     }
                 }
-                LibraryNotice(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = if (picked.isEmpty()) 6.dp else 66.dp))
+                LibraryNotice(vm)
             }
         }
         confirm?.let { request ->
@@ -466,10 +437,70 @@ internal fun ConversationManager(
     }
 }
 
+/**
+ * Keep a single text field in the same composition slot. Opening a soft keyboard can cross
+ * the compact threshold mid-composition, including while a Pinyin IME owns the text.
+ */
+@Composable
+internal fun ManagerHeader(
+    compact: Boolean,
+    query: String,
+    filter: LibraryFilter,
+    busy: Boolean,
+    onClose: () -> Unit,
+    onFilter: (LibraryFilter) -> Unit,
+    onQuery: (String) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    if (!compact) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose, enabled = !busy) {
+                Icon(LumoIcons.Back, stringResource(R.string.lib_close))
+            }
+            Text(stringResource(R.string.lib_manage), style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.lib_done)) }
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = if (compact) 8.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (compact) {
+            IconButton(onClick = onClose, enabled = !busy) {
+                Icon(LumoIcons.Back, stringResource(R.string.lib_close))
+            }
+        }
+        ManagerSearch(query, !busy, Modifier.weight(1f), onQuery)
+        if (compact) {
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { menu = true }, enabled = !busy) {
+                    Text(stringResource(filter.label()), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 76.dp))
+                    Icon(LumoIcons.ChevronDown, null, Modifier.size(16.dp))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    LibraryFilter.entries.forEach { kind ->
+                        DropdownMenuItem(text = { Text(stringResource(kind.label())) }, onClick = {
+                            focus.clearFocus()
+                            onFilter(kind)
+                            menu = false
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ManagerSearch(query: String, enabled: Boolean, modifier: Modifier, onValue: (String) -> Unit) {
+    val focus = LocalFocusManager.current
     OutlinedTextField(
-        value = query, onValueChange = { if (it.length <= 240) onValue(it) },
+        value = query, onValueChange = { onValue(it.take(240)) },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focus.clearFocus() }),
         modifier = modifier, enabled = enabled, singleLine = true, shape = RoundedCornerShape(19.dp),
         leadingIcon = { Icon(LumoIcons.Search, null) },
         placeholder = { Text(stringResource(R.string.lib_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },

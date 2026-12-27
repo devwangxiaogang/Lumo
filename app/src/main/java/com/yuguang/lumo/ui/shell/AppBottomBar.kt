@@ -7,6 +7,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -67,6 +68,7 @@ fun AppBottomBar(
     dark: Boolean = false,
     onSelect: (AppSection) -> Unit,
     onNewChat: (() -> Unit)? = null,
+    onNewNote: (() -> Unit)? = null,
 ) {
     val palette = LocalLumoPalette.current
     val scheme = MaterialTheme.colorScheme
@@ -181,7 +183,9 @@ fun AppBottomBar(
                     }
                     .liquidGlass(shape = CircleShape, tone = GlassTone.Paper, level = 1f)
                     .semantics { contentDescription = newChatLabel }
-                    .clickable(
+                    .combinedClickable(
+                        onLongClickLabel = if (onNewNote != null) stringResource(R.string.sp_note) else null,
+                        onLongClick = onNewNote,
                         interactionSource = interaction,
                         indication = null,
                         role = Role.Button,

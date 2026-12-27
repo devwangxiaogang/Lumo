@@ -92,6 +92,7 @@ data class TranslateUiState(
     val livePhase: LivePhase = LivePhase.Idle,
     val hearing: Boolean = true,
     val liveSaved: Boolean = false,
+    val captionLanguage: String = "",
     val sourceCaption: String = "",
     val targetCaption: String = "",
     val sourcePartial: String = "",
@@ -155,6 +156,9 @@ class TranslateViewModel @Inject constructor(
     internal val pendingReply: TranslationReplySource?
         get() = replySource?.takeIf { it.matches(memberClient.sessionRevision.value, speechRouteRevision()) }
 
+    internal var liveSelection by mutableStateOf<LiveSelection?>(null)
+        private set
+    private var closingLive: Job? = null
     private var liveJob: Job? = null
     @Volatile private var liveAudio: Channel<ByteArray>? = null
     private var liveGateway: GatewayConfig? = null
@@ -274,6 +278,7 @@ class TranslateViewModel @Inject constructor(
             return
         }
         explicitTab = true
+        if (state.tab != tab) closeReply()
         if (rememberChoice) uiPreferences.edit().putString("last_tab", tab.name).apply()
         if (tab != TranslateTab.Text && state.tab == TranslateTab.Text) {
             closeReply()
@@ -344,6 +349,7 @@ class TranslateViewModel @Inject constructor(
     }
 
     private fun invalidatePhotoResult() {
+        if (state.tab == TranslateTab.Photo) closeReply()
         photoRequests.invalidate()
         state = state.copy(
             photoRunning = false,
@@ -377,7 +383,7 @@ class TranslateViewModel @Inject constructor(
                         photoFallback = result.fallback,
                     )
                     runCatching {
-                        translations.insert(
+                        insertTranslation(
                             TranslationEntity(
                                 kind = "PHOTO",
                                 // 空串表示「自动检测」，记录详情按语言表显示为「自动」。
@@ -431,7 +437,20 @@ class TranslateViewModel @Inject constructor(
         textRoute = route
         if (!identityChanged && !changed) return
         previews.clear()
-        if (identityChanged) clearInput() else invalidateText()
+        if (identityChanged) {
+            if (state.livePhase.active) stopLive()
+            if (state.facePhase.active) stopFace()
+            if (state.tab == TranslateTab.Photo) clearPhoto()
+            state = state.copy(
+                livePhase = LivePhase.Idle, liveSaved = false, sourceCaption = "", targetCaption = "",
+                sourcePartial = "", targetPartial = "", facePhase = LivePhase.Idle, faceTurns = emptyList(),
+                facePending = null,
+            )
+            clearInput()
+        } else {
+            if (state.tab == TranslateTab.Photo) invalidatePhotoResult()
+            invalidateText()
+        }
     }
 
     private fun stopTextSpeech() {
@@ -454,8 +473,51 @@ class TranslateViewModel @Inject constructor(
         )
     }
 
+    /** Stop first. A frozen picker never grows when a late server event arrives. */
+    internal fun pickLiveReply() {
+        if (state.tab != TranslateTab.Live || state.sourceCaption.isBlank() || liveSelection != null) return
+        val session = memberClient.sessionRevision.value
+        val route = speechRouteRevision()
+        val transcript = state.sourceCaption
+        val language = state.captionLanguage.ifBlank { state.liveSourceLang }
+        val selection = LiveSelection.latest(transcript, language) ?: return
+        if (state.livePhase.active) stopLive()
+        stopPresentationAudio()
+        viewModelScope.launch {
+            closingLive?.join()
+            if (state.tab == TranslateTab.Live && state.livePhase == LivePhase.Ended &&
+                state.sourceCaption == transcript && memberClient.sessionRevision.value == session &&
+                speechRouteRevision() == route && liveSelection == null && replySource == null) {
+                liveSelection = selection
+            }
+        }
+    }
+
+    internal fun useLiveSelection(selection: LiveSelection, mask: Int) {
+        if (selection !== liveSelection || state.tab != TranslateTab.Live || state.livePhase.active) return
+        val selected = selection.source(mask)
+        if (selected.isBlank() || selected.length > 8_000) return
+        refreshTextRoute()
+        if (selection !== liveSelection) return
+        liveSelection = null
+        replySource = TranslationReplySource(
+            selected, selection.language, memberClient.sessionRevision.value, speechRouteRevision(),
+        )
+    }
+
+    internal fun usePhotoLine(line: com.yuguang.lumo.data.PhotoLine, intent: String) {
+        refreshTextRoute()
+        if (state.tab != TranslateTab.Photo || state.photoRunning || state.photoPreparing ||
+            line.source.isBlank() || state.photoLines.none { it === line }) return
+        stopPresentationAudio()
+        replySource = TranslationReplySource(
+            line.source.trim(), "", memberClient.sessionRevision.value, speechRouteRevision(), initialIntent = intent,
+        )
+    }
+
     fun closeReply() {
         replySource = null
+        liveSelection = null
     }
 
     private fun invalidateText() {
@@ -919,8 +981,18 @@ class TranslateViewModel @Inject constructor(
         )
     }
 
+    private fun refreshStudyWidget() {
+        // A widget update must not turn a successful database write into a failed save.
+        runCatching { com.yuguang.lumo.ui.review.StudyWidget.refresh(context) }
+    }
+
+    private suspend fun insertTranslation(record: TranslationEntity) {
+        translations.insert(record)
+        refreshStudyWidget()
+    }
+
     private suspend fun saveTextRecord(request: TranslationKey, translated: String) {
-        translations.insert(
+        insertTranslation(
             TranslationEntity(
                 kind = "TEXT",
                 sourceLang = request.source,
@@ -960,9 +1032,10 @@ class TranslateViewModel @Inject constructor(
             stopLive()
             return
         }
+        closeReply()
         val opening = settingsRepository.observeGateway().value
         liveGateway = opening
-        state = state.copy(livePhase = LivePhase.Connecting, hearing = true, liveSaved = false,
+        state = state.copy(livePhase = LivePhase.Connecting, hearing = true, liveSaved = false, captionLanguage = state.liveSourceLang,
             message = null, sourceCaption = "", targetCaption = "", sourcePartial = "", targetPartial = "")
         liveJob = viewModelScope.launch {
             authorizeAst(opening)?.let { problem ->
@@ -1083,6 +1156,7 @@ class TranslateViewModel @Inject constructor(
         liveGateway = null
         audio?.close()
         val job = liveJob
+        closingLive = job
         liveJob = null
         finishLiveSession()
         job?.cancel()
@@ -1090,10 +1164,11 @@ class TranslateViewModel @Inject constructor(
 
     private fun finishLiveSession() {
         player.stop()
-        val transcript = appendLine(state.sourceCaption, state.sourcePartial).trim()
+        val committed = state.sourceCaption.trim()
+        val transcript = appendLine(committed, state.sourcePartial).trim()
         val translation = appendLine(state.targetCaption, state.targetPartial).trim()
         val keep = transcript.isNotBlank() || translation.isNotBlank()
-        if (keep) saveLiveRecord(transcript, translation)
+        if (keep) saveLiveRecord(transcript, translation, committed.length)
         state = state.copy(
             livePhase = if (keep) LivePhase.Ended else LivePhase.Idle,
             liveSaved = keep,
@@ -1360,7 +1435,7 @@ class TranslateViewModel @Inject constructor(
     private fun saveFaceRecord(turns: List<FaceTurn>) {
         viewModelScope.launch {
             turns.groupBy { it.side }.forEach { (side, group) ->
-                translations.insert(
+                insertTranslation(
                     TranslationEntity(
                         kind = "FACE",
                         sourceLang = group.first().from,
@@ -1414,6 +1489,7 @@ class TranslateViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val count = translations.deleteSelected(kind, rows.map { it.id })
+                if (count > 0) refreshStudyWidget()
                 if (kind == "TEXT") {
                     previews.clear()
                     if (rows.any { it.sourceText == state.input.trim() && it.targetText == state.output }) {
@@ -1505,16 +1581,17 @@ class TranslateViewModel @Inject constructor(
         }
     }
 
-    private fun saveLiveRecord(source: String, target: String) {
+    private fun saveLiveRecord(source: String, target: String, committedLength: Int) {
+        val snapshot = state
         viewModelScope.launch {
-            translations.insert(
+            insertTranslation(
                 TranslationEntity(
                     kind = "LIVE",
-                    sourceLang = state.liveSourceLang,
-                    targetLang = state.liveTargetLang,
+                    sourceLang = snapshot.captionLanguage.ifBlank { snapshot.liveSourceLang },
+                    targetLang = snapshot.liveTargetLang,
                     sourceText = source,
                     targetText = target,
-                    option = state.liveVoice.name,
+                    option = LiveTranscript.option(snapshot.liveVoice.name, committedLength),
                     createdAt = System.currentTimeMillis(),
                 ),
             )
@@ -1577,10 +1654,9 @@ class TranslateViewModel @Inject constructor(
                 }
             }
         } finally {
-            runCatching {
-                record.stop()
-                record.release()
-            }
+            runCatching { record.stop() }
+            // A cancelled handshake may stop before startRecording. Always release the recorder.
+            runCatching { record.release() }
             runCatching { echo?.release() }
             runCatching { noise?.release() }
         }
@@ -1617,7 +1693,7 @@ class TranslateViewModel @Inject constructor(
         val sentence = line.trim()
         if (sentence.isEmpty()) return current
         val base = current.trimEnd()
-        if (base.endsWith(sentence)) return base
+        if (base.substringAfterLast('\n') == sentence) return base
         return if (base.isEmpty()) sentence else "$base\n$sentence"
     }
 
@@ -1659,26 +1735,24 @@ private fun hasLanguageSignal(text: String): Boolean {
     return letters + cjk >= 2
 }
 
-private fun commitLine(existing: String, incoming: String): String {
+/**
+ * The provider emits partial and final events separately, without a stable sentence ID.
+ * Preserve complete distinct finals even if one occurs inside the other, including negation
+ * and amounts. Treat only exact replays or added sentence-final punctuation as the same row.
+ */
+internal fun commitLine(existing: String, incoming: String): String {
     val line = incoming.trim()
     if (line.isBlank()) return existing
-    val lines = existing.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-    if (lines.isEmpty()) return line
-    val last = lines.last()
-    if (sameUtterance(last, line)) lines[lines.lastIndex] = line else lines += line
-    return lines.joinToString("\n")
+    if (existing.isBlank()) return line
+    val start = existing.lastIndexOf('\n') + 1
+    val last = existing.substring(start)
+    if (line == last) return existing
+    if (last.isNotBlank() && line.length > last.length && line.startsWith(last) &&
+        line.substring(last.length).all { it in "。.!！?？" }) {
+        return existing.substring(0, start) + line
+    }
+    return existing + "\n" + line
 }
-
-private fun sameUtterance(previous: String, next: String): Boolean {
-    val left = previous.trimEnd { it in SENTENCE_END }
-    val right = next.trimEnd { it in SENTENCE_END }
-    if (left.isEmpty() || right.isEmpty()) return false
-    if (left == right) return true
-    if (minOf(left.length, right.length) < 4) return false
-    return left.startsWith(right) || right.startsWith(left) || left.contains(right) || right.contains(left)
-}
-
-private const val SENTENCE_END = "。！？.!?，, "
 
 /** 同传译文是 16 kHz、16 bit 的 PCM，收到就播放。播放期间记下结束时间，避免麦克风把译文再送回去。 */
 private class LivePlayer {

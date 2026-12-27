@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="home_feature_hub">Explore AI tools</string>
-    <string name="home_feature_hub_summary">Workshop · Council · Memory map · Knowledge · MCP</string>
+    <string name="home_feature_hub_summary">Quick note · Review cards · Workshop · More</string>
     <string name="home_tools_expanded">Expanded</string>
     <string name="home_tools_collapsed">Collapsed</string>
     <string name="home_searching">Searching messages…</string>

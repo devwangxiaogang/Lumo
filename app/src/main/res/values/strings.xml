@@ -6,7 +6,7 @@
     <string name="section_settings">设置</string>
     <string name="back">返回</string>
     <string name="new_chat">新对话</string>
-    <string name="keys_in_settings">密钥在侧边栏的设置里填写。</string>
+    <string name="keys_in_settings">也可以点右上角的「我」配置服务。</string>
     <string name="start">开始</string>
     <string name="change_model">更换模型</string>
     <string name="cancel">取消</string>
@@ -410,7 +410,7 @@
     <string name="nav_translate">翻译</string>
     <string name="nav_voice">语音</string>
     <string name="quick_backup">备份</string>
-    <string name="search_hint">搜索会话、消息</string>
+    <string name="search_hint">搜索会话、译文、作品和功能</string>
     <string name="search_empty">没有找到相关会话</string>
     <string name="conversation_group_pinned">置顶</string>
     <string name="conversation_group_today">今天</string>

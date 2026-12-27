@@ -1,5 +1,12 @@
 package com.yuguang.lumo.ui.list
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -156,6 +163,12 @@ fun ConversationListScreen(
     onOpenKnowledge: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
     onOpenSearchHit: (Long, Long) -> Unit = { id, _ -> onOpenChat(id) },
+    onOpenSavedArtifact: (Long) -> Unit = {},
+    onAppearance: () -> Unit = {},
+    onOpenStats: () -> Unit = {},
+    onOpenNote: () -> Unit = {},
+    onReviewCards: () -> Unit = {},
+    onOpenTab: (com.yuguang.lumo.ui.translate.TranslateTab) -> Unit = {},
     viewModel: ConversationListViewModel = hiltViewModel(),
 ) {
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -172,6 +185,32 @@ fun ConversationListScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var toolsExpanded by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var openedTranslation by remember { mutableStateOf<Long?>(null) }
+    val listState = rememberLazyListState()
+    val focus = LocalFocusManager.current
+    val focusSearch = remember { FocusRequester() }
+    val pull = rememberSearchGesture(!searchOpen && viewModel.manager == null) {
+        if (!listState.canScrollBackward) searchOpen = true
+    }
+    fun closeSearch() {
+        focus.clearFocus()
+        searchOpen = false
+        query = ""
+        viewModel.searchMessages("")
+    }
+    BackHandler(enabled = searchOpen && viewModel.manager == null && openedTranslation == null) { closeSearch() }
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) {
+            listState.scrollToItem(0)
+            withFrameNanos { }
+            runCatching { focusSearch.requestFocus() }
+        }
+    }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        viewModel.loadCatalogAfterFirstFrame()
+    }
     LaunchedEffect(Unit) {
         viewModel.refreshStarting()
         viewModel.searchMessages(if (searchOpen) query else "")
@@ -221,7 +260,9 @@ fun ConversationListScreen(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
         ) { padding ->
             LazyColumn(
+                state = listState,
                 modifier = Modifier
+                    .nestedScroll(pull)
                     .fillMaxSize()
                     .padding(padding)
                     .statusBarsPadding()
@@ -233,13 +274,7 @@ fun ConversationListScreen(
                     HomeHeader(
                         poemRes = poemRes,
                         searchOpen = searchOpen,
-                        onToggleSearch = {
-                            searchOpen = !searchOpen
-                            if (!searchOpen) {
-                                query = ""
-                                viewModel.searchMessages("")
-                            }
-                        },
+                        onToggleSearch = { if (searchOpen) closeSearch() else searchOpen = true },
                         onOpenSettings = { onNavigate(AppSection.Settings) },
                         onOpenAccount = onOpenAccount,
                         onOpenBackup = onOpenBackup,
@@ -253,14 +288,12 @@ fun ConversationListScreen(
                         SearchField(
                             query = query,
                             onQuery = {
-                                query = it
-                                viewModel.searchMessages(it)
+                                query = it.take(240)
+                                viewModel.searchMessages(query)
                             },
-                            onClose = {
-                                searchOpen = false
-                                query = ""
-                                viewModel.searchMessages("")
-                            },
+                            requester = focusSearch,
+                            onManage = { viewModel.manager = LibraryEntry(query = query) },
+                            onClose = ::closeSearch,
                         )
                     }
                 }
@@ -284,11 +317,59 @@ fun ConversationListScreen(
                             onOpenMemoryMap = onOpenMemoryMap,
                             onOpenKnowledge = onOpenKnowledge,
                             onOpenMcp = onOpenMcp,
+                            onOpenNote = onOpenNote,
+                            onReview = onReviewCards,
                         )
                     }
                 }
 
-                if (library.isNotEmpty()) {
+                if (searchOpen) {
+                    item(key = "search-shortcuts", contentType = "search-actions") {
+                        ActionShelf(
+                            listOf(
+                                SpotlightAction(R.string.sp_note, LumoIcons.Mic, "灵感 记事 录音 随手记 语音笔记 capture thought memo", onOpenNote),
+                                SpotlightAction(R.string.sp_recall, LumoIcons.TextLines, "记忆 复习 双语 学习 打卡 单词 练习 practice flashcards", onReviewCards),
+                                SpotlightAction(R.string.nav_translate, LumoIcons.Translate, "翻译 文字 双语 translate") { onOpenTab(com.yuguang.lumo.ui.translate.TranslateTab.Text) },
+                                SpotlightAction(R.string.tab_live, LumoIcons.Realtime, "同传 实时字幕 会议 live meeting") { onOpenTab(com.yuguang.lumo.ui.translate.TranslateTab.Live) },
+                                SpotlightAction(R.string.tab_face, LumoIcons.Face, "对面 双面 face") { onOpenTab(com.yuguang.lumo.ui.translate.TranslateTab.Face) },
+                                SpotlightAction(R.string.tab_photo, LumoIcons.Camera, "拍照 菜单 图片 camera photo") { onOpenTab(com.yuguang.lumo.ui.translate.TranslateTab.Photo) },
+                                SpotlightAction(R.string.nav_voice, LumoIcons.Voice, "通话 实时 麦克风 打电话 voice call") { onNavigate(AppSection.VoiceChat) },
+                                SpotlightAction(R.string.workshop_title, LumoIcons.Craft, "作品 工具 画卷 html app artifact", onOpenWorkshop),
+                                SpotlightAction(R.string.settings_section_appearance, LumoIcons.Brush, "外观 主题 皮肤 深色 黑暗 壁纸 theme dark appearance", onAppearance),
+                                SpotlightAction(R.string.sp_pin, LumoIcons.Archive, "历史 删除 恢复 归档 清理 空白 回收站 置顶 trash restore archive") {
+                                    viewModel.manager = LibraryEntry()
+                                },
+                                SpotlightAction(R.string.member_menu, LumoIcons.Person, "登录 会员 订阅 购买 注册 收费 账户 account plan", onOpenAccount),
+                                SpotlightAction(R.string.rag_title, LumoIcons.Knowledge, "资料 文件 知识库 rag knowledge", onOpenKnowledge),
+                                SpotlightAction(R.string.memory_map_title, LumoIcons.MindMap, "记忆 星图 memory", onOpenMemoryMap),
+                                SpotlightAction(R.string.stats_title, LumoIcons.Chart, "费用 成本 token usage", onOpenStats),
+                                SpotlightAction(R.string.arena_title, LumoIcons.Trophy, "模型 对比 arena", onOpenArena),
+                                SpotlightAction(R.string.council_title, LumoIcons.Council, "讨论 辩论 圆桌 council", onOpenCouncil),
+                                SpotlightAction(R.string.mcp_title, LumoIcons.Mcp, "mcp 工具", onOpenMcp),
+                                SpotlightAction(R.string.backup_title, LumoIcons.Archive, "导出 导入 备份 backup export", onOpenBackup),
+                                SpotlightAction(R.string.nav_new_chat, LumoIcons.Chat, "提问 聊天 新建 chat") { showCreate = true },
+                            ), query,
+                        )
+                    }
+                    if (query.isNotBlank() && viewModel.libraryHits.isNotEmpty()) {
+                        item(key = "library-hits", contentType = "group-header") {
+                            GroupSeal(stringResource(R.string.sp_hits), "本")
+                        }
+                        items(viewModel.libraryHits, key = { "source-" + it.area + "-" + it.id },
+                            contentType = { "library-hit" }) { hit ->
+                            LocalResult(hit) {
+                                when (hit.area) {
+                                    "translation" -> openedTranslation = hit.id
+                                    "artifact" -> onOpenSavedArtifact(hit.id)
+                                    "memory" -> onOpenMemoryMap()
+                                    "knowledge" -> onOpenKnowledge()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (library.isNotEmpty() && !searchOpen) {
                     item(key = "manage", contentType = "library-actions") {
                         LibraryLauncher(library, query, dense, viewModel::setDenseList) { viewModel.manager = it }
                     }
@@ -297,10 +378,10 @@ fun ConversationListScreen(
                 // 消息正文检索结果：标题命中的会话照常显示，正文命中的另起一组。
                 if (query.isNotBlank()) {
                     val hits = viewModel.hits
-                    item(key = "hit-header", contentType = "group-header") {
+                    if (hits.isNotEmpty() || viewModel.searchFailed || viewModel.searching) item(key = "hit-header", contentType = "group-header") {
                         GroupSeal(stringResource(R.string.search_in_messages), "文")
                     }
-                    if (hits.isEmpty() || viewModel.searchFailed) {
+                    if (viewModel.searching || viewModel.searchFailed) {
                         item(key = "hit-status", contentType = "status") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -328,17 +409,18 @@ fun ConversationListScreen(
                     }
                 }
 
-                if (conversations.isEmpty()) {
+                if (conversations.isEmpty() && !searchOpen) {
                     item(key = "empty-state", contentType = "empty") {
                         EmptyState(
                             onStartChat = { showCreate = true },
                             onOpenSettings = { onNavigate(AppSection.Settings) },
                         )
                     }
-                } else if (filtered.isEmpty()) {
+                } else if (query.isNotBlank() && filtered.isEmpty() && viewModel.hits.isEmpty() &&
+                    viewModel.libraryHits.isEmpty() && !viewModel.searching && !viewModel.searchFailed) {
                     item(key = "search-empty", contentType = "status") {
                         Text(
-                            stringResource(R.string.search_empty),
+                            stringResource(R.string.sp_query_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 24.dp),
@@ -387,10 +469,11 @@ fun ConversationListScreen(
             }
         }
         if (viewModel.manager == null) {
-            LibraryNotice(viewModel, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+            LibraryNotice(viewModel)
         }
     }
 
+    openedTranslation?.let { id -> TranslationLookup(id, viewModel) { openedTranslation = null } }
     viewModel.manager?.let { entry ->
         ConversationManager(
             entry, library, viewModel, onOpenChat,
@@ -800,7 +883,9 @@ private fun SearchGlassButton(
 @Composable
 private fun SearchField(
     query: String,
+    requester: FocusRequester,
     onQuery: (String) -> Unit,
+    onManage: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -822,7 +907,7 @@ private fun SearchField(
         BasicTextField(
             value = query,
             onValueChange = onQuery,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).focusRequester(requester),
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -830,7 +915,7 @@ private fun SearchField(
                 Box {
                     if (query.isEmpty()) {
                         Text(
-                            text = stringResource(R.string.search_hint),
+                            text = stringResource(R.string.sp_search),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -839,7 +924,12 @@ private fun SearchField(
                 }
             },
         )
-        IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+        if (query.isNotBlank()) {
+            TextButton(onClick = onManage) {
+                Text(stringResource(R.string.lib_manage_short))
+            }
+        }
+        IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
             Icon(
                 imageVector = LumoIcons.Close,
                 contentDescription = stringResource(R.string.close),
@@ -860,10 +950,14 @@ private fun FeatureHub(
     onOpenMemoryMap: () -> Unit,
     onOpenKnowledge: () -> Unit,
     onOpenMcp: () -> Unit,
+    onOpenNote: () -> Unit,
+    onReview: () -> Unit,
 ) {
     val title = stringResource(R.string.home_feature_hub)
     val expandedLabel = stringResource(if (expanded) R.string.home_tools_expanded else R.string.home_tools_collapsed)
     val tools = listOf(
+        HomeFeature(LumoIcons.Mic, stringResource(R.string.sp_note), onOpenNote),
+        HomeFeature(LumoIcons.TextLines, stringResource(R.string.sp_recall), onReview),
         HomeFeature(LumoIcons.Craft, stringResource(R.string.workshop_title), onOpenWorkshop),
         HomeFeature(LumoIcons.Council, stringResource(R.string.council_title), onOpenCouncil),
         HomeFeature(LumoIcons.Sparkles, stringResource(R.string.memory_map_title), onOpenMemoryMap),

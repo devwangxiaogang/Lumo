@@ -13,6 +13,9 @@ import com.yuguang.lumo.data.local.ConversationSummaryRow
 import com.yuguang.lumo.data.local.LibraryRow
 import com.yuguang.lumo.data.local.MessageDao
 import com.yuguang.lumo.data.local.MessageEntity
+import com.yuguang.lumo.data.local.BranchChanged
+import com.yuguang.lumo.data.local.ConversationUnavailable
+import com.yuguang.lumo.data.local.StartedTurn
 import com.yuguang.lumo.data.mcp.ToolApprovalBus
 import com.yuguang.lumo.data.remote.DoubaoProvider
 import com.yuguang.lumo.data.remote.GeminiImageClient
@@ -47,15 +50,18 @@ import com.yuguang.lumo.domain.model.ToolCallRequest
 import com.yuguang.lumo.domain.model.WireMessage
 import com.yuguang.lumo.domain.model.freeFallbackChain
 import com.yuguang.lumo.domain.model.historyStartIndex
-import com.yuguang.lumo.domain.model.overlayStreaming
+import com.yuguang.lumo.domain.model.StreamingOverlay
+import com.yuguang.lumo.domain.model.StreamingText
 import com.yuguang.lumo.domain.model.ChatStreamBuffer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -97,8 +103,9 @@ class ChatRepositoryImpl @Inject constructor(
     private val json: Json,
     @AppScope private val appScope: CoroutineScope,
 ) : ChatRepository {
-    private val jobs = ConcurrentHashMap<Long, Job>()
-    private val activeIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val owners = GenerationOwners()
+
+    private fun isBusy(conversationId: Long): Boolean = owners.isBusy(conversationId)
 
     /** 正在生成中的正文只留在内存里，避免每个 token 都写一次数据库。 */
     private val streaming = MutableStateFlow<Map<Long, StreamingText>>(emptyMap())
@@ -118,7 +125,7 @@ class ChatRepositoryImpl @Inject constructor(
             .distinctUntilChanged()
             .flowOn(Dispatchers.Default)
 
-    override fun protectedConversationIds(): Set<Long> = jobs.keys.toSet() + drafts.keys.toSet()
+    override fun protectedConversationIds(): Set<Long> = owners.ids() + drafts.keys.toSet()
 
     override fun observeConversation(id: Long): Flow<Conversation?> =
         conversationDao.observe(id).map { row -> row?.toDomain() }
@@ -135,29 +142,17 @@ class ChatRepositoryImpl @Inject constructor(
             }
         }.flowOn(Dispatchers.Default)
         return flow {
-            // Clearing the in-memory producer can beat Room's final result. Keep the last
-            // published prefix for this collector only, until the pending row settles.
-            var last: StreamingText? = null
+            val overlay = StreamingOverlay()
             combine(snapshots, streaming.map { it[conversationId] }.distinctUntilChanged()) { snapshot, live ->
-                val current = live ?: last
-                if (current == null) return@combine snapshot
-                val pending = snapshot.lastOrNull { it.id == current.messageId }
-                if (pending?.status != MessageStatus.STREAMING) {
-                    last = null
-                    return@combine snapshot
-                }
-                last = current
-                snapshot.overlayStreaming(
-                    current.messageId,
-                    if (pending.content.length > current.content.length) pending.content else current.content,
-                    if (pending.reasoning.length > current.reasoning.length) pending.reasoning else current.reasoning,
-                )
+                overlay.merge(snapshot, live)
             }.collect { emit(it) }
         }
     }
 
-    override fun isGenerating(conversationId: Long): Flow<Boolean> =
-        activeIds.map { conversationId in it }.distinctUntilChanged()
+    override suspend fun missingLeafFallback(conversationId: Long, cursor: Long): Long? =
+        messageDao.missingLeafFallback(conversationId, cursor)
+
+    override fun isGenerating(conversationId: Long): Flow<Boolean> = owners.observe(conversationId)
 
     private val blankMutex = Mutex()
     private var lastBlank: Long? = null
@@ -189,7 +184,7 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun updateModel(conversationId: Long, model: String): String? {
         val chosen = model.trim()
         if (chosen.isEmpty()) return context.getString(R.string.choose_model_error)
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
         val conversation = conversationDao.get(conversationId) ?: return context.getString(R.string.conversation_missing)
         conversationDao.update(
             conversation.copy(model = chosen, updatedAt = System.currentTimeMillis()),
@@ -198,7 +193,7 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun updateSystemPrompt(conversationId: Long, prompt: String): String? {
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
         val conversation = conversationDao.get(conversationId) ?: return context.getString(R.string.conversation_missing)
         conversationDao.update(
             conversation.copy(
@@ -255,11 +250,11 @@ class ChatRepositoryImpl @Inject constructor(
     ): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && imageUris.isEmpty()) return context.getString(R.string.enter_message)
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
         if (imageUris.size > ChatMediaStore.MAX_ATTACHMENTS) {
             return context.getString(R.string.too_many_images, ChatMediaStore.MAX_ATTACHMENTS)
         }
-        val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
+        val prepared = prepare(conversationId) ?: return context.getString(R.string.stream_conversation_unavailable)
         val (conversation, provider, config) = prepared
         // 仅显式画图模式触发生图，避免「画一张…」等口语误劫持普通聊天。
         val shouldDraw = drawMode
@@ -284,30 +279,21 @@ class ChatRepositoryImpl @Inject constructor(
         if (imageUris.isNotEmpty() && imported.isEmpty()) {
             return context.getString(R.string.image_import_failed)
         }
-        if (!start(conversation.id) {
-                if (shouldDraw) {
-                    generateImage(
-                        conversation = conversation,
-                        prompt = trimmed.ifBlank { context.getString(R.string.draw_default_prompt) },
-                        imported = imported,
-                        insertUser = true,
-                        parentId = conversation.leafMessageId,
-                        target = requireNotNull(imageTarget),
-                    )
-                } else {
-                    generate(conversation, provider, config, trimmed, imported, conversation.leafMessageId)
-                }
+        val prompt = if (shouldDraw) trimmed.ifBlank { context.getString(R.string.draw_default_prompt) } else trimmed
+        val reason = start(conversation, conversation.leafMessageId, prompt, imported, shouldDraw) { turn ->
+            if (shouldDraw) {
+                generateImage(conversation, prompt, imported, turn, requireNotNull(imageTarget))
+            } else {
+                generate(conversation, provider, config, turn)
             }
-        ) {
-            mediaStore.deletePaths(imported.map { it.path })
-            return context.getString(R.string.generating)
         }
-        return null
+        if (reason != null) mediaStore.deletePaths(imported.map { it.path })
+        return reason
     }
 
     override suspend fun retry(conversationId: Long): String? {
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
-        val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
+        val prepared = prepare(conversationId) ?: return context.getString(R.string.stream_conversation_unavailable)
         val (conversation, provider, config) = prepared
         // 只重试激活路径上的失败助手消息：别的分支可能也有失败记录，不能误删。
         val path = activePath(conversation)
@@ -327,68 +313,37 @@ class ChatRepositoryImpl @Inject constructor(
             if (rejected != null) return rejected
         }
         // 1.3 起不删除失败回复：在同一父节点下新增兄弟助手消息，旧回复可用切换器找回。
-        if (!start(conversation.id) {
-                if (drawRetry) {
-                    val refs = user?.let {
-                        attachmentDao.forMessage(it.id)
-                            .filter { it.source == AttachmentSource.USER.name }
-                            .map { attachment -> ChatMediaStore.ImportedImage(attachment.localPath, attachment.mime) }
-                    }.orEmpty()
-                    generateImage(
-                        conversation = conversation,
-                        prompt = prompt.ifBlank { context.getString(R.string.draw_default_prompt) },
-                        imported = refs,
-                        insertUser = false,
-                        parentId = last.parentId,
-                        target = requireNotNull(retryTarget),
-                    )
-                } else {
-                    // 当前 leaf 还是那条失败的助手消息，直接在这种位置补一条兄弟回复。
-                    generate(
-                        conversation = conversation,
-                        provider = provider,
-                        config = config,
-                        newUserText = null,
-                        imported = emptyList(),
-                        parentId = last.parentId,
-                    )
-                }
-            }
-        ) {
-            return context.getString(R.string.generating)
+        val refs = if (drawRetry && user != null) {
+            attachmentDao.forMessage(user.id).filter { it.source == AttachmentSource.USER.name }
+                .map { ChatMediaStore.ImportedImage(it.localPath, it.mime) }
+        } else emptyList()
+        return start(conversation, last.parentId, userText = null, drawing = drawRetry) { turn ->
+            if (drawRetry) {
+                generateImage(
+                    conversation, prompt.ifBlank { context.getString(R.string.draw_default_prompt) },
+                    refs, turn, requireNotNull(retryTarget),
+                )
+            } else generate(conversation, provider, config, turn)
         }
-        return null
     }
 
     override suspend fun editAndSend(conversationId: Long, messageId: Long, newText: String): String? {
         val trimmed = newText.trim()
         if (trimmed.isEmpty()) return context.getString(R.string.enter_message)
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
-        val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
+        val prepared = prepare(conversationId) ?: return context.getString(R.string.stream_conversation_unavailable)
         val (conversation, provider, config) = prepared
         val target = messageDao.byId(messageId) ?: return context.getString(R.string.nothing_to_retry)
         if (target.conversationId != conversationId) return context.getString(R.string.nothing_to_retry)
         val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
         if (rejected != null) return rejected
-        if (!start(conversation.id) {
-                // 新用户消息挂在被编辑消息的父节点下，成为同级的兄弟分支。
-                generate(
-                    conversation = conversation,
-                    provider = provider,
-                    config = config,
-                    newUserText = trimmed,
-                    imported = emptyList(),
-                    parentId = target.parentId,
-                )
-            }
-        ) {
-            return context.getString(R.string.generating)
+        return start(conversation, target.parentId, trimmed) { turn ->
+            generate(conversation, provider, config, turn)
         }
-        return null
     }
 
     override suspend fun switchBranch(conversationId: Long, messageId: Long): String? {
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
         val conversation = conversationDao.get(conversationId)
             ?: return context.getString(R.string.conversation_missing)
         val target = messageDao.byId(messageId) ?: return context.getString(R.string.nothing_to_retry)
@@ -414,8 +369,8 @@ class ChatRepositoryImpl @Inject constructor(
     ): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return context.getString(R.string.enter_message)
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
-        val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
+        val prepared = prepare(conversationId) ?: return context.getString(R.string.stream_conversation_unavailable)
         val (conversation, provider, config) = prepared
         val target = messageDao.byId(nodeId) ?: return context.getString(R.string.nothing_to_retry)
         if (target.conversationId != conversationId) return context.getString(R.string.nothing_to_retry)
@@ -424,31 +379,10 @@ class ChatRepositoryImpl @Inject constructor(
         // USER 节点同级裂变（避免 USER→USER）；ASSISTANT 节点直接向下追问。
         val parentId = if (target.role == Role.USER.name) target.parentId else target.id
         val override = modelOverride?.trim()?.takeIf { it.isNotBlank() && it != conversation.model }
-        val effectiveConversation = if (override != null) {
-            conversationDao.touch(
-                id = conversation.id,
-                title = conversation.title,
-                model = override,
-                updatedAt = System.currentTimeMillis(),
-            )
-            conversation.copy(model = override)
-        } else {
-            conversation
+        val effective = if (override != null) conversation.copy(model = override) else conversation
+        return start(effective, parentId, trimmed) { turn ->
+            generate(effective, provider, config, turn)
         }
-        if (!start(effectiveConversation.id) {
-                generate(
-                    conversation = effectiveConversation,
-                    provider = provider,
-                    config = config,
-                    newUserText = trimmed,
-                    imported = emptyList(),
-                    parentId = parentId,
-                )
-            }
-        ) {
-            return context.getString(R.string.generating)
-        }
-        return null
     }
 
     override suspend fun mergeBranches(
@@ -458,8 +392,8 @@ class ChatRepositoryImpl @Inject constructor(
         mode: MergeMode,
         userInstruction: String,
     ): String? {
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
-        val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
+        val prepared = prepare(conversationId) ?: return context.getString(R.string.stream_conversation_unavailable)
         val (conversation, provider, config) = prepared
         val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
         if (rejected != null) return rejected
@@ -480,20 +414,9 @@ class ChatRepositoryImpl @Inject constructor(
             hasArtifacts = hasArtifacts,
             isEnglish = isEnglish,
         )
-        if (!start(conversation.id) {
-                generate(
-                    conversation = conversation,
-                    provider = provider,
-                    config = config,
-                    newUserText = prompt,
-                    imported = emptyList(),
-                    parentId = mergeParentId,
-                )
-            }
-        ) {
-            return context.getString(R.string.generating)
+        return start(conversation, mergeParentId, prompt) { turn ->
+            generate(conversation, provider, config, turn)
         }
-        return null
     }
 
     /** 当前激活路径（含 FAILED，生成历史时再按状态过滤）。 */
@@ -510,13 +433,15 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override fun stop(conversationId: Long) {
-        jobs[conversationId]?.cancel()
+        owners.cancel(conversationId)
     }
 
     private suspend fun prepare(conversationId: Long): Triple<ConversationEntity, ProviderId, ProviderConfig>? {
         val conversation = conversationDao.get(conversationId) ?: return null
         val provider = runCatching { ProviderId.valueOf(conversation.provider) }.getOrNull() ?: return null
-        return Triple(conversation, provider, settingsRepository.get(provider))
+        val config = settingsRepository.get(provider)
+        val model = conversation.model.ifBlank { config.model.ifBlank { provider.defaultModel } }
+        return Triple(conversation.copy(model = model), provider, config)
     }
 
     private fun rejectIfBusyOrMissingKey(
@@ -524,7 +449,7 @@ class ChatRepositoryImpl @Inject constructor(
         provider: ProviderId,
         config: ProviderConfig,
     ): String? {
-        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
+        if (isBusy(conversationId)) return context.getString(R.string.generating)
         // 免密钥车道（免费池 / 自定义端点）不校验 Key，也不再拦截发送。
         if (config.apiKey.isBlank() && provider.requiresKey) {
             return context.getString(R.string.need_provider_key, context.getString(provider.nameRes))
@@ -532,107 +457,90 @@ class ChatRepositoryImpl @Inject constructor(
         return null
     }
 
-    private fun start(conversationId: Long, block: suspend () -> Unit): Boolean {
-        // 先建一个惰性任务，等占位成功后再真正启动，避免两次快速发送都插入了用户消息。
-        val job = appScope.launch(start = CoroutineStart.LAZY) { block() }
-        var claimed = false
-        jobs.compute(conversationId) { _, existing ->
-            if (existing != null && !existing.isCompleted) {
-                claimed = false
-                existing
-            } else {
-                claimed = true
-                job
-            }
-        }
-        if (!claimed) {
-            job.cancel()
-            return false
-        }
-        activeIds.update { it + conversationId }
-        job.invokeOnCompletion {
-            jobs.compute(conversationId) { _, current ->
-                if (current !== job) current else {
-                    activeIds.update { ids -> ids - conversationId }
-                    null
+    /**
+     * Claim before writing and acknowledge only the local transaction. The request continues
+     * in appScope so leaving a page does not cancel a submitted conversation.
+     */
+    private suspend fun start(
+        conversation: ConversationEntity,
+        parentId: Long,
+        userText: String?,
+        imported: List<ChatMediaStore.ImportedImage> = emptyList(),
+        drawing: Boolean = false,
+        block: suspend (StartedTurn) -> Unit,
+    ): String? {
+        val failure = context.getString(R.string.stream_save_failed)
+        val accepted = CompletableDeferred<String?>()
+        val id = conversation.id
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
+            val turn = try {
+                // A cancellation racing the commit must still receive the placeholder id for cleanup.
+                withContext(NonCancellable) {
+                    val now = System.currentTimeMillis()
+                    val user = userText?.let {
+                        MessageEntity(
+                            conversationId = id, role = Role.USER.name, content = it,
+                            status = MessageStatus.DONE.name, createdAt = now, parentId = parentId,
+                        )
+                    }
+                    val pending = MessageEntity(
+                        conversationId = id, role = Role.ASSISTANT.name,
+                        content = if (drawing) context.getString(R.string.drawing_in_progress) else "",
+                        status = MessageStatus.STREAMING.name, createdAt = now, parentId = parentId,
+                    )
+                    val title = if (userText != null && isUntitled(conversation.title)) {
+                        userText.take(24).ifBlank {
+                            context.getString(if (drawing) R.string.draw_message_title else R.string.image_message_title)
+                        }
+                    } else conversation.title
+                    val files = imported.mapIndexed { index, image ->
+                        AttachmentEntity(
+                            messageId = 0L, conversationId = id, localPath = image.path, mime = image.mime,
+                            source = AttachmentSource.USER.name, sortOrder = index,
+                        )
+                    }
+                    messageDao.beginTurn(conversation, user, files, pending, title)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val reason = when (error) {
+                    is ConversationUnavailable -> context.getString(R.string.stream_conversation_unavailable)
+                    is BranchChanged -> context.getString(R.string.stream_branch_changed)
+                    else -> failure
+                }
+                accepted.complete(reason)
+                return@launch
             }
+            accepted.complete(null)
+            block(turn)
+        }
+        if (!owners.claim(id, job)) {
+            job.cancel()
+            return context.getString(R.string.generating)
+        }
+        job.invokeOnCompletion {
+            owners.release(id, job)
+            // Also unblock a caller if an already-cancelled app scope never ran the lazy job.
+            accepted.complete(failure)
         }
         job.start()
-        return true
+        return accepted.await()
     }
 
     private suspend fun generate(
         conversation: ConversationEntity,
         provider: ProviderId,
         config: ProviderConfig,
-        newUserText: String?,
-        imported: List<ChatMediaStore.ImportedImage>,
-        parentId: Long,
+        turn: StartedTurn,
     ) {
-        var assistantId = 0L
-        var userId = 0L
+        val assistantId = turn.assistantId
         val output = ChatStreamBuffer(SystemClock.elapsedRealtime())
         var terminal = false
         try {
-            val now = System.currentTimeMillis()
-            val userText = newUserText.orEmpty()
-            if (newUserText != null || imported.isNotEmpty()) {
-                userId = messageDao.insertAndActivate(
-                    MessageEntity(
-                        conversationId = conversation.id,
-                        role = Role.USER.name,
-                        content = userText,
-                        status = MessageStatus.DONE.name,
-                        createdAt = now,
-                        parentId = parentId,
-                    ),
-                )
-                if (imported.isNotEmpty()) {
-                    attachmentDao.insertAll(
-                        imported.mapIndexed { index, image ->
-                            AttachmentEntity(
-                                messageId = userId,
-                                conversationId = conversation.id,
-                                localPath = image.path,
-                                mime = image.mime,
-                                source = AttachmentSource.USER.name,
-                                sortOrder = index,
-                            )
-                        },
-                    )
-                }
-            }
-            val model = conversation.model.ifBlank {
-                config.model.ifBlank { provider.defaultModel }
-            }
-            // 用列级更新而不是整行覆盖：整行写回会把刚推进的 leafMessageId 冲回旧值。
-            conversationDao.touch(
-                id = conversation.id,
-                title = if ((newUserText != null || imported.isNotEmpty()) &&
-                    isUntitled(conversation.title)
-                ) {
-                    userText.take(24).ifBlank { context.getString(R.string.image_message_title) }
-                } else {
-                    conversation.title
-                },
-                model = model,
-                updatedAt = now,
-            )
-            assistantId = insertStreamingRow(
-                MessageEntity(
-                    conversationId = conversation.id,
-                    role = Role.ASSISTANT.name,
-                    content = "",
-                    status = MessageStatus.STREAMING.name,
-                    createdAt = System.currentTimeMillis(),
-                    // 新用户消息刚插入时用它作父节点；重试时为原用户消息。
-                    parentId = if (userId != 0L) userId else parentId,
-                ),
-            )
-            // 本轮的用户消息（新插入的，或重试时已有的那条）就是历史回溯的起点。
-            val historyLeaf = if (userId != 0L) userId else parentId
-            val messages = buildWireHistory(conversation, historyLeaf)
+            currentCoroutineContext().ensureActive()
+            val model = conversation.model
+            val messages = buildWireHistory(conversation, turn.historyLeaf)
             val doubaoKeyReady = settingsRepository.get(ProviderId.DOUBAO).apiKey.isNotBlank()
             val geminiKeyReady = settingsRepository.get(ProviderId.GEMINI).apiKey.isNotBlank()
             val enableTool = (provider == ProviderId.DOUBAO && doubaoKeyReady) ||
@@ -810,13 +718,13 @@ class ChatRepositoryImpl @Inject constructor(
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
                 finishCancelled(
-                    conversation.id, assistantId, userId.takeIf { it > 0L } ?: conversation.leafMessageId,
+                    conversation.id, assistantId, turn.fallbackLeaf,
                     output.answerText(), output.reasoningText(), terminal,
                 )
             }
             throw cancelled
         } catch (error: Exception) {
-            if (assistantId != 0L && !terminal) {
+            if (!terminal) {
                 messageDao.updateBody(
                     assistantId,
                     output.answerText(),
@@ -829,11 +737,6 @@ class ChatRepositoryImpl @Inject constructor(
             streaming.update { it - conversation.id }
         }
     }
-
-    // If cancellation races Room's commit, still return the id so cancellation can
-    // discard exactly the placeholder it owns.
-    private suspend fun insertStreamingRow(row: MessageEntity): Long =
-        withContext(NonCancellable) { messageDao.insertAndActivate(row) }
 
     /**
      * 异步提炼长期记忆。
@@ -915,61 +818,13 @@ class ChatRepositoryImpl @Inject constructor(
         conversation: ConversationEntity,
         prompt: String,
         imported: List<ChatMediaStore.ImportedImage>,
-        insertUser: Boolean,
-        parentId: Long,
+        turn: StartedTurn,
         target: ImageTarget,
     ) {
-        var assistantId = 0L
-        var userId = 0L
+        val assistantId = turn.assistantId
         var terminal = false
         try {
-            val now = System.currentTimeMillis()
-            if (insertUser) {
-                userId = messageDao.insertAndActivate(
-                    MessageEntity(
-                        conversationId = conversation.id,
-                        role = Role.USER.name,
-                        content = prompt,
-                        status = MessageStatus.DONE.name,
-                        createdAt = now,
-                        parentId = parentId,
-                    ),
-                )
-                if (imported.isNotEmpty()) {
-                    attachmentDao.insertAll(
-                        imported.mapIndexed { index, image ->
-                            AttachmentEntity(
-                                messageId = userId,
-                                conversationId = conversation.id,
-                                localPath = image.path,
-                                mime = image.mime,
-                                source = AttachmentSource.USER.name,
-                                sortOrder = index,
-                            )
-                        },
-                    )
-                }
-                conversationDao.touch(
-                    id = conversation.id,
-                    title = if (isUntitled(conversation.title)) {
-                        prompt.take(24).ifBlank { context.getString(R.string.draw_message_title) }
-                    } else {
-                        conversation.title
-                    },
-                    model = conversation.model,
-                    updatedAt = now,
-                )
-            }
-            assistantId = insertStreamingRow(
-                MessageEntity(
-                    conversationId = conversation.id,
-                    role = Role.ASSISTANT.name,
-                    content = context.getString(R.string.drawing_in_progress),
-                    status = MessageStatus.STREAMING.name,
-                    createdAt = System.currentTimeMillis(),
-                    parentId = if (userId != 0L) userId else parentId,
-                ),
-            )
+            currentCoroutineContext().ensureActive()
             val usedGemini = attachGeneratedImage(assistantId, conversation, prompt, imported, target)
             val doneRes = if (usedGemini) R.string.draw_done_gemini else R.string.draw_done_seedream
             messageDao.updateBody(
@@ -981,16 +836,16 @@ class ChatRepositoryImpl @Inject constructor(
             )
             terminal = true
         } catch (cancelled: CancellationException) {
-            if (assistantId != 0L && !terminal) {
+            if (!terminal) {
                 withContext(NonCancellable) {
                     messageDao.discardPending(
-                        conversation.id, assistantId, userId.takeIf { it > 0L } ?: conversation.leafMessageId,
+                        conversation.id, assistantId, turn.fallbackLeaf,
                     )
                 }
             }
             throw cancelled
         } catch (error: Exception) {
-            if (assistantId != 0L && !terminal) {
+            if (!terminal) {
                 messageDao.updateBody(
                     assistantId,
                     context.getString(R.string.drawing_in_progress),
@@ -1167,12 +1022,6 @@ class ChatRepositoryImpl @Inject constructor(
             messageDao.updateBody(assistantId, content, reasoning, MessageStatus.DONE.name, "")
         }
     }
-
-    private data class StreamingText(
-        val messageId: Long,
-        val content: String,
-        val reasoning: String,
-    )
 
     /**
      * 空标题表示还没自动命名。旧版本把本地化的「新对话」写进了库，
