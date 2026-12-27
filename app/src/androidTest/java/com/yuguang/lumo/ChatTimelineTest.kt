@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -27,6 +28,9 @@ import com.yuguang.lumo.domain.model.ChatMessage
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.Role
 import com.yuguang.lumo.ui.chat.ChatTimeline
+import com.yuguang.lumo.ui.chat.ChatPathProjection
+import com.yuguang.lumo.ui.chat.MarkdownText
+import com.yuguang.lumo.domain.model.overlayStreaming
 import com.yuguang.lumo.ui.theme.AiTheme
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.After
@@ -84,7 +88,11 @@ class ChatTimelineTest {
                     onMissing = { error("Reading position unexpectedly lost") },
                     modifier = Modifier.fillMaxWidth().height(320.dp),
                 ) { message, _ ->
-                    Box(Modifier.fillMaxWidth().height(70.dp).testTag("row_" + message.id))
+                    Box(Modifier.fillMaxWidth().height(70.dp).testTag("row_" + message.id)) {
+                        if (message.id == 4L && message.parentId == 3L) {
+                            MarkdownText(message.content, streaming = message.status == MessageStatus.STREAMING)
+                        }
+                    }
                 }
             }
         }
@@ -131,6 +139,29 @@ class ChatTimelineTest {
             check(sent.tryEmit(Unit))
         }
         assertRowVisible(42)
+    }
+
+    @Test fun followUpRendersBothPrefixesBeforeRowIsMarkedDone() {
+        val branch = ChatPathProjection()
+        val original = listOf(row(1).copy(role = Role.USER), row(2).copy(parentId = 1))
+        val pending = original + row(3).copy(parentId = 2, role = Role.USER) +
+            row(4).copy(parentId = 3, content = "", status = MessageStatus.STREAMING)
+        messages = branch.projectObserved(original, 2).messages
+        showTimeline()
+        assertRowVisible(2)
+        for (piece in listOf("first words", "first words and next part")) {
+            compose.runOnIdle {
+                messages = branch.projectObserved(pending.overlayStreaming(4, piece, ""), 4).messages
+            }
+            assertRowVisible(4)
+            compose.onNodeWithText(piece).assertIsDisplayed()
+            compose.runOnIdle { check(messages.last().status == MessageStatus.STREAMING) }
+        }
+        compose.runOnIdle {
+            val done = pending.dropLast(1) + pending.last().copy(content = "final words", status = MessageStatus.DONE)
+            messages = branch.projectObserved(done, 4).messages
+        }
+        compose.onNodeWithText("final words").assertIsDisplayed()
     }
 
     @Test fun scrollingBackPausesEvenIfAWholeNewMessageArrives() {

@@ -7,9 +7,14 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 `Android 7.0+` · `Kotlin 2.4` · `Jetpack Compose` · `Material 3` · `MITNC-1.0`
 
 - 包名：`com.yuguang.lumo`
-- 版本：`1.5 (versionCode 6)`
+- 版本：`1.5.1 (versionCode 7)`
 
 ---
+
+## 1.5.1 连续问答流式显示
+
+- 普通聊天发送追问、修改旧问题或重试时，生成中的回答现在立即进入当前分支。收到首段就显示，不需要等到全部生成完。停止时保留已生成文字。详情见[对话阅读与追问](docs/对话阅读与追问.md)。
+- [1.5.1 升级与验证记录](docs/Lumo-1.5.1-验证记录.md)包含连续追问、重试、取消及 OPPO 同包名换签的数据核对结果。
 
 ## 1.5 对话整理、双语接话与性能改进
 
@@ -21,7 +26,7 @@ Android 上的 AI 助手：和 DeepSeek、豆包（火山方舟）对话，做�
 
 ### Android 签名
 
-日常调试保留默认签名。准备上传 Google Play 时，按[签名配置与上传前核对](docs/Google-Play-订阅与发布指南.md#三先建立内部测试版本)准备仓库外的上传密钥，使用 `-PlumoSigning=release` 构建签名 AAB。仅在受控本地测试时用 `-PlumoSigning=shared` 明确让 Debug 和 Release 同签。Play 最终下发的 APK 采用应用签名证书。当前 OPPO 测试版的签名不随这项配置改变。
+日常调试保留默认签名。准备上传 Google Play 时，按[签名配置与上传前核对](docs/Google-Play-订阅与发布指南.md#三先建立内部测试版本)准备仓库外的上传密钥，使用 `-PlumoSigning=release` 构建签名 AAB。仅在受控本地测试时用 `-PlumoSigning=shared` 明确让 Debug 和 Release 同签。Play 最终下发的 APK 采用应用签名证书。已安装的 OPPO 测试版通过签名轮换保留原有数据，普通共用签名构建不会自动附加轮换证明。
 
 ## 1.4 账户、会员与双语卡片
 
@@ -386,11 +391,12 @@ app/src/main/java/com/yuguang/lumo/
 
 ## 测试
 
-- 单元测试：**244 个用例、0 失败**（SSE 解码与思考字段别名、流式渲染、协议解析、历史预算、语言规则、模型能力、档位路由、免费语种边界、朗读切句、斜杠指令、图片译文解析、分支索引、Markdown 块缓存、翻译代次、备份预算、内存密钥存储）。
-- 仪器测试：**14 个用例、0 失败**
-  - 迁移链 3 → 6 / 4 → 6 / 5 → 6（`MigrationTestHelper` 按导出 schema 校验：`parentId` 回填、`leafMessageId` 游标、FTS 回填、擂台表结构），2 → 3 用手工建库覆盖（v2 未导出过 schema）。
-  - 备份导入：树与叶子 round-trip、更新版本被拒、缺索引被拒、非法 JSON 不落地、角色缺失整体回滚、失败时清理孤儿图片。
-- Lint：`lintDebug` **0 error**（原 13 个：`java.time` 在 minSdk 24 会崩、录音权限、Compose 不可观察 Locale / 回调里读资源）。
+1.5.1 的本地验证结果见[版本记录](docs/Lumo-1.5.1-验证记录.md)。
+
+- JVM 单元测试通过 **461 项**，覆盖流式更新、分支投影、消息与附件、翻译代次、朗读和语音等逻辑。
+- Android 17 隔离模拟器通过 **84 项**仪器测试，覆盖数据库迁移、备份还原、界面交互和中途停止。分段回归使用离线模型，不消耗真实账户额度。
+- 数据库沿用版本 8。迁移测试以旧版表结构为起点，检查升级后的消息、索引、分支和整理状态。
+- 使用 `:app:lintDebug` 检查安卓代码与资源。执行设备测试时，应只连接准备好测试数据的专用设备或模拟器。
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -400,7 +406,7 @@ app/src/main/java/com/yuguang/lumo/
 
 ### 持续集成
 
-`.github/workflows/android.yml`：PR 上跑单测 + lint + 打包；迁移与备份测试单独一个模拟器 job。里程碑在 `.github/workflows/pages.yml`（只发文档）。
+`.github/workflows/android.yml` 在推送到 `master` 或提交 PR 时执行单测、静态检查和 Debug 构建，并用独立模拟器执行仪器测试。`.github/workflows/pages.yml` 在 `master` 的文档发生变更时发布文档。
 
 ---
 

@@ -60,6 +60,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -133,9 +134,25 @@ class ChatRepositoryImpl @Inject constructor(
                 row.toDomain(byMessage[row.id].orEmpty().map { it.toDomain() })
             }
         }.flowOn(Dispatchers.Default)
-        return combine(snapshots, streaming.map { it[conversationId] }.distinctUntilChanged()) { snapshot, live ->
-            if (live == null) snapshot
-            else snapshot.overlayStreaming(live.messageId, live.content, live.reasoning)
+        return flow {
+            // Clearing the in-memory producer can beat Room's final result. Keep the last
+            // published prefix for this collector only, until the pending row settles.
+            var last: StreamingText? = null
+            combine(snapshots, streaming.map { it[conversationId] }.distinctUntilChanged()) { snapshot, live ->
+                val current = live ?: last
+                if (current == null) return@combine snapshot
+                val pending = snapshot.lastOrNull { it.id == current.messageId }
+                if (pending?.status != MessageStatus.STREAMING) {
+                    last = null
+                    return@combine snapshot
+                }
+                last = current
+                snapshot.overlayStreaming(
+                    current.messageId,
+                    if (pending.content.length > current.content.length) pending.content else current.content,
+                    if (pending.reasoning.length > current.reasoning.length) pending.reasoning else current.reasoning,
+                )
+            }.collect { emit(it) }
         }
     }
 
@@ -172,7 +189,7 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun updateModel(conversationId: Long, model: String): String? {
         val chosen = model.trim()
         if (chosen.isEmpty()) return context.getString(R.string.choose_model_error)
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         val conversation = conversationDao.get(conversationId) ?: return context.getString(R.string.conversation_missing)
         conversationDao.update(
             conversation.copy(model = chosen, updatedAt = System.currentTimeMillis()),
@@ -181,7 +198,7 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun updateSystemPrompt(conversationId: Long, prompt: String): String? {
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         val conversation = conversationDao.get(conversationId) ?: return context.getString(R.string.conversation_missing)
         conversationDao.update(
             conversation.copy(
@@ -238,7 +255,7 @@ class ChatRepositoryImpl @Inject constructor(
     ): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && imageUris.isEmpty()) return context.getString(R.string.enter_message)
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         if (imageUris.size > ChatMediaStore.MAX_ATTACHMENTS) {
             return context.getString(R.string.too_many_images, ChatMediaStore.MAX_ATTACHMENTS)
         }
@@ -289,7 +306,7 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun retry(conversationId: Long): String? {
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
         val (conversation, provider, config) = prepared
         // 只重试激活路径上的失败助手消息：别的分支可能也有失败记录，不能误删。
@@ -346,7 +363,7 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun editAndSend(conversationId: Long, messageId: Long, newText: String): String? {
         val trimmed = newText.trim()
         if (trimmed.isEmpty()) return context.getString(R.string.enter_message)
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
         val (conversation, provider, config) = prepared
         val target = messageDao.byId(messageId) ?: return context.getString(R.string.nothing_to_retry)
@@ -371,7 +388,7 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun switchBranch(conversationId: Long, messageId: Long): String? {
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         val conversation = conversationDao.get(conversationId)
             ?: return context.getString(R.string.conversation_missing)
         val target = messageDao.byId(messageId) ?: return context.getString(R.string.nothing_to_retry)
@@ -397,7 +414,7 @@ class ChatRepositoryImpl @Inject constructor(
     ): String? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return context.getString(R.string.enter_message)
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
         val (conversation, provider, config) = prepared
         val target = messageDao.byId(nodeId) ?: return context.getString(R.string.nothing_to_retry)
@@ -441,7 +458,7 @@ class ChatRepositoryImpl @Inject constructor(
         mode: MergeMode,
         userInstruction: String,
     ): String? {
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         val prepared = prepare(conversationId) ?: return context.getString(R.string.conversation_missing)
         val (conversation, provider, config) = prepared
         val rejected = rejectIfBusyOrMissingKey(conversationId, provider, config)
@@ -507,7 +524,7 @@ class ChatRepositoryImpl @Inject constructor(
         provider: ProviderId,
         config: ProviderConfig,
     ): String? {
-        if (jobs[conversationId]?.isActive == true) return context.getString(R.string.generating)
+        if (jobs[conversationId]?.isCompleted == false) return context.getString(R.string.generating)
         // 免密钥车道（免费池 / 自定义端点）不校验 Key，也不再拦截发送。
         if (config.apiKey.isBlank() && provider.requiresKey) {
             return context.getString(R.string.need_provider_key, context.getString(provider.nameRes))
@@ -520,7 +537,7 @@ class ChatRepositoryImpl @Inject constructor(
         val job = appScope.launch(start = CoroutineStart.LAZY) { block() }
         var claimed = false
         jobs.compute(conversationId) { _, existing ->
-            if (existing?.isActive == true) {
+            if (existing != null && !existing.isCompleted) {
                 claimed = false
                 existing
             } else {
@@ -534,8 +551,12 @@ class ChatRepositoryImpl @Inject constructor(
         }
         activeIds.update { it + conversationId }
         job.invokeOnCompletion {
-            jobs.remove(conversationId, job)
-            activeIds.update { ids -> ids - conversationId }
+            jobs.compute(conversationId) { _, current ->
+                if (current !== job) current else {
+                    activeIds.update { ids -> ids - conversationId }
+                    null
+                }
+            }
         }
         job.start()
         return true
@@ -557,7 +578,7 @@ class ChatRepositoryImpl @Inject constructor(
             val now = System.currentTimeMillis()
             val userText = newUserText.orEmpty()
             if (newUserText != null || imported.isNotEmpty()) {
-                userId = messageDao.insert(
+                userId = messageDao.insertAndActivate(
                     MessageEntity(
                         conversationId = conversation.id,
                         role = Role.USER.name,
@@ -598,7 +619,7 @@ class ChatRepositoryImpl @Inject constructor(
                 model = model,
                 updatedAt = now,
             )
-            assistantId = messageDao.insert(
+            assistantId = insertStreamingRow(
                 MessageEntity(
                     conversationId = conversation.id,
                     role = Role.ASSISTANT.name,
@@ -697,6 +718,7 @@ class ChatRepositoryImpl @Inject constructor(
                         is StreamEvent.Failed -> failed = event.message
                     }
                 }
+                if (!completed && failed == null) failed = context.getString(R.string.request_failed)
                 if (failed != null) {
                     messageDao.updateBody(
                         assistantId,
@@ -708,7 +730,6 @@ class ChatRepositoryImpl @Inject constructor(
                     terminal = true
                     break
                 }
-                if (!completed) break
 
                 // 生图工具走豆包 Seedream 或 Gemini Nano Banana 的独立分支。
                 val imageCall = pendingTools.firstOrNull { call ->
@@ -787,7 +808,12 @@ class ChatRepositoryImpl @Inject constructor(
                 round++
             }
         } catch (cancelled: CancellationException) {
-            finishCancelled(assistantId, output.answerText(), output.reasoningText(), terminal)
+            withContext(NonCancellable) {
+                finishCancelled(
+                    conversation.id, assistantId, userId.takeIf { it > 0L } ?: conversation.leafMessageId,
+                    output.answerText(), output.reasoningText(), terminal,
+                )
+            }
             throw cancelled
         } catch (error: Exception) {
             if (assistantId != 0L && !terminal) {
@@ -800,28 +826,14 @@ class ChatRepositoryImpl @Inject constructor(
                 )
             }
         } finally {
-            // 收尾后以数据库为准；这里只清理内存里的流式副本。
             streaming.update { it - conversation.id }
-            // 成功/失败/取消三种收尾都把 leaf 指向本轮助手消息，
-            // 助手被删（空回复取消）时退回用户消息，避免 leaf 悬空。
-            // NonCancellable：取消路径里普通 suspend 调用会立刻再次抛出。
-            withContext(NonCancellable) { markLeaf(conversation.id, assistantId, userId) }
         }
     }
 
-    /**
-     * 本轮结束后推进分支游标。
-     *
-     * 游标必须指向「刚刚产生的这条回复」，否则下一句会挂到旧分支上。
-     */
-    private suspend fun markLeaf(conversationId: Long, assistantId: Long, userId: Long) {
-        val leaf = when {
-            assistantId != 0L && messageDao.byId(assistantId) != null -> assistantId
-            userId != 0L -> userId
-            else -> 0L
-        }
-        if (leaf > 0L) conversationDao.setLeaf(conversationId, leaf)
-    }
+    // If cancellation races Room's commit, still return the id so cancellation can
+    // discard exactly the placeholder it owns.
+    private suspend fun insertStreamingRow(row: MessageEntity): Long =
+        withContext(NonCancellable) { messageDao.insertAndActivate(row) }
 
     /**
      * 异步提炼长期记忆。
@@ -913,7 +925,7 @@ class ChatRepositoryImpl @Inject constructor(
         try {
             val now = System.currentTimeMillis()
             if (insertUser) {
-                userId = messageDao.insert(
+                userId = messageDao.insertAndActivate(
                     MessageEntity(
                         conversationId = conversation.id,
                         role = Role.USER.name,
@@ -948,7 +960,7 @@ class ChatRepositoryImpl @Inject constructor(
                     updatedAt = now,
                 )
             }
-            assistantId = messageDao.insert(
+            assistantId = insertStreamingRow(
                 MessageEntity(
                     conversationId = conversation.id,
                     role = Role.ASSISTANT.name,
@@ -970,7 +982,11 @@ class ChatRepositoryImpl @Inject constructor(
             terminal = true
         } catch (cancelled: CancellationException) {
             if (assistantId != 0L && !terminal) {
-                messageDao.delete(assistantId)
+                withContext(NonCancellable) {
+                    messageDao.discardPending(
+                        conversation.id, assistantId, userId.takeIf { it > 0L } ?: conversation.leafMessageId,
+                    )
+                }
             }
             throw cancelled
         } catch (error: Exception) {
@@ -983,8 +999,6 @@ class ChatRepositoryImpl @Inject constructor(
                     DRAW_ERROR_PREFIX + (error.message ?: context.getString(R.string.image_gen_failed)),
                 )
             }
-        } finally {
-            withContext(NonCancellable) { markLeaf(conversation.id, assistantId, userId) }
         }
     }
 
@@ -1139,14 +1153,16 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     private suspend fun finishCancelled(
+        conversationId: Long,
         assistantId: Long,
+        fallbackLeaf: Long,
         content: String,
         reasoning: String,
         terminal: Boolean,
     ) {
         if (assistantId == 0L || terminal) return
         if (content.isBlank() && reasoning.isBlank()) {
-            messageDao.delete(assistantId)
+            messageDao.discardPending(conversationId, assistantId, fallbackLeaf)
         } else {
             messageDao.updateBody(assistantId, content, reasoning, MessageStatus.DONE.name, "")
         }

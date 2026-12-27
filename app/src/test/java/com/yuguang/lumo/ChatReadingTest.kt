@@ -7,6 +7,7 @@ import com.yuguang.lumo.domain.model.Conversation
 import com.yuguang.lumo.domain.model.MessageStatus
 import com.yuguang.lumo.domain.model.ProviderId
 import com.yuguang.lumo.domain.model.Role
+import com.yuguang.lumo.domain.model.overlayStreaming
 import com.yuguang.lumo.ui.chat.ChatPathProjection
 import com.yuguang.lumo.ui.chat.MAX_PASSAGE
 import com.yuguang.lumo.ui.chat.ReadingSource
@@ -121,6 +122,36 @@ class ChatReadingTest {
         assertEquals("new", changed.messages.last().content)
         assertEquals("正文 2", first.messages.last().content)
         assertEquals(1, projection.project(rows, 3).branches.getValue(3).index)
+    }
+
+    @Test fun observeNewLeafBeforeItsRowNeverFlashesOtherBranches() {
+        val projection = ChatPathProjection()
+        val old = listOf(row(1).copy(role = Role.USER), row(2, 1), row(3, 1, "hidden"))
+        val initial = projection.projectObserved(old, 2)
+        assertEquals(listOf(1L, 2L), initial.messages.map { it.id })
+        assertSame(initial, projection.projectObserved(old, 5))
+        val pending = old + row(4, 2).copy(role = Role.USER) +
+            row(5, 4, "").copy(status = MessageStatus.STREAMING)
+        val showing = projection.projectObserved(pending, 5)
+        assertEquals(listOf(1L, 2L, 4L, 5L), showing.messages.map { it.id })
+        assertSame(showing, projection.projectObserved(pending.dropLast(1), 5))
+        assertEquals(listOf(1L, 2L, 4L), projection.projectObserved(pending.dropLast(1), 4).messages.map { it.id })
+    }
+
+    @Test fun activeReplyCanStreamBeforeItsFinalDatabaseWrite() {
+        val projection = ChatPathProjection()
+        val old = listOf(row(1).copy(role = Role.USER), row(2, 1))
+        projection.projectObserved(old, 2)
+        val prompt = old + row(3, 2).copy(role = Role.USER)
+        val pending = prompt + row(4, 3, "").copy(status = MessageStatus.STREAMING)
+        // The old cursor really does hide row 4. The DAO advances it with the insert.
+        assertEquals(2L, projection.projectObserved(pending, 2).messages.last().id)
+        val partial = pending.overlayStreaming(4, "第一段", "")
+        val second = pending.overlayStreaming(4, "第一段和第二段", "")
+        assertEquals("第一段", projection.projectObserved(partial, 4).messages.last().content)
+        assertEquals("第一段和第二段", projection.projectObserved(second, 4).messages.last().content)
+        assertEquals(MessageStatus.STREAMING, projection.projectObserved(second, 4).messages.last().status)
+        assertEquals("最终结果", projection.projectObserved(prompt + row(4, 3, "最终结果"), 4).messages.last().content)
     }
 
     @Test fun projectionMatchesReferenceAfterBranchEditsReorderingAndLegacyImports() {

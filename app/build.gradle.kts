@@ -19,8 +19,8 @@ android {
         applicationId = "com.yuguang.lumo"
         minSdk = 24
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.5.1"
         // Public endpoint only. Never bundle a device token or server credential.
         val accounts = providers.gradleProperty("LUMO_ACCOUNT_ORIGIN").orNull.orEmpty().trimEnd('/')
         require(accounts.isEmpty() || accounts.matches(Regex("https://[A-Za-z0-9.-]+(:[0-9]{1,5})?")))

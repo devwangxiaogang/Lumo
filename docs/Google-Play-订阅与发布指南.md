@@ -1,4 +1,4 @@
-# 语光 1.5 · Google Play 订阅与发布指南
+# 语光 1.5.1 · Google Play 订阅与发布指南
 
 先创建应用和一个月度订阅。Google Play 负责显示当地价格、付款和续订。Lumo 网关负责核对购买凭证、确认订单和授予权益。账号登录和当前设备的免费使用已经可以独立工作。
 
@@ -8,7 +8,7 @@
 |---|---|
 | 应用名 | 语光 Lumo |
 | Android 软件包名 | `com.yuguang.lumo` |
-| 当前版本 | 1.5，版本代码 6 |
+| 当前版本 | 1.5.1，版本代码 7 |
 | 商品类型 | 订阅 |
 | 订阅名称 | 语光 Plus |
 | 商品 ID | `lumo_plus` |
@@ -35,7 +35,7 @@
 
 - **已经有应用**　先到 Play Console 核对该应用登记的上传证书。使用与它匹配的密钥。如果原密钥丢失，走 Play 的上传密钥重置流程。不要直接用新密钥替换。
 - **第一次上架**　建议让 Google 管理应用签名密钥，另建专用于上传的密钥。可以在 Android Studio 的 Build → Generate Signed App Bundle or APK → Android App Bundle → Create new 创建。将密钥库保存在仓库外，另留安全备份，密码与备份分开保管。不要在聊天、源码、提交、构建日志或公开附件里粘贴密钥或密码。
-- **保留现有 OPPO 数据**　手工安装的 1.5 APK 使用固定测试签名。普通 Gradle Debug、正式上传密钥及 Play 分发证书都可能与它不同。相同应用 ID 的覆盖安装需要证书匹配或有效的密钥轮换证明，并满足版本条件。先用另一台设备或隔离模拟器验证 Play 内部测试版本，不要为了改签名卸载当前 OPPO 包。见 [Android 应用更新规则](https://developer.android.com/google/play/app-updates?hl=zh-cn)。
+- **保留现有 OPPO 数据**　OPPO 上的 1.5.1 已从原固定测试签名通过[同包名签名轮换](Lumo-1.5.1-验证记录.md#同包名换签与安装)升级到新签名。普通 Gradle Debug、上传证书和 Play 分发证书可能不同。相同应用 ID 的覆盖安装需要证书匹配或有效的密钥轮换证明，并满足版本条件。先用另一台设备或隔离模拟器验证 Play 内部测试版本，不要为了改签名卸载当前 OPPO 包。见 [Android 应用更新规则](https://developer.android.com/google/play/app-updates?hl=zh-cn)。
 
 ### 在 Lumo 构建时使用签名
 
@@ -63,11 +63,11 @@
 & 'D:\gradle\android-build-control\build.ps1' fast :app:assembleDebug :app:assembleRelease :app:bundleRelease '-PlumoSigning=shared'
 ```
 
-本次用隔离副本和一次性证书验证了三种模式。共用模式的两个 APK 和 AAB 通过签名验证，签名证书的 SHA-256 一致，只有 Debug APK 可调试。无密钥时默认模式保留本地构建能力，两种严格模式均停止。临时私钥已删除，测试包未交付也未上传。真实上传还需核对 Play Console 登记的证书。
+签名配置曾用隔离副本和一次性证书验证三种模式。共用模式的两个 APK 和 AAB 通过签名验证，签名证书的 SHA-256 一致，只有 Debug APK 可调试。无密钥时默认模式保留本地构建能力，两种严格模式均停止。临时私钥已删除，测试包未交付也未上传。1.5.1 的真机 Debug 包另用长期密钥签署。本地已签名不代表 Play 已登记该证书。真实上传仍需核对 Play Console。
 
 ### 上传前核对
 
-1. 生产构建另需设置 Gradle 属性 `LUMO_ACCOUNT_ORIGIN` 为正式的 HTTPS 账户服务根地址。应用包名为 `com.yuguang.lumo`，当前代码版本号为 6。实际上传须使用 Play 接受的更高且未用过的版本代码。
+1. 生产构建另需设置 Gradle 属性 `LUMO_ACCOUNT_ORIGIN` 为正式的 HTTPS 账户服务根地址。应用包名为 `com.yuguang.lumo`，当前代码版本号为 7。实际上传须使用 Play 接受的更高且未用过的版本代码。
 2. 选择 `app/build/outputs/bundle/release/app-release.aab`。用 `jarsigner -verify` 验证 AAB 签名，再用 `keytool -printcert -jarfile` 查看签名证书 SHA-256。已登记的应用应同 Play Console 中的**上传证书**匹配。安装到手机的商店 APK 则与**应用签名证书**核对。此前交付的 `Lumo-1.5-Play-upload-unsigned.aab` 仍然未签名，不能直接提交。
 3. 在 Play Console 的内部测试轨道配置 Play 应用签名并上传签好的 Release AAB，核对包名、版本和 `com.android.vending.BILLING` 权限。添加测试邮箱后发布到内部测试轨道并保留加入链接。只需要验证实际商店签名时，直接通过内部测试安装。
 
@@ -92,7 +92,7 @@
 ## 六、用测试卡验收
 
 1. 在 Play 管理中心的“许可测试”里添加测试邮箱，并把同一个邮箱加入内部测试轨道。两处名单都要核对。[许可测试说明](https://support.google.com/googleplay/android-developer/answer/6062777?hl=zh-Hans)
-2. 用具有可用 Play 商店及结算服务的安卓设备登录测试邮箱，打开加入测试链接，选择参与并从 Play 安装。建议使用第二台设备。当前 OPPO 已装原签名测试版且持有免付费令牌，保留其应用数据。
+2. 用具有可用 Play 商店及结算服务的安卓设备登录测试邮箱，打开加入测试链接，选择参与并从 Play 安装。建议使用第二台设备。当前 OPPO 已装换签后的 1.5.1 Debug 版，保留原有设备授权和应用数据。不要用这台免付费设备判断普通订阅购买是否成功。
 3. 从“我 → 账户与卡片”注册普通账号。核对未订阅时免费功能可用、收费功能受限。点击订阅前确认价格、每月周期、续订说明和 Google Play 提供的测试付款方式。缺少测试付款标识时先停止，避免真实扣款。
 4. 依次验证成功、用户取消、待处理、重启后恢复、续费、取消自动续费、宽限期、暂停、到期、错误账号恢复及重复回调。支付成功后确认可同步卡片和使用收费语音，退出后旧会话应失效。取消自动续订后以 Google 返回的实际到期时间判断权益。[Google 结算测试指南](https://developer.android.com/google/play/billing/test)
 5. 单独检查特殊令牌设备。它应该显示“此设备已免付费”，免付费不代替普通测试账号的订阅验收。

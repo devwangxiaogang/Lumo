@@ -9,6 +9,7 @@ import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /** provider、model 存在会话上。换模型只改这一行，不改已经发出的消息。 */
@@ -286,6 +287,37 @@ interface MessageDao {
 
     @Insert
     suspend fun insert(entity: MessageEntity): Long
+
+    // Write the visible branch cursor with the new row. Waiting for the provider's
+    // final event hides the whole streaming turn behind the previous leaf.
+    @Transaction
+    suspend fun insertAndActivate(entity: MessageEntity): Long {
+        val id = insert(entity)
+        check(activate(entity.conversationId, id) == 1)
+        return id
+    }
+
+    @Query("UPDATE conversations SET leafMessageId = :messageId WHERE id = :conversationId AND trashedAt = 0")
+    suspend fun activate(conversationId: Long, messageId: Long): Int
+
+    @Transaction
+    suspend fun discardPending(conversationId: Long, assistantId: Long, fallbackLeaf: Long) {
+        if (removePending(conversationId, assistantId) == 1) {
+            restoreLeafIfSelected(conversationId, assistantId, fallbackLeaf)
+        }
+    }
+
+    @Query(
+        "DELETE FROM messages WHERE conversationId = :conversationId AND id = :assistantId " +
+            "AND role = 'ASSISTANT' AND status = 'STREAMING'",
+    )
+    suspend fun removePending(conversationId: Long, assistantId: Long): Int
+
+    @Query(
+        "UPDATE conversations SET leafMessageId = :fallbackLeaf " +
+            "WHERE id = :conversationId AND leafMessageId = :assistantId",
+    )
+    suspend fun restoreLeafIfSelected(conversationId: Long, assistantId: Long, fallbackLeaf: Long)
 
     /** 编辑并分支：按 id 取目标消息，用它定位同级的父节点。 */
     @Query("SELECT * FROM messages WHERE id = :id")

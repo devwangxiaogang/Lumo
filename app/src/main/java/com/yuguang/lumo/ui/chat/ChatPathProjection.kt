@@ -20,6 +20,19 @@ internal class ChatPathProjection {
     private var indices = IntArray(0)
     private var result = ChatPath()
 
+    /**
+     * Room invalidates the two queries in one transaction, but combine can still
+     * receive the new cursor before its row (or a discarded row before the fallback).
+     * Do not briefly display all sibling branches in that gap.
+     */
+    fun projectObserved(all: List<ChatMessage>, leafId: Long): ChatPath {
+        val old = source
+        if (old != null && leafId > 0L && (leaf != leafId || old.size != all.size) &&
+            all.none { it.id == leafId }
+        ) return result
+        return project(all, leafId)
+    }
+
     fun project(all: List<ChatMessage>, leafId: Long): ChatPath {
         val previous = source
         if (previous === all && leaf == leafId) return result

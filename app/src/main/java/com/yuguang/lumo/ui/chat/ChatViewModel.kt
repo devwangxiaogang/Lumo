@@ -209,7 +209,7 @@ class ChatViewModel @Inject constructor(
     private val timeline = flow {
         val projection = ChatPathProjection()
         combine(conversationFlow, repository.observeMessages(conversationId)) { conversation, all ->
-            conversation to projection.project(all, conversation?.leafMessageId ?: 0L)
+            conversation to projection.projectObserved(all, conversation?.leafMessageId ?: 0L)
         }.collect { emit(it) }
     }.flowOn(Dispatchers.Default).shareIn(
         viewModelScope,
