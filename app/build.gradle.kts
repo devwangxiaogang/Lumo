@@ -29,38 +29,56 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Upload signing must be created before the build types reference it.
+    // With no material, ordinary builds keep the stock debug key and an unsigned Release.
+    // Strict modes refuse to fall back to another certificate or an unsigned artifact.
+    val signingMode = providers.gradleProperty("lumoSigning").orElse("auto").get()
+    require(signingMode in setOf("auto", "release", "shared")) {
+        "Invalid lumoSigning. Choose auto, release or shared."
+    }
+    val signingProps = Properties()
+    val localProps = rootProject.file("local.properties")
+    if (localProps.isFile) FileInputStream(localProps).use { signingProps.load(it) }
+    fun signingValue(key: String): String? =
+        signingProps.getProperty(key)?.takeIf { it.isNotBlank() }
+            ?: System.getenv(key)?.takeIf { it.isNotBlank() }
+
+    val uploadStorePath = signingValue("RELEASE_STORE_FILE")
+    val uploadStorePassword = signingValue("RELEASE_STORE_PASSWORD")
+    val uploadAlias = signingValue("RELEASE_KEY_ALIAS")
+    val uploadKeyPassword = signingValue("RELEASE_KEY_PASSWORD")
+    val hasSigningInputs = listOf(uploadStorePath, uploadStorePassword, uploadAlias, uploadKeyPassword)
+        .any { it != null }
+    val uploadSigning = if (hasSigningInputs || signingMode != "auto") {
+        require(uploadStorePath != null && uploadStorePassword != null &&
+            uploadAlias != null && uploadKeyPassword != null) {
+            "Lumo upload signing is incomplete. Configure RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, " +
+                "RELEASE_KEY_ALIAS and RELEASE_KEY_PASSWORD outside the repository."
+        }
+        val store = rootProject.file(uploadStorePath)
+        require(store.isFile) { "Lumo signing failed: RELEASE_STORE_FILE is not a file." }
+        signingConfigs.create("release") {
+            storeFile = store
+            storePassword = uploadStorePassword
+            keyAlias = uploadAlias
+            keyPassword = uploadKeyPassword
+        }
+    } else null
+
     buildTypes {
         release {
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
-            signingConfig = signingConfigs.findByName("release")
+            signingConfig = uploadSigning
+        }
+        if (signingMode == "shared") {
+            // Explicit, local opt-in. This does not change debuggability or the app ID.
+            getByName("debug").signingConfig = requireNotNull(uploadSigning)
         }
     }
 
-    /**
-     * Release 签名。
-     *
-     * 材料只从本机 `local.properties` 或环境变量读，不进版本库；两者都没有时不注册
-     * signingConfig，release 照旧能构建（未签名包，可用于体积与混淆验证），
-     * 不会因为缺密钥让整条构建链失败。
-     */
-    val signingProps = Properties()
-    val localProps = rootProject.file("local.properties")
-    if (localProps.isFile) FileInputStream(localProps).use { signingProps.load(it) }
-    fun signingValue(key: String): String? =
-        (signingProps.getProperty(key) ?: System.getenv(key))?.takeIf { it.isNotBlank() }
-    val storePath = signingValue("RELEASE_STORE_FILE")
-    val store = storePath?.let { rootProject.file(it) }?.takeIf { it.isFile }
-    if (store != null) {
-        signingConfigs.create("release") {
-            storeFile = store
-            storePassword = signingValue("RELEASE_STORE_PASSWORD")
-            keyAlias = signingValue("RELEASE_KEY_ALIAS")
-            keyPassword = signingValue("RELEASE_KEY_PASSWORD")
-        }
-    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

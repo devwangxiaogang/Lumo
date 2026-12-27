@@ -1,4 +1,4 @@
-# 语光 1.4 · Google Play 订阅与发布指南
+# 语光 1.5 · Google Play 订阅与发布指南
 
 先创建应用和一个月度订阅。Google Play 负责显示当地价格、付款和续订。Lumo 网关负责核对购买凭证、确认订单和授予权益。账号登录和当前设备的免费使用已经可以独立工作。
 
@@ -8,7 +8,7 @@
 |---|---|
 | 应用名 | 语光 Lumo |
 | Android 软件包名 | `com.yuguang.lumo` |
-| 当前版本 | 1.4，版本代码 5 |
+| 当前版本 | 1.5，版本代码 6 |
 | 商品类型 | 订阅 |
 | 订阅名称 | 语光 Plus |
 | 商品 ID | `lumo_plus` |
@@ -29,9 +29,47 @@
 
 ## 三、先建立内部测试版本
 
-1. 本地 Debug APK 用于真机验证。当前 Release AAB 是未签名构建产物，首次上传前需确定长期使用的上传密钥。若此包名已经发布过，沿用原应用的上传密钥和更大的版本代码。请勿用当前本机测试签名作为正式发布的临时替代。
-2. 进入 Android Studio 的 Build → Generate Signed App Bundle or APK → Android App Bundle，选择 app 模块，生成或选择上传密钥，选择 release。确认项目的 `LUMO_ACCOUNT_ORIGIN` Gradle 属性使用你的正式 HTTPS 账户服务根地址。工作站测试构建已单独注入当前网关根地址。发布前宜确认长期可用的域名及 HTTPS 证书。在非仓库目录保管密钥与恢复资料。[官方签名说明](https://developer.android.com/studio/publish/app-signing?hl=zh-cn)
-3. 在 Play Console 的测试与发布区域打开“内部测试”，按提示配置 Play 应用签名，上传已签名 AAB。确保显示的软件包名为 `com.yuguang.lumo`，版本代码可用，并包含 `com.android.vending.BILLING` 权限。添加测试邮箱后发布到内部测试轨道，保存加入测试链接。内部测试和公开发布是独立操作。[设置测试轨道](https://support.google.com/googleplay/android-developer/answer/9845334?hl=zh-Hans)
+### 选对证书
+
+上传 AAB 和把应用装到用户手机上是两步。开发者用**上传密钥**签署 Release AAB。启用 Play 应用签名后，Google 会用**应用签名密钥**签署最终分发的 APK。Google 建议分开管理这两把密钥。仅当你自己有意为两种用途选择了同一把密钥时，指纹才可能相同。详见 [Android 应用签名](https://developer.android.com/studio/publish/app-signing?hl=zh-cn) 和 [Play 应用签名指南](https://support.google.com/googleplay/android-developer/answer/9842756?hl=zh-Hans)。
+
+- **已经有应用**　先到 Play Console 核对该应用登记的上传证书。使用与它匹配的密钥。如果原密钥丢失，走 Play 的上传密钥重置流程。不要直接用新密钥替换。
+- **第一次上架**　建议让 Google 管理应用签名密钥，另建专用于上传的密钥。可以在 Android Studio 的 Build → Generate Signed App Bundle or APK → Android App Bundle → Create new 创建。将密钥库保存在仓库外，另留安全备份，密码与备份分开保管。不要在聊天、源码、提交、构建日志或公开附件里粘贴密钥或密码。
+- **保留现有 OPPO 数据**　手工安装的 1.5 APK 使用固定测试签名。普通 Gradle Debug、正式上传密钥及 Play 分发证书都可能与它不同。相同应用 ID 的覆盖安装需要证书匹配或有效的密钥轮换证明，并满足版本条件。先用另一台设备或隔离模拟器验证 Play 内部测试版本，不要为了改签名卸载当前 OPPO 包。见 [Android 应用更新规则](https://developer.android.com/google/play/app-updates?hl=zh-cn)。
+
+### 在 Lumo 构建时使用签名
+
+在安全的本机环境变量或仓库根目录未跟踪的 `local.properties` 配置以下四项。优先使用本机私密环境，`local.properties` 中的非空值优先于同名环境变量。Windows 路径可用正斜杠，避免属性文件将反斜杠解释为转义。
+
+| 配置项 | 用途 |
+| --- | --- |
+| `RELEASE_STORE_FILE` | 上传密钥库的路径，建议用仓库外的绝对路径 |
+| `RELEASE_STORE_PASSWORD` | 密钥库密码 |
+| `RELEASE_KEY_ALIAS` | 已登记或计划登记的上传密钥别名 |
+| `RELEASE_KEY_PASSWORD` | 对应私钥密码。与库密码相同也要提供这一项 |
+
+| 构建参数 | Debug APK | Release APK / AAB |
+| --- | --- | --- |
+| 默认 `auto` | 使用常规调试签名 | 四项齐全时使用上传密钥。全部未配置时可生成未签名包供本地检查 |
+| `-PlumoSigning=release` | 使用常规调试签名 | 必须提供上传密钥，适合准备 Play 上传包 |
+| `-PlumoSigning=shared` | 明确使用同一个上传密钥 | 必须提供上传密钥，适合受控环境中核对本地签名 |
+
+只填了部分配置、指定的文件不存在或参数拼写错误时，构建会报错。密码错误、别名无效或证书不匹配时，不能把产物当作可提交的 Play 版本。共用密钥不会将 Debug 变成正式版，也不会改变包名。日常开发保留默认调试签名，勿分发用正式密钥签署的可调试构建。
+
+在项目根目录执行下列 PowerShell 命令。第一条用于严格签署 Release AAB，第二条仅在确有本地同签名测试需求时使用。其它环境可将排队入口和 `fast` 换成项目 Gradle 包装器。
+
+```powershell
+& 'D:\gradle\android-build-control\build.ps1' fast :app:bundleRelease '-PlumoSigning=release'
+& 'D:\gradle\android-build-control\build.ps1' fast :app:assembleDebug :app:assembleRelease :app:bundleRelease '-PlumoSigning=shared'
+```
+
+本次用隔离副本和一次性证书验证了三种模式。共用模式的两个 APK 和 AAB 通过签名验证，签名证书的 SHA-256 一致，只有 Debug APK 可调试。无密钥时默认模式保留本地构建能力，两种严格模式均停止。临时私钥已删除，测试包未交付也未上传。真实上传还需核对 Play Console 登记的证书。
+
+### 上传前核对
+
+1. 生产构建另需设置 Gradle 属性 `LUMO_ACCOUNT_ORIGIN` 为正式的 HTTPS 账户服务根地址。应用包名为 `com.yuguang.lumo`，当前代码版本号为 6。实际上传须使用 Play 接受的更高且未用过的版本代码。
+2. 选择 `app/build/outputs/bundle/release/app-release.aab`。用 `jarsigner -verify` 验证 AAB 签名，再用 `keytool -printcert -jarfile` 查看签名证书 SHA-256。已登记的应用应同 Play Console 中的**上传证书**匹配。安装到手机的商店 APK 则与**应用签名证书**核对。此前交付的 `Lumo-1.5-Play-upload-unsigned.aab` 仍然未签名，不能直接提交。
+3. 在 Play Console 的内部测试轨道配置 Play 应用签名并上传签好的 Release AAB，核对包名、版本和 `com.android.vending.BILLING` 权限。添加测试邮箱后发布到内部测试轨道并保留加入链接。只需要验证实际商店签名时，直接通过内部测试安装。
 
 ## 四、创建订阅 lumo_plus
 
